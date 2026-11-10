@@ -16,29 +16,47 @@
 #     xgboost, ensemble (best ranger + best glmnet).
 # E4  Shrinkage p = (1 - lambda) p_model + lambda p_baseline, lambda tuned on
 #     the same folds for every candidate.
-# E5  One-SE rule (paired SEs) with simplicity order
-#     marginal < baseline < glmnet < xgboost < ranger < ensemble.
+# E5  One-SE rule (paired SEs across repeats, see --se-rule) with
+#     simplicity order marginal < baseline < glmnet < xgboost < ranger <
+#     ensemble. Candidates whose tuned lambda hits the top of the grid are
+#     flagged (lambda_at_boundary).
 # E6  Structural challengers (with each stage's winning spec): split vs
 #     pooled parent counts (A, B); split vs pooled family sizes (A); drop
 #     sibling-age features (A); younger-first and symmetric ordering (whole
 #     pair log-likelihood); stacked role-flag hours model and stacked
 #     predictions (C1 -> C2, A -> B) with out-of-fold inputs.
-# E7  In-sample vs held-out entropy and reliability for the winners.
+# E7  In-sample vs held-out entropy and reliability for the winners, and a
+#     nested-CV estimate of the winning chain (candidate selection and lambda
+#     tuning repeated inside each outer training fold; one outer repeat).
 #
 # Usage (compute node; heavy):
 #   module load R
 #   srun --mem=64G --cpus-per-task=32 --time=06:00:00 \
 #     Rscript tests/analyze_ecec_imputation_cv.R --interface <timestamp> \
 #       --out <output dir> [--cores 32] [--repeats 5] [--folds 5] [--quick] [--resume]
+#       [--se-rule repeat|nb|naive] [--skip-nested]
 #
 # --interface: an output timestamp whose estimation/data holds NSECE tables
 #   (nsece_*_2019.csv), or a full path to such a data directory.
 # --quick: reduced grid and 2 x 3 folds for a fast end-to-end check.
 # --resume: reuse cv_main_phase.rds in --out (skip the candidate comparison).
+# --se-rule: SE used by the one-SE rule (default 'repeat'):
+#   repeat : SE of the R repeat-level mean differences, sd(d_r) / sqrt(R).
+#            Repeats reshuffle the same households, so the R x K fold-level
+#            differences are not independent; treating them as such
+#            ('naive', sd(d) / sqrt(R K)) understates the SE and tilts the
+#            rule toward complex models.
+#   nb     : Nadeau-Bengio corrected resampled t,
+#            sqrt((1 / (R K) + n_test / n_train) var(d)), n_test / n_train
+#            = 1 / (K - 1).
+#   naive  : the original (understated) SE, kept for comparison.
+#   Winners under all three rules are reported in cv_winners.csv.
+# --skip-nested: skip the nested-CV estimate for the winning chain (E7).
 #
-# Outputs (in --out): cv_candidates.csv, cv_winners.csv, cv_winner_specs.rds,
-#   cv_challengers.csv, cv_insample_vs_cv.csv, cv_reliability_bins.csv,
-#   cv_reliability_cells.csv, cv_summary.txt
+# Outputs (in --out): cv_candidates.csv, cv_candidate_fold_scores.csv,
+#   cv_winners.csv, cv_winner_specs.rds, cv_main_phase.rds,
+#   cv_challengers.csv, cv_insample_vs_cv.csv, cv_nested.csv,
+#   cv_reliability_bins.csv, cv_reliability_cells.csv, cv_summary.txt
 #------------------------------------------------------------------------------
 
 # Single-threaded native code everywhere: the harness parallelizes over folds
@@ -86,8 +104,13 @@ parse_cv_args <- function(args) {
     repeats   = as.integer(get('--repeats', 5)),
     folds     = as.integer(get('--folds', 5)),
     quick     = '--quick' %in% args,
-    resume    = '--resume' %in% args
+    resume    = '--resume' %in% args,
+    se_rule   = get('--se-rule', 'repeat'),
+    nested    = !('--skip-nested' %in% args)
   )
+  if (!out$se_rule %in% c('repeat', 'nb', 'naive')) {
+    stop('analyze_ecec_imputation_cv: --se-rule must be repeat, nb, or naive.')
+  }
   if (is.null(out$interface) || is.null(out$out)) {
     stop('analyze_ecec_imputation_cv: --interface and --out are required.')
   }
@@ -239,11 +262,29 @@ fit_stage_def <- function(sd, df, spec, seed, features = sd$features, baseline_b
 
 
 
-run_oof <- function(sd, spec, fit_fun = NULL, cores = args$cores) {
+make_folds <- function(df, repeats = seq_len(args$repeats)) {
+
+  #----------------------------------------------------------------------------
+  # Shared household folds for a set of rows, one vector per repeat.
+  #
+  # Params:
+  #   - df (df): rows with hh_id
+  #   - repeats (int vec): repeat indices into fold_map
+  #
+  # Returns: (list) integer fold vectors aligned to df rows
+  #----------------------------------------------------------------------------
+
+  map(repeats, ~ fold_of(df, .x))
+}
+
+
+
+run_oof <- function(sd, spec, fit_fun = NULL, cores = args$cores, df = sd$df,
+                    folds = make_folds(df)) {
 
   #----------------------------------------------------------------------------
   # Out-of-fold raw predictions (model and baseline components) for every
-  # repeat, using the shared household folds.
+  # repeat of a fold scheme (default: the shared household folds).
   #
   # Params:
   #   - sd (list): stage definition
@@ -252,15 +293,16 @@ run_oof <- function(sd, spec, fit_fun = NULL, cores = args$cores) {
   #     returning list(model = , baseline = ) matrices for test rows
   #     (structural challengers); NULL = standard fit
   #   - cores (int): parallel workers
+  #   - df (df): rows (default sd$df)
+  #   - folds (list): fold vectors per repeat, aligned to df
   #
   # Returns: (list) by repeat: list(model = matrix, baseline = matrix)
   #----------------------------------------------------------------------------
 
-  df <- sd$df
-  tasks <- expand_grid(r = seq_len(args$repeats), k = seq_len(args$folds))
+  tasks <- map_dfr(seq_along(folds), ~ tibble(r = .x, k = sort(unique(folds[[.x]]))))
   res <- mclapply(seq_len(nrow(tasks)), function(t) {
     r <- tasks$r[t]; k <- tasks$k[t]
-    fo <- fold_of(df, r)
+    fo <- folds[[r]]
     tr <- df[fo != k, , drop = FALSE]
     te <- df[fo == k, , drop = FALSE]
     seed <- 100 * r + k
@@ -282,7 +324,7 @@ run_oof <- function(sd, spec, fit_fun = NULL, cores = args$cores) {
   }
 
   K <- length(sd$levels)
-  oof <- map(seq_len(args$repeats), function(r) {
+  oof <- map(seq_along(folds), function(r) {
     list(model = matrix(NA_real_, nrow(df), K, dimnames = list(NULL, sd$levels)),
          baseline = matrix(NA_real_, nrow(df), K, dimnames = list(NULL, sd$levels)))
   })
@@ -295,7 +337,8 @@ run_oof <- function(sd, spec, fit_fun = NULL, cores = args$cores) {
 
 
 
-fold_scores <- function(sd, oof, lambda, df = sd$df, y = df[[sd$outcome]], w = df[[sd$weight]]) {
+fold_scores <- function(sd, oof, lambda, df = sd$df, folds = make_folds(df),
+                        y = df[[sd$outcome]], w = df[[sd$weight]]) {
 
   #----------------------------------------------------------------------------
   # Per-fold weighted mean log-likelihood and Brier score at a given lambda.
@@ -304,7 +347,7 @@ fold_scores <- function(sd, oof, lambda, df = sd$df, y = df[[sd$outcome]], w = d
   #   - sd (list): stage definition
   #   - oof (list): run_oof() output
   #   - lambda (num): shrinkage weight
-  #   - df, y, w: rows, outcomes, weights (defaults from sd)
+  #   - df, folds, y, w: rows, fold vectors, outcomes, weights
   #
   # Returns: (df) one row per repeat x fold: r, k, ll, brier
   #----------------------------------------------------------------------------
@@ -317,8 +360,7 @@ fold_scores <- function(sd, oof, lambda, df = sd$df, y = df[[sd$outcome]], w = d
     ll <- log(pmax(py, 1e-12))
     onehot <- matrix(0, nrow(p), ncol(p)); onehot[cbind(seq_len(nrow(p)), yi)] <- 1
     br <- rowSums((p - onehot)^2)
-    fo <- fold_of(df, r)
-    tibble(r = r, k = fo, ll = ll, br = br, w = w) %>%
+    tibble(r = r, k = folds[[r]], ll = ll, br = br, w = w) %>%
       group_by(r, k) %>%
       summarise(ll = sum(w * ll) / sum(w), brier = sum(w * br) / sum(w), .groups = 'drop')
   })
@@ -326,7 +368,7 @@ fold_scores <- function(sd, oof, lambda, df = sd$df, y = df[[sd$outcome]], w = d
 
 
 
-tune_lambda <- function(sd, oof, grid = lambda_grid) {
+tune_lambda <- function(sd, oof, grid = lambda_grid, df = sd$df, folds = make_folds(df)) {
 
   #----------------------------------------------------------------------------
   # Choose lambda maximizing mean CV log-likelihood (E4).
@@ -335,14 +377,158 @@ tune_lambda <- function(sd, oof, grid = lambda_grid) {
   #   - sd (list): stage definition
   #   - oof (list): run_oof() output
   #   - grid (num vec): lambda grid
+  #   - df, folds: rows and fold vectors
   #
   # Returns: (list) lambda, scores (fold-level df at the chosen lambda)
   #----------------------------------------------------------------------------
 
-  all <- map(grid, ~ fold_scores(sd, oof, .x))
+  all <- map(grid, ~ fold_scores(sd, oof, .x, df = df, folds = folds))
   means <- map_dbl(all, ~ mean(.x$ll))
   best <- which.max(means)
   list(lambda = grid[best], scores = all[[best]])
+}
+
+
+
+paired_se <- function(d_scores, rule, n_folds) {
+
+  #----------------------------------------------------------------------------
+  # Standard error of a mean paired difference in fold scores.
+  #
+  # Params:
+  #   - d_scores (df): r, k, d (difference best - candidate per fold)
+  #   - rule (chr): 'repeat', 'nb', or 'naive' (see --se-rule)
+  #   - n_folds (int): folds per repeat (K)
+  #
+  # Returns: (num) standard error
+  #----------------------------------------------------------------------------
+
+  d <- d_scores$d
+  J <- length(d)
+  R <- n_distinct(d_scores$r)
+  if (rule == 'naive') return(sd(d) / sqrt(J))
+  if (rule == 'repeat' && R >= 2) {
+    d_r <- d_scores %>% group_by(r) %>% summarise(d = mean(d), .groups = 'drop') %>% pull(d)
+    return(sd(d_r) / sqrt(R))
+  }
+  # Nadeau-Bengio corrected resampled t (also the fallback with one repeat)
+  sqrt((1 / J + 1 / (n_folds - 1)) * var(d))
+}
+
+
+
+select_stage <- function(stage_name, sd, df = sd$df, folds = make_folds(df),
+                         se_rule = args$se_rule, verbose = TRUE) {
+
+  #----------------------------------------------------------------------------
+  # Run the full candidate comparison for one stage on a set of rows and
+  # folds: out-of-fold fits for every candidate, lambda tuning, the ensemble
+  # of the best ranger and best glmnet, and one-SE selection under all three
+  # SE rules (the pick under se_rule is returned as the winner).
+  #
+  # Params:
+  #   - stage_name (chr): A, C1, B, or C2
+  #   - sd (list): stage definition
+  #   - df (df): rows (default sd$df)
+  #   - folds (list): fold vectors per repeat, aligned to df
+  #   - se_rule (chr): SE rule for the returned winner
+  #   - verbose (logical): print per-candidate scores
+  #
+  # Returns: (list) tab (candidate table), winner (spec with lambda),
+  #   winner_id, oof (winner OOF), scores (winner fold scores),
+  #   fold_scores (all candidates, long), picks (winner id by rule)
+  #----------------------------------------------------------------------------
+
+  cands <- make_candidates(stage_name, length(sd$features), args$quick)
+  n_folds <- length(unique(folds[[1]]))
+
+  oofs <- list(); tuned <- list()
+  for (cid in names(cands)) {
+    t0 <- Sys.time()
+    oofs[[cid]] <- run_oof(sd, cands[[cid]], df = df, folds = folds)
+    tuned[[cid]] <- if (cands[[cid]]$family == 'baseline') {
+      list(lambda = 0, scores = fold_scores(sd, oofs[[cid]], 0, df = df, folds = folds))
+    } else {
+      tune_lambda(sd, oofs[[cid]], df = df, folds = folds)
+    }
+    if (verbose) {
+      cat(sprintf('  %-22s mean LL %.4f (lambda %.3f) [%.0fs]\n', cid, mean(tuned[[cid]]$scores$ll),
+                  tuned[[cid]]$lambda, as.numeric(difftime(Sys.time(), t0, units = 'secs'))))
+    }
+  }
+
+  # Ensemble of the best ranger and best glmnet (raw model components averaged)
+  best_of <- function(fam) {
+    ids <- names(cands)[map_chr(cands, 'family') == fam]
+    ids[which.max(map_dbl(ids, ~ mean(tuned[[.x]]$scores$ll)))]
+  }
+  rf_id <- best_of('ranger'); gl_id <- best_of('glmnet')
+  ens_id <- paste0('ensemble[', rf_id, '+', gl_id, ']')
+  cands[[ens_id]] <- list(id = ens_id, family = 'ensemble',
+                          components = list(cands[[rf_id]], cands[[gl_id]]))
+  oofs[[ens_id]] <- map(seq_along(folds), function(r) {
+    list(model = (oofs[[rf_id]][[r]]$model + oofs[[gl_id]][[r]]$model) / 2,
+         baseline = oofs[[rf_id]][[r]]$baseline)
+  })
+  tuned[[ens_id]] <- tune_lambda(sd, oofs[[ens_id]], df = df, folds = folds)
+  if (verbose) {
+    cat(sprintf('  %-22s mean LL %.4f (lambda %.3f)\n', ens_id, mean(tuned[[ens_id]]$scores$ll), tuned[[ens_id]]$lambda))
+  }
+
+  # Paired differences vs the best candidate
+  sc <- map(tuned, ~ .x$scores %>% arrange(r, k))
+  means <- map_dbl(sc, ~ mean(.x$ll))
+  best_id <- names(which.max(means))
+  marg_ll <- means[['marginal']]
+  diffs <- map(names(cands), ~ tibble(r = sc[[best_id]]$r, k = sc[[best_id]]$k,
+                                      d = sc[[best_id]]$ll - sc[[.x]]$ll))
+  names(diffs) <- names(cands)
+
+  tab <- tibble(
+    stage      = stage_name,
+    candidate  = names(cands),
+    family     = map_chr(cands, ~ if (isTRUE(.x$marginal_only)) 'marginal' else .x$family),
+    lambda     = map_dbl(tuned, 'lambda'),
+    mean_ll    = means,
+    share_entropy_explained = 1 - means / marg_ll,
+    brier      = map_dbl(tuned, ~ mean(.x$scores$brier)),
+    diff_vs_best    = map_dbl(diffs, ~ mean(.x$d)),
+    se_naive        = map_dbl(diffs, ~ paired_se(.x, 'naive', n_folds)),
+    se_repeat       = map_dbl(diffs, ~ paired_se(.x, 'repeat', n_folds)),
+    se_nb           = map_dbl(diffs, ~ paired_se(.x, 'nb', n_folds))
+  ) %>%
+    mutate(
+      simplicity = SIMPLICITY[family],
+      lambda_at_boundary = !family %in% c('baseline', 'marginal') & lambda >= max(lambda_grid),
+      within_1se_naive  = diff_vs_best <= se_naive + 1e-12,
+      within_1se_repeat = diff_vs_best <= se_repeat + 1e-12,
+      within_1se_nb     = diff_vs_best <= se_nb + 1e-12
+    )
+
+  pick_by <- function(col) {
+    tab %>% filter(.data[[col]]) %>% arrange(simplicity, desc(mean_ll)) %>% slice(1) %>% pull(candidate)
+  }
+  picks <- c(naive = pick_by('within_1se_naive'), `repeat` = pick_by('within_1se_repeat'),
+             nb = pick_by('within_1se_nb'))
+  win_id <- picks[[se_rule]]
+
+  tab <- tab %>%
+    mutate(
+      best = candidate == best_id,
+      selected_naive = candidate == picks[['naive']],
+      selected_repeat = candidate == picks[['repeat']],
+      selected_nb = candidate == picks[['nb']],
+      selected = candidate == win_id
+    )
+
+  win_spec <- cands[[win_id]]
+  win_spec$lambda <- tab$lambda[tab$candidate == win_id]
+
+  list(
+    tab = tab, winner = win_spec, winner_id = win_id, picks = picks,
+    oof = oofs[[win_id]], scores = tuned[[win_id]]$scores,
+    fold_scores = imap_dfr(sc, ~ .x %>% mutate(stage = stage_name, candidate = .y))
+  )
 }
 
 
@@ -365,84 +551,45 @@ if (resume) {
   candidate_rows <- split(mp$candidates, mp$candidates$stage)
 }
 
+all_fold_scores <- list()
+picks_by_rule <- list()
+if (resume) {
+  all_fold_scores <- list(mp$all_fold_scores)
+  picks_by_rule <- mp$picks_by_rule %||% list()
+}
+
 for (stage_name in if (resume) character(0) else names(stage_defs)) {
 
   sd <- stage_defs[[stage_name]]
-  cands <- make_candidates(stage_name, length(sd$features), args$quick)
-  cat(sprintf('\n=== Stage %s: %d rows, %d candidates ===\n', stage_name, nrow(sd$df), length(cands)))
+  cat(sprintf('\n=== Stage %s: %d rows ===\n', stage_name, nrow(sd$df)))
+  sel <- select_stage(stage_name, sd)
 
-  oofs <- list(); tuned <- list()
-  for (cid in names(cands)) {
-    t0 <- Sys.time()
-    oofs[[cid]] <- run_oof(sd, cands[[cid]])
-    tuned[[cid]] <- if (cands[[cid]]$family == 'baseline') {
-      list(lambda = 0, scores = fold_scores(sd, oofs[[cid]], 0))
-    } else {
-      tune_lambda(sd, oofs[[cid]])
-    }
-    cat(sprintf('  %-22s mean LL %.4f (lambda %.3f) [%.0fs]\n', cid, mean(tuned[[cid]]$scores$ll),
-                tuned[[cid]]$lambda, as.numeric(difftime(Sys.time(), t0, units = 'secs'))))
+  winners[[stage_name]] <- sel$winner
+  winner_oof[[stage_name]] <- sel$oof
+  stage_fold_scores[[stage_name]] <- sel$scores
+  candidate_rows[[stage_name]] <- sel$tab
+  all_fold_scores[[stage_name]] <- sel$fold_scores
+  picks_by_rule[[stage_name]] <- sel$picks
+
+  best <- sel$tab %>% filter(best)
+  cat(sprintf('  -> best %s (LL %.4f); one-SE picks: naive %s | repeat %s | NB %s; winner (%s rule) %s, lambda %.3f\n',
+              best$candidate, best$mean_ll, sel$picks[['naive']], sel$picks[['repeat']], sel$picks[['nb']],
+              args$se_rule, sel$winner_id, sel$winner$lambda))
+  bnd <- sel$tab %>% filter(lambda_at_boundary)
+  if (nrow(bnd) > 0) {
+    cat('  NOTE: tuned lambda at the grid boundary (', max(lambda_grid), ') for: ',
+        paste(bnd$candidate, collapse = ', '), '\n', sep = '')
   }
-
-  # Ensemble of the best ranger and best glmnet (raw model components averaged)
-  best_of <- function(fam) {
-    ids <- names(cands)[map_chr(cands, 'family') == fam]
-    ids[which.max(map_dbl(ids, ~ mean(tuned[[.x]]$scores$ll)))]
-  }
-  rf_id <- best_of('ranger'); gl_id <- best_of('glmnet')
-  ens_id <- paste0('ensemble[', rf_id, '+', gl_id, ']')
-  cands[[ens_id]] <- list(id = ens_id, family = 'ensemble',
-                          components = list(cands[[rf_id]], cands[[gl_id]]))
-  oofs[[ens_id]] <- map(seq_len(args$repeats), function(r) {
-    list(model = (oofs[[rf_id]][[r]]$model + oofs[[gl_id]][[r]]$model) / 2,
-         baseline = oofs[[rf_id]][[r]]$baseline)
-  })
-  tuned[[ens_id]] <- tune_lambda(sd, oofs[[ens_id]])
-  cat(sprintf('  %-22s mean LL %.4f (lambda %.3f)\n', ens_id, mean(tuned[[ens_id]]$scores$ll), tuned[[ens_id]]$lambda))
-
-  # Paired one-SE rule (E5)
-  ll_mat <- map(tuned, ~ .x$scores %>% arrange(r, k) %>% pull(ll))
-  means <- map_dbl(ll_mat, mean)
-  best_id <- names(which.max(means))
-  marg_ll <- means[['marginal']]
-  tab <- tibble(
-    stage      = stage_name,
-    candidate  = names(cands),
-    family     = map_chr(cands, ~ if (isTRUE(.x$marginal_only)) 'marginal' else .x$family),
-    lambda     = map_dbl(tuned, 'lambda'),
-    mean_ll    = means,
-    share_entropy_explained = 1 - means / marg_ll,
-    brier      = map_dbl(tuned, ~ mean(.x$scores$brier)),
-    diff_vs_best = map_dbl(names(cands), ~ mean(ll_mat[[best_id]] - ll_mat[[.x]])),
-    se_vs_best   = map_dbl(names(cands), ~ sd(ll_mat[[best_id]] - ll_mat[[.x]]) / sqrt(length(ll_mat[[.x]])))
-  ) %>%
-    mutate(
-      within_1se = diff_vs_best <= se_vs_best + 1e-12,
-      simplicity = SIMPLICITY[family]
-    )
-
-  pick <- tab %>%
-    filter(within_1se) %>%
-    arrange(simplicity, desc(mean_ll)) %>%
-    slice(1)
-  tab <- tab %>% mutate(selected = candidate == pick$candidate, best = candidate == best_id)
-
-  win_spec <- cands[[pick$candidate]]
-  win_spec$lambda <- pick$lambda
-  winners[[stage_name]] <- win_spec
-  winner_oof[[stage_name]] <- oofs[[pick$candidate]]
-  stage_fold_scores[[stage_name]] <- tuned[[pick$candidate]]$scores
-  candidate_rows[[stage_name]] <- tab
-
-  cat(sprintf('  -> best %s (LL %.4f); selected by one-SE rule: %s (LL %.4f, lambda %.3f)\n',
-              best_id, max(means), pick$candidate, pick$mean_ll, pick$lambda))
 }
 
 candidates <- bind_rows(candidate_rows)
+all_fold_scores <- bind_rows(all_fold_scores)
 write_csv(candidates, file.path(args$out, 'cv_candidates.csv'))
+write_csv(all_fold_scores, file.path(args$out, 'cv_candidate_fold_scores.csv'))
 saveRDS(winners, file.path(args$out, 'cv_winner_specs.rds'))
 saveRDS(list(candidates = candidates, winners = winners, winner_oof = winner_oof,
-             stage_fold_scores = stage_fold_scores),
+             stage_fold_scores = stage_fold_scores, all_fold_scores = all_fold_scores,
+             picks_by_rule = picks_by_rule),
         file.path(args$out, 'cv_main_phase.rds'))
 
 
@@ -458,7 +605,7 @@ insample_p <- mclapply(names(stage_defs), function(stage_name) {
   sd <- stage_defs[[stage_name]]
   st <- fit_stage_def(sd, sd$df, winners[[stage_name]], seed = 7)
   predict_ecec_stage(st, sd$df)
-}, mc.cores = min(4, args$cores))
+}, mc.cores = max(2, min(4, args$cores)))
 names(insample_p) <- names(stage_defs)
 
 insample <- map_dfr(names(stage_defs), function(stage_name) {
@@ -510,6 +657,75 @@ write_csv(map_dfr(reliability, 'cells'), file.path(args$out, 'cv_reliability_cel
 
 
 #------------------------------------------------------------------------------
+# E7: nested CV for the winning chain
+#
+# For each outer fold of repeat 1, the whole selection (all candidates,
+# lambda tuning, ensemble, one-SE rule) is rerun on the outer training rows
+# with one repeat of inner household-grouped folds; the selected spec is
+# refit on the outer training rows and scored on the outer test fold. One
+# outer repeat only (compute). The gap between this score and the winner's
+# main-phase CV score on the same outer folds is the optimism of selecting
+# on the CV estimate itself.
+#------------------------------------------------------------------------------
+
+nested <- NULL
+if (args$nested) {
+  cat('\n=== Nested CV (outer: repeat 1,', args$folds, 'folds; inner: 1 repeat,', args$folds, 'folds) ===\n')
+  nested <- map_dfr(names(stage_defs), function(stage_name) {
+    sd <- stage_defs[[stage_name]]
+    outer <- fold_of(sd$df, 1)
+    yi <- match(as.character(sd$df[[sd$outcome]]), sd$levels)
+    w <- sd$df[[sd$weight]]
+    res <- map_dfr(sort(unique(outer)), function(k) {
+      t0 <- Sys.time()
+      tr <- sd$df[outer != k, , drop = FALSE]
+      te_idx <- which(outer == k)
+      tr_hh <- sort(unique(tr$hh_id))
+      set.seed(5000 + k)
+      inner_map <- setNames(sample(rep_len(seq_len(args$folds), length(tr_hh))), tr_hh)
+      inner_folds <- list(unname(inner_map[as.character(tr$hh_id)]))
+      sel <- select_stage(stage_name, sd, df = tr, folds = inner_folds, verbose = FALSE)
+      # Refit in a forked child: mclapply with mc.cores = 1 would run in the
+      # parent and initialize OpenMP there (see note at top)
+      job <- mcparallel({
+        st <- fit_stage_def(sd, tr, sel$winner, seed = 900 + k)
+        predict_ecec_stage(st, sd$df[te_idx, , drop = FALSE])
+      })
+      p <- mccollect(job)[[1]]
+      if (inherits(p, 'try-error') || !is.matrix(p)) {
+        stop('nested refit failed (stage ', stage_name, ', fold ', k, '): ', as.character(p))
+      }
+      ll <- log(pmax(p[cbind(seq_along(te_idx), yi[te_idx])], 1e-12))
+      cat(sprintf('  %s outer fold %d: selected %s (lambda %.3f), held-out LL %.4f [%.0fs]\n',
+                  stage_name, k, sel$winner_id, sel$winner$lambda,
+                  sum(w[te_idx] * ll) / sum(w[te_idx]),
+                  as.numeric(difftime(Sys.time(), t0, units = 'secs'))))
+      tibble(stage = stage_name, k = k, selected = sel$winner_id, lambda = sel$winner$lambda,
+             nested_ll = sum(w[te_idx] * ll) / sum(w[te_idx]), weight = sum(w[te_idx]))
+    })
+    main_r1 <- stage_fold_scores[[stage_name]] %>% filter(r == 1)
+    marg_r1 <- all_fold_scores %>% filter(stage == stage_name, candidate == 'marginal', r == 1)
+    res %>%
+      left_join(main_r1 %>% select(k, main_cv_ll = ll), by = 'k') %>%
+      left_join(marg_r1 %>% select(k, marginal_ll = ll), by = 'k')
+  })
+  write_csv(nested, file.path(args$out, 'cv_nested.csv'))
+  nested_summary <- nested %>%
+    group_by(stage) %>%
+    summarise(
+      nested_ll   = mean(nested_ll),
+      main_cv_ll  = mean(main_cv_ll),
+      optimism    = main_cv_ll - nested_ll,
+      nested_share_entropy_explained = 1 - nested_ll / mean(marginal_ll),
+      selections  = paste(unique(selected), collapse = '; '),
+      .groups = 'drop'
+    )
+  print(as.data.frame(nested_summary), digits = 4)
+}
+
+
+
+#------------------------------------------------------------------------------
 # E6: structural challengers (winning specs, same folds)
 #------------------------------------------------------------------------------
 
@@ -520,7 +736,8 @@ challenger_rows <- list()
 compare_variant <- function(label, stage_name, variant_scores, default_scores) {
 
   #----------------------------------------------------------------------------
-  # Paired comparison of a variant against the default on fold scores.
+  # Paired comparison of a variant against the default on fold scores, with
+  # the SE from --se-rule (repeat-level by default; naive SE also reported).
   #
   # Params:
   #   - label (chr): comparison label
@@ -530,13 +747,16 @@ compare_variant <- function(label, stage_name, variant_scores, default_scores) {
   # Returns: (df) one-row summary (positive diff = variant better)
   #----------------------------------------------------------------------------
 
-  v <- variant_scores %>% arrange(r, k) %>% pull(ll)
-  d <- default_scores %>% arrange(r, k) %>% pull(ll)
-  row <- tibble(comparison = label, stage = stage_name, default_ll = mean(d), variant_ll = mean(v),
-                diff = mean(v - d), se = sd(v - d) / sqrt(length(d)),
-                verdict = case_when(mean(v - d) > sd(v - d) / sqrt(length(d)) ~ 'variant better (> 1 SE)',
-                                    mean(d - v) > sd(v - d) / sqrt(length(d)) ~ 'default better (> 1 SE)',
-                                    TRUE ~ 'within 1 SE'))
+  v <- variant_scores %>% arrange(r, k)
+  d <- default_scores %>% arrange(r, k)
+  dd <- tibble(r = d$r, k = d$k, d = v$ll - d$ll)
+  se <- paired_se(dd, args$se_rule, args$folds)
+  se_naive <- paired_se(dd, 'naive', args$folds)
+  row <- tibble(comparison = label, stage = stage_name, default_ll = mean(d$ll), variant_ll = mean(v$ll),
+                diff = mean(dd$d), se = se, se_naive = se_naive, se_rule = args$se_rule,
+                verdict = case_when(mean(dd$d) > se  ~ 'variant better (> 1 SE)',
+                                    -mean(dd$d) > se ~ 'default better (> 1 SE)',
+                                    TRUE             ~ 'within 1 SE'))
   cat(sprintf('  %-45s default %.4f | variant %.4f | diff %+.4f (SE %.4f) %s\n',
               label, row$default_ll, row$variant_ll, row$diff, row$se, row$verdict))
   row
@@ -821,13 +1041,20 @@ write_csv(challengers, file.path(args$out, 'cv_challengers.csv'))
 # Summary
 #------------------------------------------------------------------------------
 
+picks_tab <- imap_dfr(picks_by_rule, ~ tibble(stage = .y, pick_naive = .x[['naive']],
+                                              pick_repeat = .x[['repeat']], pick_nb = .x[['nb']]))
+
 winners_tab <- candidates %>%
   filter(selected) %>%
   select(stage, candidate, family, lambda, mean_ll, share_entropy_explained, brier) %>%
   left_join(candidates %>% filter(best) %>% select(stage, best_candidate = candidate, best_ll = mean_ll), by = 'stage') %>%
   left_join(candidates %>% filter(family == 'marginal') %>% select(stage, marginal_ll = mean_ll), by = 'stage') %>%
-  left_join(candidates %>% filter(family == 'baseline') %>% select(stage, baseline_ll = mean_ll), by = 'stage')
+  left_join(candidates %>% filter(family == 'baseline') %>% select(stage, baseline_ll = mean_ll), by = 'stage') %>%
+  left_join(picks_tab, by = 'stage') %>%
+  mutate(se_rule = args$se_rule)
 write_csv(winners_tab, file.path(args$out, 'cv_winners.csv'))
+
+boundary_tab <- candidates %>% filter(lambda_at_boundary) %>% select(stage, candidate, lambda, mean_ll)
 
 summary_lines <- c(
   'ECEC imputation CV harness summary',
@@ -840,8 +1067,17 @@ summary_lines <- c(
   'Winners (one-SE rule):',
   capture.output(print(as.data.frame(winners_tab), digits = 4)),
   '',
+  paste('One-SE picks by SE rule (winner uses', args$se_rule, '):'),
+  capture.output(print(as.data.frame(picks_tab))),
+  '',
+  'Candidates with tuned lambda at the grid boundary:',
+  if (nrow(boundary_tab) > 0) capture.output(print(as.data.frame(boundary_tab), digits = 4)) else '  (none)',
+  '',
   'In-sample vs held-out:',
   capture.output(print(as.data.frame(insample), digits = 4)),
+  '',
+  'Nested CV (winning chain, one outer repeat):',
+  if (!is.null(nested)) capture.output(print(as.data.frame(nested_summary), digits = 4)) else '  (skipped)',
   '',
   'Structural challengers (positive diff = variant better):',
   capture.output(print(as.data.frame(challengers), digits = 4))
