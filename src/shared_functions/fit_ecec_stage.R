@@ -124,23 +124,38 @@ fit_ecec_model <- function(df, y, w, features, spec, outcome_levels, group_col, 
   if (family == 'glmnet') {
     design <- build_ecec_design(df, features, splines = TRUE,
                                 interactions = spec$interactions %||% list())
-    # glmnet needs at least 2 observations per class: drop thinner classes
-    # (they get probability 0 from the model and baseline mass via lambda)
+    # glmnet needs at least 2 observations per class in every inner training
+    # fold: drop thin classes (they get probability 0 from the model and
+    # baseline mass via lambda), raising the threshold if an inner fold
+    # still ends up with a near-empty class
     counts <- table(y)
-    keep_lv <- names(counts)[counts >= 2]
-    keep <- y %in% keep_lv
-    yy <- droplevels(y[keep])
-    groups <- df[[group_col]][keep]
-    set.seed(seed)
-    ug <- unique(groups)
-    fold_of_group <- sample(rep_len(seq_len(spec$inner_folds %||% 5), length(ug)))
-    foldid <- fold_of_group[match(groups, ug)]
-    fam <- if (nlevels(yy) == 2) 'binomial' else 'multinomial'
-    cvfit <- glmnet::cv.glmnet(
-      x = design$x[keep, , drop = FALSE], y = yy, weights = w[keep],
-      family = fam, alpha = spec$alpha %||% 0.5, foldid = foldid,
-      type.measure = 'deviance'
-    )
+    min_n <- spec$min_class_n %||% 10
+    for (attempt in 1:4) {
+      keep_lv <- names(counts)[counts >= min_n]
+      if (length(keep_lv) < 2) {
+        return(list(type = 'constant', present = levels(droplevels(y))))
+      }
+      keep <- y %in% keep_lv
+      yy <- droplevels(y[keep])
+      groups <- df[[group_col]][keep]
+      set.seed(seed)
+      ug <- unique(groups)
+      fold_of_group <- sample(rep_len(seq_len(spec$inner_folds %||% 5), length(ug)))
+      foldid <- fold_of_group[match(groups, ug)]
+      fam <- if (nlevels(yy) == 2) 'binomial' else 'multinomial'
+      cvfit <- tryCatch(
+        glmnet::cv.glmnet(
+          x = design$x[keep, , drop = FALSE], y = yy, weights = w[keep],
+          family = fam, alpha = spec$alpha %||% 0.5, foldid = foldid,
+          type.measure = 'deviance'
+        ),
+        error = function(e) e
+      )
+      if (!inherits(cvfit, 'error')) break
+      if (!grepl('observations', conditionMessage(cvfit))) stop(cvfit)
+      min_n <- min_n * 2
+    }
+    if (inherits(cvfit, 'error')) stop(cvfit)
     return(list(type = 'glmnet', model = cvfit, design_info = design$info,
                 classes = levels(yy), fam = fam))
   }
