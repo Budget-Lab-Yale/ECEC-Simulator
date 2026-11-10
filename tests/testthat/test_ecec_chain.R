@@ -1,0 +1,199 @@
+#------------------------------------------------------------------------------
+# test_ecec_chain.R
+#
+# Unit tests for the ECEC imputation chain: feature placeholders, pair
+# enumeration and weights, older-first -> youngest-first storage transpose,
+# and probability normalization of marginals and pair joints.
+#------------------------------------------------------------------------------
+
+
+
+make_synthetic_acs <- function() {
+
+  #----------------------------------------------------------------------------
+  # Small ACS-style input tables:
+  #   hh 1: single mother, one under-5 (age 2)
+  #   hh 2: two parents (father = parent 1), three under-5s (ages 0, 2, 2)
+  #         plus a 7-year-old
+  #   hh 3: single father, two under-5s (ages 1, 4)
+  #
+  # Returns: (list) children, parent_units, households
+  #----------------------------------------------------------------------------
+
+  children <- tibble(
+    hh_id          = c(1, 2, 2, 2, 2, 3, 3),
+    child_id       = c(2, 3, 4, 5, 6, 2, 3),
+    parent_unit_id = c('1', '1_2', '1_2', '1_2', '1_2', '1', '1'),
+    child_weight   = c(100, 50, 60, 70, 80, 90, 110),
+    age            = c(2, 0, 2, 2, 7, 1, 4),
+    male           = c(0, 1, 0, 1, 1, 0, 1)
+  )
+  parent_units <- tibble(
+    hh_id = c(1, 2, 3), parent_unit_id = c('1', '1_2', '1'),
+    hhm_id1 = c(1, 1, 1), hhm_id2 = c(NA, 2, NA),
+    male1 = c(0, 1, 1), male2 = c(NA, 0, NA),
+    age1 = c(30, 40, 35), age2 = c(NA, 38, NA),
+    hours1 = c(40, 50, 0), hours2 = c(NA, 20, NA)
+  )
+  households <- tibble(hh_id = c(1, 2, 3), income = c(20000, 90000, 50000),
+                       n_members = c(2, 6, 3), region = c(1, 3, 4))
+  list(children = children, parent_units = parent_units, households = households)
+}
+
+
+
+test_that('feature placeholders and caregiver features are set correctly', {
+  d <- make_synthetic_acs()
+  cf <- build_ecec_features(d$children, d$parent_units, d$households, income_pctiles = seq(1000, 99000, 1000),
+                            source_label = 'test', is_nsece = FALSE)
+
+  # Only under-5 children in parent units
+  expect_equal(nrow(cf), 6)
+
+  only <- cf %>% filter(hh_id == 1)
+  expect_equal(only$sib_age_min, PLACEHOLDER_SIB_AGE)
+  expect_equal(only$sib_age_max, PLACEHOLDER_SIB_AGE)
+  expect_equal(only$p.age_partner, PLACEHOLDER_PARTNER_AGE)
+  expect_equal(as.character(only$partner_employment), 'no_partner')
+  expect_equal(as.character(only$n_under5), '1')
+  expect_equal(only$single_father, 0L)
+
+  # Two-parent unit: caregiver is the mother (parent 2)
+  two <- cf %>% filter(hh_id == 2) %>% arrange(child_rank)
+  expect_equal(unique(two$p.age_pc), 38)
+  expect_equal(unique(two$p.age_partner), 40)
+  expect_equal(as.character(unique(two$employment_choice_pc)), 'pt')
+  expect_equal(as.character(unique(two$partner_employment)), 'ft')
+  expect_equal(as.character(unique(two$n_under5)), '3+')
+  # Ranks: youngest first, ties by child_id (ages 0, 2, 2 -> ids 3, 4, 5)
+  expect_equal(two$child_id, c(3, 4, 5))
+  # Sibling ages exclude the child itself; the 7-year-old is not a sibling
+  expect_equal(two$sib_age_min, c(2, 0, 0))
+  expect_equal(two$sib_age_max, c(2, 2, 2))
+
+  # Single father
+  sf <- cf %>% filter(hh_id == 3)
+  expect_true(all(sf$single_father == 1L))
+  expect_equal(as.character(unique(sf$employment_choice_pc)), 'none')
+
+  # All factors unordered with fixed levels
+  expect_false(is.ordered(cf$employment_choice_pc))
+  expect_equal(levels(cf$partner_employment), ECEC_PARTNER_EMP_LEVELS)
+  expect_equal(levels(cf$region), ECEC_REGION_LEVELS)
+})
+
+
+
+test_that('pairs enumerate choose(m, 2) per unit with (w_o + w_y) / (m - 1) weights', {
+  d <- make_synthetic_acs()
+  cf <- build_ecec_features(d$children, d$parent_units, d$households, income_pctiles = seq(1000, 99000, 1000),
+                            source_label = 'test', is_nsece = FALSE)
+  pf <- build_ecec_pairs(cf)
+
+  # m = 3 -> 3 pairs; m = 2 -> 1 pair; m = 1 -> none
+  expect_equal(nrow(pf %>% filter(hh_id == 2)), 3)
+  expect_equal(nrow(pf %>% filter(hh_id == 3)), 1)
+  expect_equal(nrow(pf %>% filter(hh_id == 1)), 0)
+
+  # m = 2: weight is the plain sum
+  p3 <- pf %>% filter(hh_id == 3)
+  expect_equal(p3$pair_weight, 90 + 110)
+  expect_equal(p3$child_id_o, 3)   # older (age 4)
+  expect_equal(p3$child_id_y, 2)
+
+  # m = 3: each pair (w_o + w_y) / 2, and totals reproduce child weights
+  p2 <- pf %>% filter(hh_id == 2) %>% arrange(child_id_y, child_id_o)
+  expect_equal(p2$pair_weight, c(50 + 60, 50 + 70, 60 + 70) / 2)
+  expect_equal(sum(p2$pair_weight), 50 + 60 + 70)
+
+  # Same-age pair (ids 4 and 5, both age 2): lower child_id is the younger
+  tie <- p2 %>% filter(child_id_y == 4, child_id_o == 5)
+  expect_equal(nrow(tie), 1)
+
+  # Older child carries its own Stage A vector; younger contributes age_y
+  expect_equal(p3$age, 4)
+  expect_equal(p3$age_y, 1)
+})
+
+
+
+test_that('older-first joint is transposed to youngest-first storage', {
+  classes <- get_ecec_imputation_specs()$classes
+  K <- nrow(classes)
+  pf <- tibble(hh_id = c(10, 11), parent_unit_id = c('1', '1'), child_id_o = c(5, 8), child_id_y = c(4, 7))
+
+  # Point mass: pair 1 older in class 2, younger in class 7; pair 2 older 11, younger 1
+  J <- array(0, dim = c(2, K, K))
+  J[1, 2, 7] <- 1
+  J[2, 11, 1] <- 1
+  out <- format_ecec_pair_joint(J, pf, classes)
+
+  hit1 <- out %>% filter(hh_id == 10, p_joint == 1)
+  expect_equal(nrow(hit1), 1)
+  expect_equal(hit1$child_id_1, 4)   # younger in slot 1
+  expect_equal(hit1$child_id_2, 5)
+  expect_equal(hit1$ecec_choice_1, classes$ecec_type[7])
+  expect_equal(hit1$ecec_hours_choice_1, classes$hours_choice[7])
+  expect_equal(hit1$ecec_choice_2, classes$ecec_type[2])
+  expect_equal(hit1$ecec_hours_choice_2, classes$hours_choice[2])
+
+  hit2 <- out %>% filter(hh_id == 11, p_joint == 1)
+  expect_equal(hit2$ecec_choice_1, classes$ecec_type[1])
+  expect_equal(hit2$ecec_choice_2, classes$ecec_type[11])
+  expect_equal(nrow(out), 2 * K * K)
+})
+
+
+
+test_that('chain marginals and pair joints sum to 1', {
+  set.seed(3)
+  specs <- get_ecec_imputation_specs()
+
+  # Synthetic NSECE-like data: 150 parent units with 1-3 under-5 children
+  n_pu <- 150
+  m <- sample(1:3, n_pu, replace = TRUE, prob = c(0.6, 0.3, 0.1))
+  children <- tibble(hh_id = rep(seq_len(n_pu), m)) %>%
+    group_by(hh_id) %>%
+    mutate(child_id = row_number() + 2L) %>%
+    ungroup() %>%
+    mutate(parent_unit_id = '1_2', child_weight = runif(n(), 50, 150),
+           age = sample(0:4, n(), TRUE), male = rbinom(n(), 1, 0.5))
+  two <- rbinom(n_pu, 1, 0.6) == 1
+  parent_units <- tibble(
+    hh_id = seq_len(n_pu), parent_unit_id = '1_2', hhm_id1 = 1L,
+    hhm_id2 = if_else(two, 2L, NA_integer_), male1 = 0L, male2 = if_else(two, 1L, NA_integer_),
+    hours1 = sample(c(0, 20, 40), n_pu, TRUE), hours2 = if_else(two, 40, NA_real_)
+  )
+  household_members <- bind_rows(
+    tibble(hh_id = seq_len(n_pu), hhm_id = 1L, age = sample(20:45, n_pu, TRUE)),
+    tibble(hh_id = seq_len(n_pu), hhm_id = 2L, age = sample(20:45, n_pu, TRUE))
+  )
+  households <- tibble(hh_id = seq_len(n_pu), income = runif(n_pu, 1e4, 2e5),
+                       n_members = 4, region = sample(1:4, n_pu, TRUE))
+  cls <- specs$classes[sample(nrow(specs$classes), nrow(children), TRUE), ]
+  enrollment <- tibble(hh_id = children$hh_id, child_id = children$child_id,
+                       ecec_choice = cls$ecec_type, ecec_hours_choice = cls$hours_choice)
+
+  cf <- build_ecec_features(children, parent_units, households, household_members, enrollment,
+                            income_pctiles = seq(2e3, 1.98e5, 2e3), source_label = 'test', is_nsece = TRUE)
+  pf <- build_ecec_pairs(cf)
+  tr <- prepare_ecec_training_data(cf, pf)
+
+  for (sp in list(list(family = 'baseline', lambda = 0),
+                  list(family = 'ranger', num.trees = 20, min.node.size = 5, mtry = 3, lambda = 0.1))) {
+    stages <- fit_ecec_chain(tr, list(A = sp, C1 = sp, B = sp, C2 = sp))
+    res <- predict_ecec_chain(stages, cf, pf, chunk_size = 17)
+    expect_equal(unname(rowSums(res$marginal_matrix)), rep(1, nrow(cf)), tolerance = 1e-9)
+    sums <- res$joint[, .(s = sum(p_joint)), by = .(hh_id, parent_unit_id, child_id_1, child_id_2)]
+    expect_equal(nrow(sums), nrow(pf))
+    expect_equal(sums$s, rep(1, nrow(sums)), tolerance = 1e-9)
+    # Older slot of the joint reproduces the older child's own marginal
+    key <- paste(cf$hh_id, cf$child_id)
+    older_marg <- res$marginal_matrix[match(paste(pf$hh_id, pf$child_id_o), key), , drop = FALSE]
+    implied_older <- res$joint[, .(p = sum(p_joint)), by = .(hh_id, child_id_1, child_id_2, ecec_choice_2, ecec_hours_choice_2)]
+    first_pair <- implied_older[hh_id == pf$hh_id[1] & child_id_2 == pf$child_id_o[1] & child_id_1 == pf$child_id_y[1]]
+    cls_idx <- match(paste(first_pair$ecec_choice_2, first_pair$ecec_hours_choice_2),
+                     paste(specs$classes$ecec_type, specs$classes$hours_choice))
+    expect_equal(first_pair$p, unname(older_marg[1, cls_idx]), tolerance = 1e-9)
+  }
+})
