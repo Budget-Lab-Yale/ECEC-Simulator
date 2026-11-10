@@ -129,9 +129,9 @@ if (!is.null(slurm_phase)) {
 # 1b. ACS Processing (demand-side data)
 #     - 2019 ACS hierarchical processing
 #     - Earnings imputation (Heckman)
-#     - ECEC enrollment imputation (Random Forest)
+#     - ECEC enrollment imputation (NSECE-trained chain: actual care given
+#       observed employment; marginals per child, joints for every pair)
 #     - Net cost imputation
-#     - Employment probability imputation (Random Forest)
 #     - SPM unit processing
 #
 #------------------------------------------------------------------------------

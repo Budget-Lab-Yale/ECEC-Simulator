@@ -480,14 +480,19 @@ run_calibration <- function() {
           }
         }
 
-        # Fall back to marginals for rows where joint doesn't sum to 1
+        # Every pseudofamily has its own pair joint (1b writes all choose(m, 2)
+        # pairs, youngest-first). A row that does not sum to 1 means a key
+        # mismatch (child ordering or IDs), so stop rather than silently fall
+        # back to independent marginals.
         row_sums <- rowSums(prob_mat)
-        rows_needing_fallback <- which(abs(row_sums - 1) > 1e-6)
-        if (length(rows_needing_fallback) > 0) {
-          prob_mat <- fill_marginal_probabilities(
-            prob_mat, pu_subset_prob, enrollment, catalog, n_children,
-            row_subset = rows_needing_fallback
-          )
+        bad_rows <- which(abs(row_sums - 1) > 1e-6)
+        if (length(bad_rows) > 0) {
+          bad_ids <- pu_subset_prob[head(bad_rows, 5), ] %>%
+            transmute(id = paste0(hh_id, '/', parent_unit_id, ' (children ', child_id.1, ', ', child_id.2, ')')) %>%
+            pull(id)
+          stop('build_calibration_type_data: ', length(bad_rows), ' two-child pseudofamilies have ',
+               'joint probabilities that do not sum to 1 (e.g. ', paste(bad_ids, collapse = '; '), '). ',
+               'Check that acs_enrollment_joint covers every pair with child_id_1 = younger child.')
         }
       } else {
         prob_mat <- fill_marginal_probabilities(
@@ -1713,6 +1718,22 @@ run_calibration <- function() {
     }
   }
 
+  # Calibration redesign pending (Nov 2026 change list, item 6). ACS
+  # processing now imputes ACTUAL care given observed employment only: the
+  # enrollment tables carry a single p_enrollment / p_joint column and
+  # p_employment is the observed-state indicator (the employment RF was
+  # removed). The alpha inversion below still expects care probabilities
+  # under every employment state (p_enrollment.<emp>, p_joint.<emp>) and RF
+  # employment probabilities, so it cannot run on these inputs.
+  if (!is.null(processed_acs_2019$enrollment) &&
+      !'p_enrollment.none' %in% names(processed_acs_2019$enrollment)) {
+    stop('run_calibration: ACS enrollment imputations no longer include counterfactual ',
+         'employment states (single p_enrollment / p_joint columns). The calibration ',
+         'redesign that replaces the counterfactual-employment alpha inversion is pending ',
+         '(model change list item 6). Next step: implement the redesigned calibration, or ',
+         'use a calibration interface (-C) built before this change.')
+  }
+
 
   #-------------------------------------------
   # Prepare calibration data
@@ -1897,7 +1918,8 @@ run_calibration <- function() {
       # Pivot children to wide format (child_id, age, weight by child number)
       children_wide <- children %>%
         group_by(hh_id, parent_unit_id) %>%
-        arrange(age) %>%
+        # Same child ordering as 1b and 3b: youngest first, ties by child_id
+        arrange(age, child_id, .by_group = TRUE) %>%
         mutate(child_num = row_number()) %>%
         ungroup() %>%
         pivot_wider(
