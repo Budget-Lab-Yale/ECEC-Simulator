@@ -1,0 +1,238 @@
+#------------------------------------------------------------------------------
+# fit_ecec_stage.R
+#
+# Fits one stage of the ECEC imputation chain under a model spec. Shared by
+# 1b (production fit) and the cross-validation harness so both use exactly
+# the same estimator.
+#
+# Spec (list):
+#   family  'baseline' | 'ranger' | 'glmnet' | 'xgboost' | 'ensemble'
+#   lambda  shrinkage weight toward the stage baseline, applied at prediction:
+#           p = (1 - lambda) p_model + lambda p_baseline
+#   ranger  : num.trees, min.node.size, mtry
+#   glmnet  : alpha, interactions (list of feature pairs), inner_folds
+#   xgboost : max_depth, eta, min_child_weight, subsample, colsample_bytree,
+#             max_rounds, early_stopping_rounds
+#   ensemble: components (list of specs; predictions averaged)
+#
+# Weights: survey weights normalized to mean 1 within the training data.
+# Forests use them only through the bootstrap (case.weights, with
+# replacement); glmnet and xgboost use them in the loss.
+#
+# Called from: 1b (ECEC imputation), tests/analyze_ecec_imputation_cv.R
+#------------------------------------------------------------------------------
+
+
+
+fit_ecec_stage <- function(df, outcome, features, weight_col, spec, outcome_levels,
+                           baseline_by = NULL, group_col = 'hh_id', seed = 1) {
+
+  #----------------------------------------------------------------------------
+  # Fit a stage model and its baseline.
+  #
+  # Params:
+  #   - df (df): training rows (complete features, non-missing outcome)
+  #   - outcome (chr): outcome column name
+  #   - features (chr vec): feature column names
+  #   - weight_col (chr): survey weight column name
+  #   - spec (list): model spec (see file header)
+  #   - outcome_levels (chr vec): full set of outcome levels (prediction
+  #     columns follow this order even if a level is absent in training)
+  #   - baseline_by (chr): grouping column for the baseline (NULL = marginal)
+  #   - group_col (chr): clustering column for inner validation folds
+  #   - seed (int): RNG seed
+  #
+  # Returns: (list) fitted stage object for predict_ecec_stage()
+  #----------------------------------------------------------------------------
+
+  y <- factor(as.character(df[[outcome]]), levels = outcome_levels)
+  if (anyNA(y)) {
+    stop('fit_ecec_stage: outcome ', outcome, ' has values outside outcome_levels or NA.')
+  }
+  w <- df[[weight_col]]
+  w <- w / mean(w)
+
+  baseline <- fit_ecec_baseline(y, w, if (is.null(baseline_by)) NULL else df[[baseline_by]],
+                                outcome_levels)
+
+  obj <- list(
+    spec = spec, outcome = outcome, features = features, outcome_levels = outcome_levels,
+    baseline_by = baseline_by, baseline = baseline, fit = NULL
+  )
+
+  obj$fit <- fit_ecec_model(df, y, w, features, spec, outcome_levels, group_col, seed)
+  obj
+}
+
+
+
+fit_ecec_model <- function(df, y, w, features, spec, outcome_levels, group_col, seed) {
+
+  #----------------------------------------------------------------------------
+  # Fit the non-baseline model component of a stage spec.
+  #
+  # Params:
+  #   - df (df): training rows
+  #   - y (factor): outcome with levels outcome_levels
+  #   - w (num vec): normalized weights
+  #   - features (chr vec): feature names
+  #   - spec (list): model spec
+  #   - outcome_levels (chr vec): outcome levels
+  #   - group_col (chr): clustering column for inner folds
+  #   - seed (int): RNG seed
+  #
+  # Returns: (list) family-specific fit (NULL for the baseline family)
+  #----------------------------------------------------------------------------
+
+  family <- spec$family
+  n_threads <- getOption('ecec_num_threads', NULL)
+
+  if (family == 'baseline') {
+    return(NULL)
+  }
+
+  if (family == 'ensemble') {
+    return(lapply(seq_along(spec$components), function(i) {
+      fit_ecec_model(df, y, w, features, spec$components[[i]], outcome_levels, group_col, seed + i)
+    }))
+  }
+
+  present <- levels(droplevels(y))
+  if (length(present) < 2) {
+    # Degenerate training outcome: the baseline carries the prediction
+    return(list(type = 'constant', present = present))
+  }
+
+  if (family == 'ranger') {
+    rf <- ranger::ranger(
+      x                         = df[, features, drop = FALSE],
+      y                         = droplevels(y),
+      case.weights              = w,
+      probability               = TRUE,
+      num.trees                 = spec$num.trees %||% 1000,
+      min.node.size             = spec$min.node.size %||% 10,
+      mtry                      = min(spec$mtry %||% floor(sqrt(length(features))), length(features)),
+      replace                   = TRUE,
+      respect.unordered.factors = 'partition',
+      num.threads               = n_threads,
+      seed                      = seed,
+      verbose                   = FALSE
+    )
+    return(list(type = 'ranger', model = rf))
+  }
+
+  if (family == 'glmnet') {
+    design <- build_ecec_design(df, features, splines = TRUE,
+                                interactions = spec$interactions %||% list())
+    # glmnet needs at least 2 observations per class: drop thinner classes
+    # (they get probability 0 from the model and baseline mass via lambda)
+    counts <- table(y)
+    keep_lv <- names(counts)[counts >= 2]
+    keep <- y %in% keep_lv
+    yy <- droplevels(y[keep])
+    groups <- df[[group_col]][keep]
+    set.seed(seed)
+    ug <- unique(groups)
+    fold_of_group <- sample(rep_len(seq_len(spec$inner_folds %||% 5), length(ug)))
+    foldid <- fold_of_group[match(groups, ug)]
+    fam <- if (nlevels(yy) == 2) 'binomial' else 'multinomial'
+    cvfit <- glmnet::cv.glmnet(
+      x = design$x[keep, , drop = FALSE], y = yy, weights = w[keep],
+      family = fam, alpha = spec$alpha %||% 0.5, foldid = foldid,
+      type.measure = 'deviance'
+    )
+    return(list(type = 'glmnet', model = cvfit, design_info = design$info,
+                classes = levels(yy), fam = fam))
+  }
+
+  if (family == 'xgboost') {
+    design <- build_ecec_design(df, features, splines = FALSE)
+    label <- as.integer(y) - 1L
+    K <- length(outcome_levels)
+    params <- list(
+      eta              = spec$eta %||% 0.05,
+      max_depth        = spec$max_depth %||% 3,
+      min_child_weight = spec$min_child_weight %||% 1,
+      subsample        = spec$subsample %||% 0.8,
+      colsample_bytree = spec$colsample_bytree %||% 0.8,
+      nthread          = n_threads %||% 1
+    )
+    if (K == 2) {
+      params$objective   <- 'binary:logistic'
+      params$eval_metric <- 'logloss'
+    } else {
+      params$objective   <- 'multi:softprob'
+      params$num_class   <- K
+      params$eval_metric <- 'mlogloss'
+    }
+
+    # Early stopping on a grouped 20% validation split, then refit on all
+    set.seed(seed)
+    groups <- df[[group_col]]
+    ug <- unique(groups)
+    val_groups <- sample(ug, max(1, round(0.2 * length(ug))))
+    is_val <- groups %in% val_groups
+    dtr <- xgboost::xgb.DMatrix(design$x[!is_val, , drop = FALSE], label = label[!is_val], weight = w[!is_val])
+    dva <- xgboost::xgb.DMatrix(design$x[is_val, , drop = FALSE], label = label[is_val], weight = w[is_val])
+    es <- xgboost::xgb.train(
+      params = params, data = dtr, nrounds = spec$max_rounds %||% 2000,
+      watchlist = list(val = dva), early_stopping_rounds = spec$early_stopping_rounds %||% 50,
+      verbose = 0
+    )
+    n_rounds <- max(1, es$best_iteration)
+    dall <- xgboost::xgb.DMatrix(design$x, label = label, weight = w)
+    model <- xgboost::xgb.train(params = params, data = dall, nrounds = n_rounds, verbose = 0)
+    return(list(type = 'xgboost', model = model, design_info = design$info, K = K, n_rounds = n_rounds))
+  }
+
+  stop('fit_ecec_model: unknown model family "', family, '". ',
+       'Use baseline, ranger, glmnet, xgboost, or ensemble.')
+}
+
+
+
+fit_ecec_baseline <- function(y, w, by, outcome_levels, smooth = 2, floor_p = 1e-4) {
+
+  #----------------------------------------------------------------------------
+  # Weighted baseline distribution: the marginal (by = NULL) or a crosstab
+  # by one grouping variable, smoothed toward the marginal with 'smooth'
+  # pseudo-observations (weights are normalized to mean 1, so this is in
+  # effective-observation units). A small floor keeps every level positive.
+  #
+  # Params:
+  #   - y (factor): outcome
+  #   - w (num vec): normalized weights
+  #   - by (vector or NULL): grouping variable
+  #   - outcome_levels (chr vec): outcome levels
+  #   - smooth (num): pseudo-observations toward the marginal
+  #   - floor_p (num): probability floor before renormalization
+  #
+  # Returns: (list) With 'marginal' (named num vec) and 'by_table' (matrix
+  #   of group x level probabilities, or NULL)
+  #----------------------------------------------------------------------------
+
+  tot <- tapply(w, y, sum)
+  tot[is.na(tot)] <- 0
+  marginal <- pmax(as.numeric(tot[outcome_levels]) / sum(tot), floor_p)
+  marginal <- marginal / sum(marginal)
+  names(marginal) <- outcome_levels
+
+  by_table <- NULL
+  if (!is.null(by)) {
+    g <- as.character(by)
+    groups <- sort(unique(g))
+    by_table <- t(vapply(groups, function(gg) {
+      sel <- g == gg
+      tg <- tapply(w[sel], y[sel], sum)
+      tg[is.na(tg)] <- 0
+      tg <- as.numeric(tg[outcome_levels])
+      p <- (tg + smooth * marginal) / (sum(tg) + smooth)
+      p <- pmax(p, floor_p)
+      p / sum(p)
+    }, numeric(length(outcome_levels))))
+    if (length(groups) == 1) by_table <- matrix(by_table, nrow = 1)
+    dimnames(by_table) <- list(groups, outcome_levels)
+  }
+
+  list(marginal = marginal, by_table = by_table)
+}
