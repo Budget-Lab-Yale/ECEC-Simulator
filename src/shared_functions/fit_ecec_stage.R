@@ -7,7 +7,7 @@
 #
 # Spec (list):
 #   family  'baseline' | 'ranger' | 'glmnet' | 'xgboost' | 'grf' | 'xgboost_rf' |
-#           'ensemble'
+#           'rfsrc' | 'ensemble'
 #   lambda  shrinkage weight toward the stage baseline, applied at prediction:
 #           p = (1 - lambda) p_model + lambda p_baseline
 #   ranger  : num.trees, min.node.size, mtry
@@ -24,11 +24,25 @@
 #             weighted marginal log shares; max_depth, min_child_weight,
 #             colsample_bynode, subsample, num_parallel_tree, nrounds
 #             (default 1; > 1 = 'boosted forest', extra Newton steps)
+#   rfsrc   : randomForestSRC classification forest set up to differ from
+#             the ranger family only where intended: splitrule ('gini' or
+#             'entropy'), num.trees, min.node.size (passed as rfsrc
+#             'nodesize', a MINIMUM TERMINAL node size; ranger's
+#             min.node.size is the minimum size of a node to split, so
+#             leaves are not directly comparable), mtry (raw features);
+#             weighted bootstrap with replacement of size n (case.wt), and
+#             nsplit = 0 (every split point; unordered factors: every
+#             complementary level partition, like ranger's 'partition').
+#             Caveat (randomForestSRC 3.2.3): the 'entropy' rule ignores
+#             nodesize on continuous features and grows near-singleton
+#             leaves (any nsplit, with or without replacement); 'gini'
+#             honors it
 #   ensemble: components (list of specs; predictions averaged)
 #
 # Weights: survey weights normalized to mean 1 within the training data.
 # ranger uses them only through the bootstrap (case.weights, with
-# replacement); glmnet, xgboost, and xgboost_rf use them in the loss; grf
+# replacement), as does rfsrc; glmnet, xgboost, and xgboost_rf use them in
+# the loss; grf
 # uses them as sample weights in its split criterion and leaf estimates.
 #
 # Called from: 1b (ECEC imputation), tests/analyze_ecec_imputation_cv.R
@@ -283,8 +297,37 @@ fit_ecec_model <- function(df, y, w, features, spec, outcome_levels, group_col, 
                 margin0 = margin0))
   }
 
+  if (family == 'rfsrc') {
+    x <- df[, features, drop = FALSE] %>%
+      mutate(across(where(is.character), factor))
+    dat <- data.frame(.y = droplevels(y), x, check.names = FALSE)
+    # rfsrc reads its thread count from the rf.cores option
+    if (!is.null(n_threads)) {
+      old_opt <- options(rf.cores = n_threads)
+      on.exit(options(old_opt), add = TRUE)
+    }
+    rf <- randomForestSRC::rfsrc(
+      .y ~ ., data = dat,
+      ntree      = spec$num.trees %||% 1000,
+      splitrule  = spec$splitrule %||% 'gini',
+      nodesize   = spec$min.node.size %||% 10,
+      mtry       = min(spec$mtry %||% floor(sqrt(length(features))), length(features)),
+      nsplit     = 0,
+      bootstrap  = 'by.root',
+      samptype   = 'swr',
+      sampsize   = nrow(dat),
+      case.wt    = w,
+      perf.type  = 'none',
+      importance = 'none',
+      forest     = TRUE,
+      seed       = -abs(as.integer(seed)) - 1L
+    )
+    return(list(type = 'rfsrc', model = rf, classes = levels(droplevels(y)),
+                char_features = features[map_lgl(df[, features, drop = FALSE], is.character)]))
+  }
+
   stop('fit_ecec_model: unknown model family "', family, '". ',
-       'Use baseline, ranger, glmnet, xgboost, grf, xgboost_rf, or ensemble.')
+       'Use baseline, ranger, glmnet, xgboost, grf, xgboost_rf, rfsrc, or ensemble.')
 }
 
 

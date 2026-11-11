@@ -146,5 +146,18 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
     return(out)
   }
 
+  if (fit$type == 'rfsrc') {
+    x <- newdata[, features, drop = FALSE] %>%
+      mutate(across(all_of(fit$char_features), factor))
+    n_threads <- getOption('ecec_num_threads', NULL)
+    if (!is.null(n_threads)) {
+      old_opt <- options(rf.cores = n_threads)
+      on.exit(options(old_opt), add = TRUE)
+    }
+    pr <- predict(fit$model, newdata = data.frame(x, check.names = FALSE))$predicted
+    out[, fit$classes] <- pr[, fit$classes, drop = FALSE]
+    return(out)
+  }
+
   stop('predict_ecec_model: unknown fit type ', fit$type)
 }

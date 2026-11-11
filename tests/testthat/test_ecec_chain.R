@@ -200,7 +200,7 @@ test_that('chain marginals and pair joints sum to 1', {
 
 
 
-test_that('grf and xgboost_rf families return aligned probability matrices', {
+test_that('grf, xgboost_rf, and rfsrc families return aligned probability matrices', {
   set.seed(11)
   n <- 300
   df <- tibble(
@@ -219,7 +219,9 @@ test_that('grf and xgboost_rf families return aligned probability matrices', {
   specs <- list(
     list(family = 'grf', num.trees = 200, min.node.size = 5, mtry = 'all', lambda = 0),
     list(family = 'xgboost_rf', num_parallel_tree = 100, max_depth = 4, min_child_weight = 1,
-         colsample_bynode = 1, lambda = 0)
+         colsample_bynode = 1, lambda = 0),
+    list(family = 'rfsrc', splitrule = 'gini', num.trees = 100, min.node.size = 5, mtry = 2, lambda = 0),
+    list(family = 'rfsrc', splitrule = 'entropy', num.trees = 100, min.node.size = 5, mtry = 2, lambda = 0)
   )
   for (sp in specs) {
     for (oc in list(list(y = 'y', lv = lv), list(y = 'y2', lv = lv2))) {
@@ -235,7 +237,7 @@ test_that('grf and xgboost_rf families return aligned probability matrices', {
     }
     # Level absent from training: no grf mass; shrinkage gives it baseline mass
     st <- fit_ecec_stage(df, 'y', c('income_pctile', 'region'), 'w', sp, lv)
-    if (sp$family == 'grf') {
+    if (sp$family %in% c('grf', 'rfsrc')) {
       expect_true(all(predict_ecec_stage(st, df)[, 'd'] == 0))
     }
     expect_true(all(predict_ecec_stage(st, df, lambda = 0.1)[, 'd'] > 0))

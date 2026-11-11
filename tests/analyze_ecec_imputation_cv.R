@@ -70,7 +70,11 @@
 #   candidate); if they do not, the prior winner and best ranger are refit
 #   on the current folds. Outputs: cv_family_candidates.csv,
 #   cv_family_insample.csv, cv_family_row_ll.csv.gz, cv_family_summary.txt.
-#   Skips the selection, challengers, and nested CV.
+#   Skips the selection, challengers, and nested CV. With rfsrc in
+#   --families, also writes cv_family_rfsrc_split_compare.csv (paired
+#   entropy - gini differences by config and at each arm's best, and gini
+#   vs the prior ranger at the same config); --rfsrc-top N restricts rfsrc
+#   to the prior run's N best ranger configs per stage.
 #
 # Outputs (in --out): cv_candidates.csv, cv_candidate_fold_scores.csv,
 #   cv_candidate_row_ll.csv.gz and cv_challenger_row_ll.csv.gz (per-row
@@ -137,6 +141,7 @@ parse_cv_args <- function(args) {
     se_rule   = get('--se-rule', 'household'),
     nested    = !('--skip-nested' %in% args),
     families  = get('--families'),
+    rfsrc_top = as.integer(get('--rfsrc-top', NA)),
     compare_dir = get('--compare-dir')
   )
   if (!is.null(out$families) && is.null(out$compare_dir)) {
@@ -232,7 +237,7 @@ glmnet_interactions <- list(
 )
 
 SIMPLICITY <- c(marginal = 0, baseline = 1, glmnet = 2, xgboost = 3, ranger = 4, grf = 4,
-                xgboost_rf = 4, ensemble = 5)
+                xgboost_rf = 4, rfsrc = 4, ensemble = 5)
 
 make_candidates <- function(stage_name, n_features, quick) {
 
@@ -264,6 +269,13 @@ make_candidates <- function(stage_name, n_features, quick) {
   for (md in if (quick) 3 else c(2, 3, 4)) for (mcw in if (quick) 5 else c(1, 5, 20)) {
     cands[[length(cands) + 1]] <- list(id = sprintf('xgboost_d%d_w%d', md, mcw), family = 'xgboost',
                                         max_depth = md, eta = 0.05, min_child_weight = mcw)
+  }
+  # randomForestSRC forests on the ranger grid, Gini vs entropy splits (the
+  # only difference between the two arms)
+  for (sr in c('gini', 'entropy')) for (ns in nodes) for (mt in mtrys) {
+    cands[[length(cands) + 1]] <- list(id = sprintf('rfsrc_%s_n%d_m%d', sr, ns, mt), family = 'rfsrc',
+                                        splitrule = sr, num.trees = if (quick) 300 else 1000,
+                                        min.node.size = ns, mtry = mt)
   }
   # Honest probability forest (grf): mtry over one-hot design columns
   for (ns in if (quick) 20 else c(5, 20, 80)) for (mt in c('sqrt', 'all')) {
@@ -729,7 +741,7 @@ run_family_variants <- function(families, compare_dir) {
   cat('Loading prior per-row log-likelihoods from', compare_dir, '\n')
   prior_rows <- fread(file.path(compare_dir, 'cv_candidate_row_ll.csv.gz'))
 
-  results <- list(); insample <- list(); row_out <- list(); checks <- list()
+  results <- list(); insample <- list(); row_out <- list(); checks <- list(); rfsrc_cmp <- list()
 
   for (stage_name in names(stage_defs)) {
     sd <- stage_defs[[stage_name]]
@@ -742,6 +754,13 @@ run_family_variants <- function(families, compare_dir) {
 
     all_cands <- make_candidates(stage_name, length(sd$features), args$quick)
     cands <- keep(all_cands, ~ .x$family %in% families)
+    # --rfsrc-top N: rfsrc only at the prior run's N best ranger configs
+    if (!is.na(args$rfsrc_top)) {
+      top_cfg <- prior_cands %>% filter(stage == stage_name, family == 'ranger') %>%
+        slice_max(mean_ll, n = args$rfsrc_top) %>% pull(candidate) %>% sub('ranger_', '', .)
+      cands <- keep(cands, ~ .x$family != 'rfsrc' || sub('rfsrc_(gini|entropy)_', '', .x$id) %in% top_cfg)
+      cat('  rfsrc configs (top', args$rfsrc_top, 'prior ranger):', paste(top_cfg, collapse = ', '), '\n')
+    }
 
     # Reference candidates from the prior run
     win_id <- prior_win$candidate[prior_win$stage == stage_name]
@@ -792,7 +811,9 @@ run_family_variants <- function(families, compare_dir) {
         list(diff = hd$delta, se_household = hd$se, se_nb = paired_se(d, 'nb', n_folds))
       })
       results[[paste(stage_name, cid)]] <- tibble(
-        stage = stage_name, candidate = cid, family = cands[[cid]]$family, lambda = tl$lambda,
+        stage = stage_name, candidate = cid, family = cands[[cid]]$family,
+        arm = paste0(cands[[cid]]$family, if (is.null(cands[[cid]]$splitrule)) '' else paste0('_', cands[[cid]]$splitrule)),
+        lambda = tl$lambda,
         lambda_at_boundary = tl$lambda >= max(lambda_grid),
         mean_ll = mean(tl$scores$ll), share_entropy_explained = 1 - mean(tl$scores$ll) / marg_ll,
         brier = mean(tl$scores$brier),
@@ -813,7 +834,7 @@ run_family_variants <- function(families, compare_dir) {
     # In-sample shares for the best candidate of each listed family (forked
     # workers; see OpenMP note at top)
     stage_tab <- bind_rows(results[startsWith(names(results), paste0(stage_name, ' '))])
-    best_ids <- stage_tab %>% group_by(family) %>% slice_max(mean_ll, n = 1) %>% pull(candidate)
+    best_ids <- stage_tab %>% group_by(arm) %>% slice_max(mean_ll, n = 1) %>% pull(candidate)
     ins <- mclapply(best_ids, function(cid) {
       sp <- cands[[cid]]; sp$lambda <- stage_lambda[[cid]]
       st <- fit_stage_def(sd, df, sp, seed = 7)
@@ -821,6 +842,48 @@ run_family_variants <- function(families, compare_dir) {
       ll <- function(p) sum(w * log(pmax(p[cbind(seq_len(nrow(p)), yi)], 1e-12))) / sum(w)
       c(tuned = ll(predict_ecec_stage(st, df)), raw = ll(predict_ecec_stage(st, df, lambda = 0)))
     }, mc.cores = max(1, min(length(best_ids), args$cores)))
+    # rfsrc: paired entropy - gini difference at every grid point and at
+    # each arm's best, and gini vs the prior run's ranger at the same config
+    # (package equivalence check)
+    rf_ids <- names(cands)[map_chr(cands, 'family') == 'rfsrc']
+    if (length(rf_ids) > 0) {
+      fm_of <- function(m) fold_means(m, folds, w)
+      pair_diff <- function(a, b) {
+        hd <- household_diff(a, b, hh, w)
+        d <- tibble(r = fm_of(a)$r, k = fm_of(a)$k, d = fm_of(a)$ll - fm_of(b)$ll)
+        tibble(diff = hd$delta, se_household = hd$se, se_nb = paired_se(d, 'nb', n_folds))
+      }
+      gini_ids <- rf_ids[startsWith(rf_ids, 'rfsrc_gini_')]
+      grid_cmp <- map_dfr(gini_ids, function(gid) {
+        cfg <- sub('rfsrc_gini_', '', gid)
+        eid <- paste0('rfsrc_entropy_', cfg)
+        rid <- paste0('ranger_', cfg)
+        ent <- if (eid %in% names(stage_rows)) pair_diff(stage_rows[[eid]], stage_rows[[gid]]) else NULL
+        pr <- if (match_ok) prior_mat(rid) else NULL
+        rng <- if (!is.null(pr)) pair_diff(stage_rows[[gid]], pr$ll) else NULL
+        tibble(stage = stage_name, config = cfg,
+               entropy_minus_gini = ent$diff %||% NA_real_,
+               se_household = ent$se_household %||% NA_real_, se_nb = ent$se_nb %||% NA_real_,
+               gini_minus_ranger = rng$diff %||% NA_real_,
+               se_household_vs_ranger = rng$se_household %||% NA_real_)
+      })
+      best_g <- stage_tab %>% filter(arm == 'rfsrc_gini') %>% slice_max(mean_ll, n = 1) %>% pull(candidate)
+      best_e <- stage_tab %>% filter(arm == 'rfsrc_entropy') %>% slice_max(mean_ll, n = 1) %>% pull(candidate)
+      if (length(best_g) == 1 && length(best_e) == 1) {
+        b <- pair_diff(stage_rows[[best_e]], stage_rows[[best_g]])
+        grid_cmp <- bind_rows(grid_cmp, tibble(
+          stage = stage_name, config = paste0('best: ', best_e, ' - ', best_g),
+          entropy_minus_gini = b$diff, se_household = b$se_household, se_nb = b$se_nb))
+      }
+      rfsrc_cmp[[stage_name]] <- grid_cmp
+      cat('  rfsrc entropy - gini (household SE):\n')
+      for (i in seq_len(nrow(grid_cmp))) {
+        cat(sprintf('    %-45s %+.4f (%.4f) | gini - ranger %+.4f (%.4f)\n', grid_cmp$config[i],
+                    grid_cmp$entropy_minus_gini[i], grid_cmp$se_household[i],
+                    grid_cmp$gini_minus_ranger[i], grid_cmp$se_household_vs_ranger[i]))
+      }
+    }
+
     insample[[stage_name]] <- tibble(
       stage = stage_name, candidate = best_ids, lambda = unlist(stage_lambda[best_ids]),
       insample_ll = map_dbl(ins, 'tuned'), insample_ll_lambda0 = map_dbl(ins, 'raw'),
@@ -837,6 +900,9 @@ run_family_variants <- function(families, compare_dir) {
   write_csv(results, file.path(args$out, 'cv_family_candidates.csv'))
   write_csv(insample, file.path(args$out, 'cv_family_insample.csv'))
   write_csv(bind_rows(row_out), file.path(args$out, 'cv_family_row_ll.csv.gz'))
+  if (length(rfsrc_cmp) > 0) {
+    write_csv(bind_rows(rfsrc_cmp), file.path(args$out, 'cv_family_rfsrc_split_compare.csv'))
+  }
   writeLines(c(
     paste('Families:', paste(families, collapse = ', '), '| compared with:', compare_dir),
     capture.output(print(as.data.frame(checks))), '',
@@ -844,7 +910,8 @@ run_family_variants <- function(families, compare_dir) {
                                                           share_entropy_explained, diff_vs_winner,
                                                           se_household_vs_winner, diff_vs_best_ranger,
                                                           se_household_vs_best_ranger)), digits = 4)), '',
-    capture.output(print(as.data.frame(insample), digits = 4))
+    capture.output(print(as.data.frame(insample), digits = 4)), '',
+    if (length(rfsrc_cmp) > 0) capture.output(print(as.data.frame(bind_rows(rfsrc_cmp)), digits = 4)) else character(0)
   ), file.path(args$out, 'cv_family_summary.txt'))
   cat('\nFamily comparison complete. Outputs in', args$out, '\n')
 }
