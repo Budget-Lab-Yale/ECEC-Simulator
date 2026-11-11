@@ -197,3 +197,47 @@ test_that('chain marginals and pair joints sum to 1', {
     expect_equal(first_pair$p, unname(older_marg[1, cls_idx]), tolerance = 1e-9)
   }
 })
+
+
+
+test_that('grf and xgboost_rf families return aligned probability matrices', {
+  set.seed(11)
+  n <- 300
+  df <- tibble(
+    hh_id         = rep(seq_len(150), each = 2),
+    income_pctile = runif(n, 1, 100),
+    region        = factor(sample(1:4, n, TRUE)),
+    w             = runif(n, 50, 150)
+  )
+  # Multiclass outcome with one level ('d') absent from training; signal in income
+  lv <- c('a', 'b', 'c', 'd')
+  df$y <- factor(ifelse(df$income_pctile > 60, 'a', sample(c('b', 'c'), n, TRUE)), levels = lv)
+  # Binary outcome
+  lv2 <- c('pt', 'ft')
+  df$y2 <- factor(ifelse(runif(n) < plogis((df$income_pctile - 50) / 15), 'ft', 'pt'), levels = lv2)
+
+  specs <- list(
+    list(family = 'grf', num.trees = 200, min.node.size = 5, mtry = 'all', lambda = 0),
+    list(family = 'xgboost_rf', num_parallel_tree = 100, max_depth = 4, min_child_weight = 1,
+         colsample_bynode = 1, lambda = 0)
+  )
+  for (sp in specs) {
+    for (oc in list(list(y = 'y', lv = lv), list(y = 'y2', lv = lv2))) {
+      st <- fit_ecec_stage(df, oc$y, c('income_pctile', 'region'), 'w', sp, oc$lv)
+      p <- predict_ecec_stage(st, df)
+      expect_equal(dim(p), c(n, length(oc$lv)))
+      expect_equal(colnames(p), oc$lv)
+      expect_equal(unname(rowSums(p)), rep(1, n), tolerance = 1e-6)
+      expect_true(all(p >= 0))
+      # Signal: the high-income class is predicted more often where it occurs
+      hit <- df[[oc$y]] == oc$lv[1]
+      expect_gt(mean(p[hit, oc$lv[1]]), mean(p[!hit, oc$lv[1]]))
+    }
+    # Level absent from training: no grf mass; shrinkage gives it baseline mass
+    st <- fit_ecec_stage(df, 'y', c('income_pctile', 'region'), 'w', sp, lv)
+    if (sp$family == 'grf') {
+      expect_true(all(predict_ecec_stage(st, df)[, 'd'] == 0))
+    }
+    expect_true(all(predict_ecec_stage(st, df, lambda = 0.1)[, 'd'] > 0))
+  }
+})

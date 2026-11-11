@@ -125,7 +125,7 @@ The care choice of a child, or of a pair of under-5 siblings, is factored into f
 | B | younger sibling's type, given the older sibling's type and hours | all choose(m, 2) under-5 pairs per parent unit, older child first | (w_older + w_younger) / (m - 1) |
 | C2 | younger sibling's hours | B rows in non-parental care | pair weight |
 
-One pooled model per stage covers single- and two-parent units and all family sizes. Features (`build_ecec_features()`): child age and sex, household income percentile, household size, Census region, partner present, caregiver and partner ages, single father, caregiver and partner employment (point-in-time), number of under-5s, and the youngest/oldest other under-5 sibling's age; placeholders mark values that do not apply (no partner, no sibling). All factors are unordered. Zero-parent children are excluded. Current production specs (harness run of 2026-11-10): boosted trees (xgboost, depth 2) for A, C1 and B, and a probability forest for C2. Each stage's spec sets the model family (`ranger`, `glmnet`, `xgboost`, `baseline`, or an `ensemble`), its hyperparameters, and `lambda`, the shrinkage of predictions toward the stage baseline. Forests use survey weights through a weighted bootstrap (`case.weights`, with replacement) on the raw NSECE rows.
+One pooled model per stage covers single- and two-parent units and all family sizes. Features (`build_ecec_features()`): child age and sex, household income percentile, household size, Census region, partner present, caregiver and partner ages, single father, caregiver and partner employment (point-in-time), number of under-5s, and the youngest/oldest other under-5 sibling's age; placeholders mark values that do not apply (no partner, no sibling). All factors are unordered. Zero-parent children are excluded. Current production specs (harness run of 2026-11-10): boosted trees (xgboost, depth 2) for A, C1 and B, and a probability forest for C2. Each stage's spec sets the model family (`ranger`, `glmnet`, `xgboost`, `grf` (honest probability forest, clustered by household), `xgboost_rf` (xgboost random-forest mode, split on the log-likelihood), `baseline`, or an `ensemble`), its hyperparameters, and `lambda`, the shrinkage of predictions toward the stage baseline. Forests use survey weights through a weighted bootstrap (`case.weights`, with replacement) on the raw NSECE rows.
 
 Outputs (`estimation/data/`):
 - `acs_enrollment_2019.csv`: one row per under-5 child x care class, `p_enrollment` = A x C1
@@ -140,6 +140,8 @@ module load R
 srun --mem=64G --cpus-per-task=32 --time=06:00:00 \
   Rscript tests/analyze_ecec_imputation_cv.R --interface <timestamp> --out <dir> --cores 32
 ```
+
+The candidate grid includes ranger, glmnet, xgboost, honest `grf` forests and xgboost random-forest mode. To score only some families against a prior full run (same folds and seeds; the prior run's per-row log-likelihoods supply its winner and best ranger), add `--families grf,xgboost_rf --compare-dir <prior run dir>`. This writes `cv_family_candidates.csv` (tuned shrinkage, held-out share, household and Nadeau-Bengio paired differences vs the prior winner and best ranger), `cv_family_insample.csv` and `cv_family_summary.txt`, and skips selection, challengers and nested CV.
 
 ### Parent Unit Types
 
@@ -250,4 +252,4 @@ dependencies:
 ## Requirements
 
 - R 4.0+
-- Key packages: data.table, tidyverse, yaml, ranger, glmnet, xgboost, openxlsx, sampleSelection, Hmisc (testthat for `Rscript tests/run_tests.R`)
+- Key packages: data.table, tidyverse, yaml, ranger, glmnet, xgboost, grf, openxlsx, sampleSelection, Hmisc (testthat for `Rscript tests/run_tests.R`)

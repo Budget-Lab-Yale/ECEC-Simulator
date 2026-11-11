@@ -124,5 +124,27 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
     return(out)
   }
 
+  if (fit$type == 'grf') {
+    x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
+    pr <- predict(fit$model, newdata = x,
+                  num.threads = getOption('ecec_num_threads', NULL))$predictions
+    colnames(pr) <- fit$classes
+    out[, fit$classes] <- pr
+    return(out)
+  }
+
+  if (fit$type == 'xgboost_rf') {
+    x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
+    dx <- xgboost::xgb.DMatrix(x, base_margin = rep(fit$margin0, times = n))
+    pr <- predict(fit$model, dx)
+    if (fit$K == 2) {
+      out[, lv[2]] <- pr
+      out[, lv[1]] <- 1 - pr
+    } else {
+      out[, ] <- matrix(pr, nrow = n, ncol = fit$K, byrow = TRUE)
+    }
+    return(out)
+  }
+
   stop('predict_ecec_model: unknown fit type ', fit$type)
 }

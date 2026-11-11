@@ -6,18 +6,30 @@
 # the same estimator.
 #
 # Spec (list):
-#   family  'baseline' | 'ranger' | 'glmnet' | 'xgboost' | 'ensemble'
+#   family  'baseline' | 'ranger' | 'glmnet' | 'xgboost' | 'grf' | 'xgboost_rf' |
+#           'ensemble'
 #   lambda  shrinkage weight toward the stage baseline, applied at prediction:
 #           p = (1 - lambda) p_model + lambda p_baseline
 #   ranger  : num.trees, min.node.size, mtry
 #   glmnet  : alpha, interactions (list of feature pairs), inner_folds
 #   xgboost : max_depth, eta, min_child_weight, subsample, colsample_bytree,
 #             max_rounds, early_stopping_rounds
+#   grf     : honest probability forest (grf::probability_forest) on the
+#             boosting design matrix; num.trees, min.node.size, mtry
+#             ('sqrt', 'all', or a count of design columns), honesty;
+#             clustered by household (group_col)
+#   xgboost_rf: xgboost random-forest mode (one round of num_parallel_tree
+#             trees, eta = 1, row subsampling, per-split column sampling),
+#             grown on the log-likelihood objective from a margin of the
+#             weighted marginal log shares; max_depth, min_child_weight,
+#             colsample_bynode, subsample, num_parallel_tree, nrounds
+#             (default 1; > 1 = 'boosted forest', extra Newton steps)
 #   ensemble: components (list of specs; predictions averaged)
 #
 # Weights: survey weights normalized to mean 1 within the training data.
-# Forests use them only through the bootstrap (case.weights, with
-# replacement); glmnet and xgboost use them in the loss.
+# ranger uses them only through the bootstrap (case.weights, with
+# replacement); glmnet, xgboost, and xgboost_rf use them in the loss; grf
+# uses them as sample weights in its split criterion and leaf estimates.
 #
 # Called from: 1b (ECEC imputation), tests/analyze_ecec_imputation_cv.R
 #------------------------------------------------------------------------------
@@ -200,8 +212,79 @@ fit_ecec_model <- function(df, y, w, features, spec, outcome_levels, group_col, 
     return(list(type = 'xgboost', model = model, design_info = design$info, K = K, n_rounds = n_rounds))
   }
 
+  if (family == 'grf') {
+    design <- build_ecec_design(df, features, splines = FALSE)
+    p_cols <- ncol(design$x)
+    mtry <- spec$mtry %||% 'sqrt'
+    mtry <- if (identical(mtry, 'sqrt')) {
+      ceiling(sqrt(p_cols))
+    } else if (identical(mtry, 'all')) {
+      p_cols
+    } else {
+      min(as.integer(mtry), p_cols)
+    }
+    # Clusters: household ids (bootstrap and honesty splits by household)
+    clusters <- if (!is.null(group_col) && group_col %in% names(df)) {
+      as.integer(factor(df[[group_col]]))
+    } else {
+      NULL
+    }
+    yy <- droplevels(y)
+    pf <- grf::probability_forest(
+      X              = design$x,
+      Y              = yy,
+      sample.weights = w,
+      clusters       = clusters,
+      num.trees      = spec$num.trees %||% 2000,
+      min.node.size  = spec$min.node.size %||% 5,
+      mtry           = mtry,
+      honesty        = spec$honesty %||% TRUE,
+      num.threads    = n_threads,
+      seed           = seed
+    )
+    return(list(type = 'grf', model = pf, design_info = design$info, classes = levels(yy)))
+  }
+
+  if (family == 'xgboost_rf') {
+    design <- build_ecec_design(df, features, splines = FALSE)
+    label <- as.integer(y) - 1L
+    K <- length(outcome_levels)
+
+    # Starting margin: weighted marginal log shares (floored), so the one
+    # Newton step of each tree moves away from the population shares
+    tot <- tapply(w, y, sum)
+    tot[is.na(tot)] <- 0
+    shares <- pmax(as.numeric(tot[outcome_levels]) / sum(tot), 1e-4)
+    shares <- shares / sum(shares)
+    margin0 <- if (K == 2) qlogis(shares[2]) else log(shares)
+
+    params <- list(
+      eta               = 1,
+      num_parallel_tree = spec$num_parallel_tree %||% 500,
+      subsample         = spec$subsample %||% 0.632,
+      colsample_bynode  = spec$colsample_bynode %||% 0.5,
+      max_depth         = spec$max_depth %||% 6,
+      min_child_weight  = spec$min_child_weight %||% 1,
+      lambda            = spec$reg_lambda %||% 1,
+      nthread           = n_threads %||% 1
+    )
+    if (K == 2) {
+      params$objective <- 'binary:logistic'
+    } else {
+      params$objective <- 'multi:softprob'
+      params$num_class <- K
+    }
+    set.seed(seed)
+    dall <- xgboost::xgb.DMatrix(design$x, label = label, weight = w,
+                                 base_margin = rep(margin0, times = nrow(design$x)))
+    model <- xgboost::xgb.train(params = params, data = dall, nrounds = spec$nrounds %||% 1,
+                                verbose = 0)
+    return(list(type = 'xgboost_rf', model = model, design_info = design$info, K = K,
+                margin0 = margin0))
+  }
+
   stop('fit_ecec_model: unknown model family "', family, '". ',
-       'Use baseline, ranger, glmnet, xgboost, or ensemble.')
+       'Use baseline, ranger, glmnet, xgboost, grf, xgboost_rf, or ensemble.')
 }
 
 

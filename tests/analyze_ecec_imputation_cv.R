@@ -13,7 +13,8 @@
 #     also reported as the share of the marginal's entropy explained.
 #     Secondary: Brier score; reliability tables for the winners.
 # E3  Candidates per stage: marginal, stage baseline, ranger grid, glmnet,
-#     xgboost, ensemble (best ranger + best glmnet).
+#     xgboost, honest grf probability forest, xgboost random-forest mode,
+#     ensemble (best ranger + best glmnet).
 # E4  Shrinkage p = (1 - lambda) p_model + lambda p_baseline, lambda tuned on
 #     the same folds for every candidate.
 # E5  One-SE rule (household-level paired SE by default, see --se-rule) with
@@ -35,6 +36,7 @@
 #     Rscript tests/analyze_ecec_imputation_cv.R --interface <timestamp> \
 #       --out <output dir> [--cores 32] [--repeats 5] [--folds 5] [--quick] [--resume]
 #       [--se-rule household|nb|repeat|naive] [--skip-nested]
+#       [--families grf,xgboost_rf --compare-dir <prior full-run output dir>]
 #
 # --interface: an output timestamp whose estimation/data holds NSECE tables
 #   (nsece_*_2019.csv), or a full path to such a data directory.
@@ -59,6 +61,16 @@
 #   Picks under household and NB are reported in cv_winners.csv; all four
 #   SE columns are in cv_candidates.csv.
 # --skip-nested: skip the nested-CV estimate for the winning chain (E7).
+# --families: run ONLY the listed candidate families (comma-separated,
+#   e.g. grf,xgboost_rf) on the same folds and seeds, then compare them with
+#   the saved per-row out-of-fold log-likelihoods of a prior full run in
+#   --compare-dir (its stage winners and best ranger), and report in-sample
+#   shares for the best candidate of each listed family. The comparison
+#   checks that rows and folds match (by recomputing the marginal
+#   candidate); if they do not, the prior winner and best ranger are refit
+#   on the current folds. Outputs: cv_family_candidates.csv,
+#   cv_family_insample.csv, cv_family_row_ll.csv.gz, cv_family_summary.txt.
+#   Skips the selection, challengers, and nested CV.
 #
 # Outputs (in --out): cv_candidates.csv, cv_candidate_fold_scores.csv,
 #   cv_candidate_row_ll.csv.gz and cv_challenger_row_ll.csv.gz (per-row
@@ -123,8 +135,13 @@ parse_cv_args <- function(args) {
     quick     = '--quick' %in% args,
     resume    = '--resume' %in% args,
     se_rule   = get('--se-rule', 'household'),
-    nested    = !('--skip-nested' %in% args)
+    nested    = !('--skip-nested' %in% args),
+    families  = get('--families'),
+    compare_dir = get('--compare-dir')
   )
+  if (!is.null(out$families) && is.null(out$compare_dir)) {
+    stop('analyze_ecec_imputation_cv: --families requires --compare-dir (a prior full-run output dir).')
+  }
   if (!out$se_rule %in% c('household', 'repeat', 'nb', 'naive')) {
     stop('analyze_ecec_imputation_cv: --se-rule must be household, repeat, nb, or naive.')
   }
@@ -214,7 +231,8 @@ glmnet_interactions <- list(
             c('ecec_type_y', 'employment_choice_pc'))
 )
 
-SIMPLICITY <- c(marginal = 0, baseline = 1, glmnet = 2, xgboost = 3, ranger = 4, ensemble = 5)
+SIMPLICITY <- c(marginal = 0, baseline = 1, glmnet = 2, xgboost = 3, ranger = 4, grf = 4,
+                xgboost_rf = 4, ensemble = 5)
 
 make_candidates <- function(stage_name, n_features, quick) {
 
@@ -246,6 +264,22 @@ make_candidates <- function(stage_name, n_features, quick) {
   for (md in if (quick) 3 else c(2, 3, 4)) for (mcw in if (quick) 5 else c(1, 5, 20)) {
     cands[[length(cands) + 1]] <- list(id = sprintf('xgboost_d%d_w%d', md, mcw), family = 'xgboost',
                                         max_depth = md, eta = 0.05, min_child_weight = mcw)
+  }
+  # Honest probability forest (grf): mtry over one-hot design columns
+  for (ns in if (quick) 20 else c(5, 20, 80)) for (mt in c('sqrt', 'all')) {
+    cands[[length(cands) + 1]] <- list(id = sprintf('grf_n%d_m%s', ns, mt), family = 'grf',
+                                        num.trees = if (quick) 500 else 2000, min.node.size = ns, mtry = mt)
+  }
+  # xgboost random-forest mode (log-likelihood split gain); nrounds > 1 adds
+  # Newton steps (each forest's leaves are one Newton step from the margin)
+  for (md in if (quick) 6 else c(6, 12)) for (mcw in if (quick) 1 else c(1, 5)) {
+    for (cs in if (quick) 0.5 else c(0.5, 1)) for (nr in if (quick) c(1, 3) else c(1, 3)) {
+      cands[[length(cands) + 1]] <- list(
+        id = sprintf('xgbrf_d%d_w%d_c%.1f_r%d', md, mcw, cs, nr), family = 'xgboost_rf',
+        num_parallel_tree = if (quick) 100 else 500, max_depth = md, min_child_weight = mcw,
+        colsample_bynode = cs, subsample = 0.632, nrounds = nr
+      )
+    }
   }
   set_names(cands, map_chr(cands, 'id'))
 }
@@ -665,6 +699,161 @@ select_stage <- function(stage_name, sd, df = sd$df, folds = make_folds(df),
     oof = oofs[[win_id]], scores = tuned[[win_id]]$scores, rows = rows,
     fold_scores = imap_dfr(sc, ~ .x %>% mutate(stage = stage_name, candidate = .y))
   )
+}
+
+
+
+#------------------------------------------------------------------------------
+# --families: listed families only, compared with a prior full run
+#------------------------------------------------------------------------------
+
+run_family_variants <- function(families, compare_dir) {
+
+  #----------------------------------------------------------------------------
+  # Out-of-fold scores for the listed candidate families on the shared folds,
+  # compared with the prior run's stage winner and best ranger (household
+  # and NB paired SEs), plus in-sample shares for the best candidate of each
+  # listed family. Writes cv_family_* outputs to args$out.
+  #
+  # Params:
+  #   - families (chr vec): candidate families to run (e.g. grf, xgboost_rf)
+  #   - compare_dir (chr): prior full-run output directory (cv_candidates.csv,
+  #     cv_winners.csv, cv_winner_specs.rds, cv_candidate_row_ll.csv.gz)
+  #
+  # Returns: nothing (writes files)
+  #----------------------------------------------------------------------------
+
+  prior_cands <- read_csv(file.path(compare_dir, 'cv_candidates.csv'), show_col_types = FALSE)
+  prior_win   <- read_csv(file.path(compare_dir, 'cv_winners.csv'), show_col_types = FALSE)
+  prior_specs <- readRDS(file.path(compare_dir, 'cv_winner_specs.rds'))
+  cat('Loading prior per-row log-likelihoods from', compare_dir, '\n')
+  prior_rows <- fread(file.path(compare_dir, 'cv_candidate_row_ll.csv.gz'))
+
+  results <- list(); insample <- list(); row_out <- list(); checks <- list()
+
+  for (stage_name in names(stage_defs)) {
+    sd <- stage_defs[[stage_name]]
+    df <- sd$df
+    folds <- make_folds(df)
+    n_folds <- length(unique(folds[[1]]))
+    hh <- df$hh_id
+    w <- df[[sd$weight]]
+    cat(sprintf('\n=== Stage %s: %d rows ===\n', stage_name, nrow(df)))
+
+    all_cands <- make_candidates(stage_name, length(sd$features), args$quick)
+    cands <- keep(all_cands, ~ .x$family %in% families)
+
+    # Reference candidates from the prior run
+    win_id <- prior_win$candidate[prior_win$stage == stage_name]
+    rf_row <- prior_cands %>% filter(stage == stage_name, family == 'ranger') %>% slice_max(mean_ll, n = 1)
+    ref_ids <- c(winner = win_id, best_ranger = rf_row$candidate)
+
+    prior_mat <- function(cid) {
+      x <- prior_rows[stage == stage_name & candidate == cid]
+      if (nrow(x) == 0) return(NULL)
+      x <- x[order(r, row)]
+      list(ll = matrix(x$ll, nrow = max(x$row)), hh = x[r == 1]$hh_id, w = x[r == 1]$w)
+    }
+
+    # Check rows and folds: recompute the marginal candidate and compare
+    marg_oof <- run_oof(sd, all_cands$marginal, df = df, folds = folds)
+    marg_rows <- row_ll(sd, marg_oof, 0, df = df)
+    pm <- prior_mat('marginal')
+    match_ok <- !is.null(pm) && nrow(pm$ll) == nrow(df) && ncol(pm$ll) == length(folds) &&
+      all(pm$hh == hh) && isTRUE(all.equal(pm$w, w)) && max(abs(pm$ll - marg_rows)) < 1e-8
+    checks[[stage_name]] <- tibble(stage = stage_name, rows_and_folds_match = match_ok)
+    cat(sprintf('  Prior rows/folds match: %s\n', match_ok))
+
+    ref_rows <- if (match_ok) {
+      map(ref_ids, ~ prior_mat(.x)$ll)
+    } else {
+      cat('  Refitting prior winner and best ranger on the current folds\n')
+      # Prior specs come from the full grid (the prior run's ids may not be in a --quick grid)
+      full_cands <- make_candidates(stage_name, length(sd$features), FALSE)
+      ref_specs <- list(winner = prior_specs[[stage_name]], best_ranger = full_cands[[rf_row$candidate]])
+      ref_lambda <- c(winner = unname(prior_specs[[stage_name]]$lambda), best_ranger = rf_row$lambda)
+      imap(ref_specs, ~ row_ll(sd, run_oof(sd, .x, df = df, folds = folds), ref_lambda[[.y]], df = df))
+    }
+    marg_ll <- mean(fold_means(marg_rows, folds, w)$ll)
+    ref_fm <- map(ref_rows, ~ fold_means(.x, folds, w))
+
+    # New candidates
+    stage_rows <- list(); stage_lambda <- c()
+    for (cid in names(cands)) {
+      t0 <- Sys.time()
+      oof <- run_oof(sd, cands[[cid]], df = df, folds = folds)
+      tl <- tune_lambda(sd, oof, df = df, folds = folds)
+      stage_rows[[cid]] <- row_ll(sd, oof, tl$lambda, df = df)
+      stage_lambda[[cid]] <- tl$lambda
+      fm <- fold_means(stage_rows[[cid]], folds, w)
+      cmp <- imap(ref_rows, function(ref, nm) {
+        hd <- household_diff(stage_rows[[cid]], ref, hh, w)
+        d <- tibble(r = fm$r, k = fm$k, d = fm$ll - ref_fm[[nm]]$ll)
+        list(diff = hd$delta, se_household = hd$se, se_nb = paired_se(d, 'nb', n_folds))
+      })
+      results[[paste(stage_name, cid)]] <- tibble(
+        stage = stage_name, candidate = cid, family = cands[[cid]]$family, lambda = tl$lambda,
+        lambda_at_boundary = tl$lambda >= max(lambda_grid),
+        mean_ll = mean(tl$scores$ll), share_entropy_explained = 1 - mean(tl$scores$ll) / marg_ll,
+        brier = mean(tl$scores$brier),
+        prior_winner = ref_ids[['winner']],
+        diff_vs_winner = cmp$winner$diff, se_household_vs_winner = cmp$winner$se_household,
+        se_nb_vs_winner = cmp$winner$se_nb,
+        prior_best_ranger = ref_ids[['best_ranger']],
+        diff_vs_best_ranger = cmp$best_ranger$diff, se_household_vs_best_ranger = cmp$best_ranger$se_household,
+        se_nb_vs_best_ranger = cmp$best_ranger$se_nb
+      )
+      cat(sprintf('  %-26s share %.4f (lambda %.3f) | vs winner %+.4f (hh SE %.4f) | vs best ranger %+.4f (hh SE %.4f) [%.0fs]\n',
+                  cid, 1 - mean(tl$scores$ll) / marg_ll, tl$lambda, cmp$winner$diff, cmp$winner$se_household,
+                  cmp$best_ranger$diff, cmp$best_ranger$se_household,
+                  as.numeric(difftime(Sys.time(), t0, units = 'secs'))))
+      row_out[[paste(stage_name, cid)]] <- rows_long(stage_rows[[cid]], hh, w, stage = stage_name, candidate = cid)
+    }
+
+    # In-sample shares for the best candidate of each listed family (forked
+    # workers; see OpenMP note at top)
+    stage_tab <- bind_rows(results[startsWith(names(results), paste0(stage_name, ' '))])
+    best_ids <- stage_tab %>% group_by(family) %>% slice_max(mean_ll, n = 1) %>% pull(candidate)
+    ins <- mclapply(best_ids, function(cid) {
+      sp <- cands[[cid]]; sp$lambda <- stage_lambda[[cid]]
+      st <- fit_stage_def(sd, df, sp, seed = 7)
+      yi <- match(as.character(df[[sd$outcome]]), sd$levels)
+      ll <- function(p) sum(w * log(pmax(p[cbind(seq_len(nrow(p)), yi)], 1e-12))) / sum(w)
+      c(tuned = ll(predict_ecec_stage(st, df)), raw = ll(predict_ecec_stage(st, df, lambda = 0)))
+    }, mc.cores = max(1, min(length(best_ids), args$cores)))
+    insample[[stage_name]] <- tibble(
+      stage = stage_name, candidate = best_ids, lambda = unlist(stage_lambda[best_ids]),
+      insample_ll = map_dbl(ins, 'tuned'), insample_ll_lambda0 = map_dbl(ins, 'raw'),
+      marginal_cv_ll = marg_ll,
+      insample_share_entropy_explained = 1 - insample_ll / marg_ll,
+      insample_share_lambda0 = 1 - insample_ll_lambda0 / marg_ll,
+      cv_share_entropy_explained = stage_tab$share_entropy_explained[match(best_ids, stage_tab$candidate)]
+    )
+  }
+
+  results <- bind_rows(results)
+  insample <- bind_rows(insample)
+  checks <- bind_rows(checks)
+  write_csv(results, file.path(args$out, 'cv_family_candidates.csv'))
+  write_csv(insample, file.path(args$out, 'cv_family_insample.csv'))
+  write_csv(bind_rows(row_out), file.path(args$out, 'cv_family_row_ll.csv.gz'))
+  writeLines(c(
+    paste('Families:', paste(families, collapse = ', '), '| compared with:', compare_dir),
+    capture.output(print(as.data.frame(checks))), '',
+    capture.output(print(as.data.frame(results %>% select(stage, candidate, lambda, lambda_at_boundary,
+                                                          share_entropy_explained, diff_vs_winner,
+                                                          se_household_vs_winner, diff_vs_best_ranger,
+                                                          se_household_vs_best_ranger)), digits = 4)), '',
+    capture.output(print(as.data.frame(insample), digits = 4))
+  ), file.path(args$out, 'cv_family_summary.txt'))
+  cat('\nFamily comparison complete. Outputs in', args$out, '\n')
+}
+
+
+
+if (!is.null(args$families)) {
+  run_family_variants(strsplit(args$families, ',')[[1]], args$compare_dir)
+  quit(save = 'no')
 }
 
 
