@@ -92,13 +92,13 @@ config/
 ├── demand/                   # Calibrated demand parameters (timestamped)
 └── supply/                   # Calibrated supply parameters (timestamped)
 
-tests/                        # testthat test suite
+tests/                        # testthat suite (run_tests.R) + analyze_ecec_imputation_cv.R
 slurm/                        # SLURM parallel execution scripts
 ```
 
 ## Model Flow
 
-1. **Processing** - Process NSECE (supply-side) and ACS (demand-side) microdata. Imputes earnings (Heckman selection), childcare enrollment and prices (random forest), employment (random forest), taxes (percentile-based donor matching), and SPM poverty units. Tax units use the Census Bureau's corrected April 2024 ACS-SPM `Tax_unit` identifiers (joined via a crosswalk; the legacy IPUMS `TAXID` splits nearly all married couples into separate tax units), with unit AGI reconstructed from deduplicated legacy fragments (`src/shared_functions/reconstruct_tax_unit_agi.R`; see `docs/ecec_team_taxid_memo_2026-08-17.md`).
+1. **Processing** - Process NSECE (supply-side) and ACS (demand-side) microdata. Imputes earnings (Heckman selection), childcare enrollment (an NSECE-trained chain of care-type, sibling, and hours models; see below), prices (quantile random forest), taxes (percentile-based donor matching), and SPM poverty units. Tax units use the Census Bureau's corrected April 2024 ACS-SPM `Tax_unit` identifiers (joined via a crosswalk; the legacy IPUMS `TAXID` splits nearly all married couples into separate tax units), with unit AGI reconstructed from deduplicated legacy fragments (`src/shared_functions/reconstruct_tax_unit_agi.R`; see `docs/ecec_team_taxid_memo_2026-08-17.md`).
 
 2. **Calibration** - Estimates CRRA demand parameters (beta, rho) by targeting empirical elasticities. Backs out household-level preference heterogeneity (alpha matrices) from observed/imputed choice probabilities.
 
@@ -111,6 +111,35 @@ slurm/                        # SLURM parallel execution scripts
 ### Equilibrium
 
 Solves for market-clearing prices across four care sectors (unpaid center-based, low-priced center-based, high-priced center-based, paid home-based) using L-BFGS-B with warm-start from the previous year. Demand is multinomial logit over (employment, care type, care hours) choices; supply is constant elasticity labor supply.
+
+### ECEC Enrollment Imputation
+
+ACS households have no observed child care, so 1b imputes care probabilities from NSECE. The imputation predicts **actual** care given each family's observed employment; it no longer produces care under counterfactual employment states, and the ACS employment-probability random forest has been removed (`p_employment` is now the observed-state indicator). **Calibration (2a) has not yet been redesigned for this change and stops with an explanatory error on interfaces built by this code.**
+
+The care choice of a child, or of a pair of under-5 siblings, is factored into four NSECE-trained stages (structure and production specs: `src/shared_functions/get_ecec_imputation_specs.R`):
+
+| Stage | Predicts | Training rows (NSECE) | Weights |
+|---|---|---|---|
+| A | care type | all under-5 children in parent units | child weight |
+| C1 | full- vs part-time, given own type | A rows in non-parental care | child weight |
+| B | younger sibling's type, given the older sibling's type and hours | all choose(m, 2) under-5 pairs per parent unit, older child first | (w_older + w_younger) / (m - 1) |
+| C2 | younger sibling's hours | B rows in non-parental care | pair weight |
+
+One pooled model per stage covers single- and two-parent units and all family sizes. Features (`build_ecec_features()`): child age and sex, household income percentile, household size, Census region, partner present, caregiver and partner ages, single father, caregiver and partner employment (point-in-time), number of under-5s, and the youngest/oldest other under-5 sibling's age; placeholders mark values that do not apply (no partner, no sibling). All factors are unordered. Zero-parent children are excluded. Current production specs (harness run of 2026-11-10): boosted trees (xgboost, depth 2) for A, C1 and B, and a probability forest for C2. Each stage's spec sets the model family (`ranger`, `glmnet`, `xgboost`, `baseline`, or an `ensemble`), its hyperparameters, and `lambda`, the shrinkage of predictions toward the stage baseline. Forests use survey weights through a weighted bootstrap (`case.weights`, with replacement) on the raw NSECE rows.
+
+Outputs (`estimation/data/`):
+- `acs_enrollment_2019.csv`: one row per under-5 child x care class, `p_enrollment` = A x C1
+- `acs_enrollment_joint_2019.csv`: one row per sibling pair x (younger class, older class), `p_joint`, for **every** under-5 pair in each parent unit (the pseudofamilies built by `pseudofamily_split()`), stored youngest-first (`child_id_1` = younger child). Calibration stops if a pseudofamily's joint does not sum to 1 instead of falling back to independent marginals.
+
+Diagnostics (`estimation/models/`): `ecec_stage_{A,C1,B,C2}.txt`, `ecec_chain_diagnostics.txt` (younger child's own marginal vs the chain-implied marginal), and `nsece_acs_comp.csv` / `nsece_parent_count_comp.csv` (NSECE observed shares vs the ACS shares calibration consumes).
+
+**Model selection harness.** `tests/analyze_ecec_imputation_cv.R` compares candidates for each stage by household-grouped cross-validation (5 folds x 5 repeats, survey-weighted held-out log-likelihood, tuned shrinkage, one-SE rule with repeat-level standard errors; `--se-rule nb` for the Nadeau-Bengio correction), flags shrinkage weights at the grid boundary, tests the structural choices above (pooling, sibling-age features, conditioning order, stacked hours models), writes reliability tables, and reports a nested-CV estimate for the winning chain (selection repeated inside each outer training fold). It uses the same feature and fit/predict functions as 1b. Rerun it and update `get_ecec_production_specs()` when features, data, or candidates change:
+
+```bash
+module load R
+srun --mem=64G --cpus-per-task=32 --time=06:00:00 \
+  Rscript tests/analyze_ecec_imputation_cv.R --interface <timestamp> --out <dir> --cores 32
+```
 
 ### Parent Unit Types
 
@@ -221,4 +250,4 @@ dependencies:
 ## Requirements
 
 - R 4.0+
-- Key packages: data.table, tidyverse, yaml, ranger, openxlsx, sampleSelection, Hmisc
+- Key packages: data.table, tidyverse, yaml, ranger, glmnet, xgboost, openxlsx, sampleSelection, Hmisc (testthat for `Rscript tests/run_tests.R`)

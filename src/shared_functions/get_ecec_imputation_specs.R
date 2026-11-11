@@ -118,10 +118,16 @@ get_ecec_production_specs <- function() {
   # Returns: (list) Named list of specs (A, C1, B, C2)
   #----------------------------------------------------------------------------
 
+  # E5 winners, tests/analyze_ecec_imputation_cv.R full run of 2026-11-10
+  # (NSECE from interface 202611101418; 5 x 5 household-grouped folds;
+  # one-SE rule with repeat-level SEs). Held-out share of the marginal's
+  # entropy explained: A 0.155, C1 0.168, B 0.507, C2 0.459. Under the
+  # Nadeau-Bengio SE the B pick would be glmnet (alpha = 1); other stages
+  # are the same under every SE rule.
   list(
-    A  = list(family = 'ranger', num.trees = 1000, min.node.size = 40, mtry = 4, lambda = 0.05),
-    C1 = list(family = 'ranger', num.trees = 1000, min.node.size = 40, mtry = 4, lambda = 0.05),
-    B  = list(family = 'ranger', num.trees = 1000, min.node.size = 40, mtry = 4, lambda = 0.05),
-    C2 = list(family = 'ranger', num.trees = 1000, min.node.size = 40, mtry = 4, lambda = 0.05)
+    A  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 20, lambda = 0),
+    C1 = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0),
+    B  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.2),
+    C2 = list(family = 'ranger',  num.trees = 1000, min.node.size = 40, mtry = 19,  lambda = 0.05)
   )
 }
