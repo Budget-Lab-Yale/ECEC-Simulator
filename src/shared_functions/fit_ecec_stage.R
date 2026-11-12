@@ -13,7 +13,8 @@
 #   ranger  : num.trees, min.node.size, mtry
 #   glmnet  : alpha, interactions (list of feature pairs), inner_folds
 #   xgboost : max_depth, eta, min_child_weight, subsample, colsample_bytree,
-#             max_rounds, early_stopping_rounds
+#             max_rounds, early_stopping_rounds, round_folds (rounds chosen
+#             by household-grouped K-fold xgb.cv, default 5 folds)
 #   grf     : honest probability forest (grf::probability_forest) on the
 #             boosting design matrix; num.trees, min.node.size, mtry
 #             ('sqrt', 'all', or a count of design columns), honesty;
@@ -207,21 +208,24 @@ fit_ecec_model <- function(df, y, w, features, spec, outcome_levels, group_col, 
       params$eval_metric <- 'mlogloss'
     }
 
-    # Early stopping on a grouped 20% validation split, then refit on all
+    # Number of rounds by household-grouped K-fold CV (xgb.cv; early stopping
+    # on the mean held-out weighted log-loss across folds), then refit on all
+    # rows. Replaced a single random 20% validation split (Nov 12, 2026),
+    # whose selected round count moved with the seed
     set.seed(seed)
     groups <- df[[group_col]]
     ug <- unique(groups)
-    val_groups <- sample(ug, max(1, round(0.2 * length(ug))))
-    is_val <- groups %in% val_groups
-    dtr <- xgboost::xgb.DMatrix(design$x[!is_val, , drop = FALSE], label = label[!is_val], weight = w[!is_val])
-    dva <- xgboost::xgb.DMatrix(design$x[is_val, , drop = FALSE], label = label[is_val], weight = w[is_val])
-    es <- xgboost::xgb.train(
-      params = params, data = dtr, nrounds = spec$max_rounds %||% 2000,
-      watchlist = list(val = dva), early_stopping_rounds = spec$early_stopping_rounds %||% 50,
+    n_cv <- min(spec$round_folds %||% 5, length(ug))
+    fold_of_group <- sample(rep_len(seq_len(n_cv), length(ug)))
+    row_fold <- fold_of_group[match(groups, ug)]
+    cv_folds <- lapply(seq_len(n_cv), function(k) which(row_fold == k))
+    dall <- xgboost::xgb.DMatrix(design$x, label = label, weight = w)
+    cv <- xgboost::xgb.cv(
+      params = params, data = dall, nrounds = spec$max_rounds %||% 2000,
+      folds = cv_folds, early_stopping_rounds = spec$early_stopping_rounds %||% 50,
       verbose = 0
     )
-    n_rounds <- max(1, es$best_iteration)
-    dall <- xgboost::xgb.DMatrix(design$x, label = label, weight = w)
+    n_rounds <- max(1, cv$best_iteration)
     model <- xgboost::xgb.train(params = params, data = dall, nrounds = n_rounds, verbose = 0)
     return(list(type = 'xgboost', model = model, design_info = design$info, K = K, n_rounds = n_rounds))
   }
