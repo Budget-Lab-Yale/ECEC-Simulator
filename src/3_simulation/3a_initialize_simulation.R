@@ -131,7 +131,7 @@ initialize_simulation <- function() {
     # to reduce parallel_ctx.rds size)
     if (is.null(slurm_phase) || slurm_phase != 'setup') {
       enrollment_path <- file.path(base_path, paste0('acs_enrollment_', acs_base_year, '.csv'))
-      enrollment_joint_path <- file.path(base_path, paste0('acs_enrollment_joint_', acs_base_year, '.csv'))
+      enrollment_joint_path <- file.path(base_path, paste0('acs_enrollment_joint_', acs_base_year, '.csv.gz'))
 
       if (file.exists(enrollment_path)) {
         sim_base_hh$enrollment <- tibble(fread(enrollment_path))

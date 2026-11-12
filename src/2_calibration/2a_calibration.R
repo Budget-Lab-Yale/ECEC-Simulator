@@ -1712,7 +1712,8 @@ run_calibration <- function() {
   acs_tables <- c('households', 'household_members', 'parent_units', 'children', 'tax_units',
                   'enrollment', 'enrollment_joint')
   for (table_name in acs_tables) {
-    table_path <- file.path(estimation_info$paths$data, paste0('acs_', table_name, '_2019.csv'))
+    ext <- if (table_name == 'enrollment_joint') '.csv.gz' else '.csv'
+    table_path <- file.path(estimation_info$paths$data, paste0('acs_', table_name, '_2019', ext))
     if (file.exists(table_path)) {
       processed_acs_2019[[table_name]] <- fread(table_path)
     }

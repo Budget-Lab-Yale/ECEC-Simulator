@@ -222,14 +222,14 @@ copy_interface <- function(type, source_interface, target_interface) {
     ),
     acs = list(
       folders = NULL,
-      file_patterns = list(data = c('^acs_.*\\.csv$')),
+      file_patterns = list(data = c('^acs_.*\\.csv(\\.gz)?$')),
       count_pattern = 'acs_',
       label = 'ACS data'
     ),
     calibration = list(
       folders = NULL,
       file_patterns = list(
-        data = c('^acs_.*\\.csv$', '^calibration_.*\\.csv$'),
+        data = c('^acs_.*\\.csv(\\.gz)?$', '^calibration_.*\\.csv$'),
         '.'  = c('^demand_params.*\\.yaml$', '^alpha_.*\\.rds$', '^calibration_details\\.yaml$')
       ),
       count_pattern = '(acs_|calibration_|demand_params|alpha_)',
