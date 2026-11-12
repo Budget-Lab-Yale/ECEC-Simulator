@@ -1,29 +1,36 @@
 #------------------------------------------------------------------------------
 # predict_ecec_chain.R
 #
-# Applies the fitted ECEC imputation chain (stages A, C1, B, C2) to child and
-# pair feature tables and assembles:
+# Applies the fitted ECEC imputation chain to child and pair feature tables
+# and assembles:
 #   - per-child marginals over care classes:  A(type) x C1(hours | type)
-#   - per-pair joints over (younger class, older class):
-#       A(o) x C1(o) x B(type_y | class_o) x C2(hours_y | type_y, class_o)
-#     computed older-first (pinned D3) and stored youngest-first (pinned D6:
-#     child_id_1 = younger child = 2a/3b child slot 1)
+#   - per-pair joints over (younger class, older class). With the reversed
+#     stages BR / C2R fitted (production since Nov 12, 2026), the joint is the
+#     symmetric average of the two conditioning orders:
+#       1/2 [A(o) C1(o) B(y | o) C2(y | o) + A(y) C1(y) BR(o | y) C2R(o | y)]
+#     Without them it is the older-first chain alone (pinned D3). Stored
+#     youngest-first (pinned D6: child_id_1 = younger child = 2a/3b child
+#     slot 1)
 #
 # Called from: 1b (ECEC imputation), tests/analyze_ecec_imputation_cv.R
 #------------------------------------------------------------------------------
 
 
 
-predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size = 5000) {
+predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size = 5000,
+                               symmetric = !is.null(stages$BR) && !is.null(stages$C2R)) {
 
   #----------------------------------------------------------------------------
   # Predict marginals for every child and joints for every pair.
   #
   # Params:
-  #   - stages (list): fitted stages A, C1, B, C2 (fit_ecec_stage objects)
+  #   - stages (list): fitted stages A, C1, B, C2[, BR, C2R]
+  #     (fit_ecec_stage objects)
   #   - child_features (df): build_ecec_features() output (complete rows)
   #   - pair_features (df): build_ecec_pairs() output (complete rows)
   #   - chunk_size (int): pairs per prediction chunk (bounds memory)
+  #   - symmetric (logical): average the older-first and younger-first
+  #     chains (requires stages BR and C2R); default TRUE when they exist
   #
   # Returns: (list) With elements:
   #   - marginals (data.table): hh_id, parent_unit_id, child_id,
@@ -34,7 +41,14 @@ predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size
   #     ecec_hours_choice_2, p_joint (youngest-first)
   #   - implied_younger (matrix): pairs x classes chain-implied marginal of
   #     the younger child (rows = pair_features)
+  #   - implied_older (matrix): pairs x classes chain-implied marginal of
+  #     the older child (rows = pair_features)
   #----------------------------------------------------------------------------
+
+  if (symmetric && (is.null(stages$BR) || is.null(stages$C2R))) {
+    stop('predict_ecec_chain: symmetric = TRUE needs fitted stages BR and C2R. ',
+         'Fit the chain with specs that include BR and C2R (get_ecec_production_specs()).')
+  }
 
   specs <- get_ecec_imputation_specs()
   classes <- specs$classes
@@ -64,38 +78,58 @@ predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size
 
   if (nrow(pair_features) == 0) {
     return(list(marginals = marginals, marginal_matrix = marginal_matrix,
-                joint = data.table::data.table(), implied_younger = matrix(0, 0, K)))
+                joint = data.table::data.table(), implied_younger = matrix(0, 0, K),
+                implied_older = matrix(0, 0, K)))
   }
 
   # Older child's A x C1 marginal, looked up by child key
   child_key <- paste(child_features$hh_id, child_features$parent_unit_id, child_features$child_id)
   older_idx <- match(paste(pair_features$hh_id, pair_features$parent_unit_id, pair_features$child_id_o), child_key)
-  if (anyNA(older_idx)) {
-    stop('predict_ecec_chain: ', sum(is.na(older_idx)), ' pairs reference an older child ',
+  younger_idx <- match(paste(pair_features$hh_id, pair_features$parent_unit_id, pair_features$child_id_y), child_key)
+  if (anyNA(older_idx) || anyNA(younger_idx)) {
+    stop('predict_ecec_chain: ', sum(is.na(older_idx) | is.na(younger_idx)), ' pairs reference a child ',
          'missing from child_features. Build both tables from the same feature set.')
+  }
+
+  # Younger-first pair rows for the reversed stages (same row order)
+  if (symmetric) {
+    pair_rev <- reverse_ecec_pairs(pair_features, child_features, specs$features$A)
+    stages_rev <- list(B = stages$BR, C2 = stages$C2R)
   }
 
   chunks <- split(seq_len(nrow(pair_features)), ceiling(seq_len(nrow(pair_features)) / chunk_size))
   joint_parts <- vector('list', length(chunks))
-  implied_parts <- vector('list', length(chunks))
+  implied_y_parts <- vector('list', length(chunks))
+  implied_o_parts <- vector('list', length(chunks))
 
   for (ci in seq_along(chunks)) {
     rows <- chunks[[ci]]
     pf <- pair_features[rows, , drop = FALSE]
     m_o <- marginal_matrix[older_idx[rows], , drop = FALSE]
     J <- predict_ecec_pair_joint(stages, pf, m_o, specs)   # n x K_o x K_y
-    implied_parts[[ci]] <- apply(J, c(1, 3), sum)
+    if (symmetric) {
+      # Reversed chain gives n x K_y (conditioning) x K_o (predicted);
+      # transpose to n x K_o x K_y before averaging
+      m_y <- marginal_matrix[younger_idx[rows], , drop = FALSE]
+      J_rev <- predict_ecec_pair_joint(stages_rev, pair_rev[rows, , drop = FALSE], m_y, specs)
+      J <- 0.5 * (J + aperm(J_rev, c(1, 3, 2)))
+    }
+    implied_y_parts[[ci]] <- apply(J, c(1, 3), sum)
+    implied_o_parts[[ci]] <- apply(J, c(1, 2), sum)
     joint_parts[[ci]] <- format_ecec_pair_joint(J, pf, classes)
   }
 
-  implied_younger <- do.call(rbind, implied_parts)
+  implied_younger <- do.call(rbind, implied_y_parts)
+  implied_older <- do.call(rbind, implied_o_parts)
   colnames(implied_younger) <- class_names
+  colnames(implied_older) <- class_names
 
   list(
     marginals       = marginals,
     marginal_matrix = marginal_matrix,
     joint           = data.table::rbindlist(joint_parts),
-    implied_younger = implied_younger
+    implied_younger = implied_younger,
+    implied_older   = implied_older
   )
 }
 
@@ -144,15 +178,18 @@ predict_ecec_marginals <- function(stages, child_features, specs) {
 predict_ecec_pair_joint <- function(stages, pair_features, m_o, specs) {
 
   #----------------------------------------------------------------------------
-  # Older-first joint over (older class, younger class) for a set of pairs.
+  # Joint over (conditioning class, predicted class) for a set of pairs:
+  # m_o x B x C2. Older-first with stages B / C2 and the older child's
+  # marginal; younger-first with stages BR / C2R (passed as B / C2), a
+  # reverse_ecec_pairs() table, and the younger child's marginal.
   #
   # Params:
   #   - stages (list): fitted stages (B, C2 used)
   #   - pair_features (df): pair rows
-  #   - m_o (matrix): older child's A x C1 marginal (pairs x classes)
+  #   - m_o (matrix): conditioning child's A x C1 marginal (pairs x classes)
   #   - specs (list): get_ecec_imputation_specs() output
   #
-  # Returns: (array) n_pairs x K (older class) x K (younger class)
+  # Returns: (array) n_pairs x K (conditioning class) x K (predicted class)
   #----------------------------------------------------------------------------
 
   classes <- specs$classes

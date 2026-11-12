@@ -11,9 +11,20 @@
 #   Stage B  : P(type_y | type_o, hours_o, X)       younger child of a pair,
 #                                                   given the older child
 #   Stage C2 : P(ft_y | type_y, type_o, hours_o, X) younger child's hours
+#   Stage BR : P(type_o | type_y, hours_y, X)       reversed B: older child of
+#                                                   a pair, given the younger
+#   Stage C2R: P(ft_o | type_o, type_y, hours_y, X) reversed C2: older child's
+#                                                   hours
 #
 # Only-child joint  = A x C1
-# Pair joint (o, y) = A(o) x C1(o) x B(y | o) x C2(y | o)
+# Pair joint (o, y) = 1/2 [A(o) C1(o) B(y | o) C2(y | o)
+#                        + A(y) C1(y) BR(o | y) C2R(o | y)]
+# (symmetric average of the older-first and younger-first chains, adopted
+# Nov 12, 2026 after the harness's D3 challenger; see
+# docs/ecec_imputation_2024_rerun_prompt.md). BR / C2R use the same feature
+# names as B / C2 on a reversed pair table (reverse_ecec_pairs()): the Stage
+# A vector and older_type / older_hours describe the conditioning child, and
+# age_y / male_y / ecec_type_y / ecec_hours_y describe the predicted child.
 #
 # Feature definitions are in build_ecec_features() / build_ecec_pairs().
 # Model families and the fit/predict interface are in fit_ecec_stage() and
@@ -42,8 +53,11 @@ get_ecec_imputation_specs <- function() {
   #   - hours_types (chr vec): types with pt/ft hours choices
   #   - hours_levels (chr vec): hours outcome levels for stages C1/C2
   #   - classes (df): ecec_type x hours_choice catalog classes
-  #   - features (list): feature names by stage (A, C1, B, C2)
-  #   - specs (list): production model spec by stage (A, C1, B, C2)
+  #   - features (list): feature names by stage (A, C1, B, C2, BR, C2R)
+  #   - sibling_age_features (chr vec): sibling-age columns built by
+  #     build_ecec_features() but not used as production features (dropped
+  #     Nov 12, 2026; the harness tests adding them back)
+  #   - specs (list): production model spec by stage (A, C1, B, C2, BR, C2R)
   #----------------------------------------------------------------------------
 
   # Care classes come from the choice catalog so that catalog changes (for
@@ -73,12 +87,14 @@ get_ecec_imputation_specs <- function() {
          '. Update stages C1/C2 before changing the hours choices.')
   }
 
-  # Stage A: child-level features (D1 + D2)
+  # Stage A: child-level features (D1 + D2). Sibling ages (sib_age_min /
+  # sib_age_max) were dropped Nov 12, 2026: the harness found no gain
+  # (+0.0008, household SE 0.0008)
   features_a <- c(
     'age', 'male', 'income_pctile', 'n_members', 'region',
     'has_partner', 'p.age_pc', 'p.age_partner', 'single_father',
     'employment_choice_pc', 'partner_employment',
-    'n_under5', 'sib_age_min', 'sib_age_max'
+    'n_under5'
   )
 
   # Stage C1: Stage A vector plus own type
@@ -97,7 +113,9 @@ get_ecec_imputation_specs <- function() {
     hours_types    = hours_types,
     hours_levels   = c('pt', 'ft'),
     classes        = classes,
-    features       = list(A = features_a, C1 = features_c1, B = features_b, C2 = features_c2),
+    features       = list(A = features_a, C1 = features_c1, B = features_b, C2 = features_c2,
+                          BR = features_b, C2R = features_c2),
+    sibling_age_features = c('sib_age_min', 'sib_age_max'),
     specs          = get_ecec_production_specs()
   )
 }
@@ -115,7 +133,7 @@ get_ecec_production_specs <- function() {
   #
   # Params: none
   #
-  # Returns: (list) Named list of specs (A, C1, B, C2)
+  # Returns: (list) Named list of specs (A, C1, B, C2, BR, C2R)
   #----------------------------------------------------------------------------
 
   # E5 winners, tests/analyze_ecec_imputation_cv.R full run of 2026-11-10
@@ -124,10 +142,20 @@ get_ecec_production_specs <- function() {
   # entropy explained: A 0.155, C1 0.168, B 0.507, C2 0.459. Under the
   # Nadeau-Bengio SE the B pick would be glmnet (alpha = 1); other stages
   # are the same under every SE rule.
+  #
+  # BR / C2R (reversed sibling stages, added Nov 12, 2026) reuse the B / C2
+  # specs; the harness's D3 symmetric-average challenger scored the reversed
+  # stages with those specs. Rerun the harness (which now tunes BR / C2R as
+  # stages of their own) to confirm. Note C2's mtry = 19 was 'all features'
+  # when sibling ages were features; it is capped at the feature count.
+  b_spec  <- list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.2)
+  c2_spec <- list(family = 'ranger',  num.trees = 1000, min.node.size = 40, mtry = 19,  lambda = 0.05)
   list(
-    A  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 20, lambda = 0),
-    C1 = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0),
-    B  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.2),
-    C2 = list(family = 'ranger',  num.trees = 1000, min.node.size = 40, mtry = 19,  lambda = 0.05)
+    A   = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 20, lambda = 0),
+    C1  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0),
+    B   = b_spec,
+    C2  = c2_spec,
+    BR  = b_spec,
+    C2R = c2_spec
   )
 }

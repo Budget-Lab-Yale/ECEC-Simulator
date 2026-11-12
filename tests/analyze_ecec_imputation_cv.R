@@ -21,11 +21,16 @@
 #     simplicity order marginal < baseline < glmnet < xgboost < ranger <
 #     ensemble. Candidates whose tuned lambda hits the top of the grid are
 #     flagged (lambda_at_boundary).
+# Stages: A, C1, B, C2 and the reversed sibling stages BR, C2R (predict the
+#     older child given the younger), each selected on its own. The default
+#     pair joint (since Nov 12, 2026) is the symmetric average of the
+#     older-first (A C1 B C2) and younger-first (A C1 BR C2R) chains.
 # E6  Structural challengers (with each stage's winning spec): split vs
-#     pooled parent counts (A, B); split vs pooled family sizes (A); drop
-#     sibling-age features (A); younger-first and symmetric ordering (whole
-#     pair log-likelihood); stacked role-flag hours model and stacked
-#     predictions (C1 -> C2, A -> B) with out-of-fold inputs.
+#     pooled parent counts (A, B); split vs pooled family sizes (A); add
+#     sibling-age features back (A); older-first only and younger-first only
+#     vs the symmetric average (whole pair log-likelihood); stacked
+#     role-flag hours model and stacked predictions (C1 -> C2, A -> B) with
+#     out-of-fold inputs.
 # E7  In-sample vs held-out entropy and reliability for the winners, and a
 #     nested-CV estimate of the winning chain (candidate selection and lambda
 #     tuning repeated inside each outer training fold; one outer repeat).
@@ -196,8 +201,9 @@ training <- prepare_ecec_training_data(child_features, pair_features)
 
 specs <- get_ecec_imputation_specs()
 feats <- specs$features
-cat(sprintf('Training rows: A %d | C1 %d | B %d | C2 %d\n',
-            nrow(training$A), nrow(training$C1), nrow(training$B), nrow(training$C2)))
+cat(sprintf('Training rows: A %d | C1 %d | B %d | C2 %d | BR %d | C2R %d\n',
+            nrow(training$A), nrow(training$C1), nrow(training$B), nrow(training$C2),
+            nrow(training$BR), nrow(training$C2R)))
 
 stage_defs <- list(
   A  = list(df = training$A,  outcome = 'ecec_type',    features = feats$A,  weight = 'child_weight',
@@ -207,7 +213,14 @@ stage_defs <- list(
   B  = list(df = training$B,  outcome = 'ecec_type_y',  features = feats$B,  weight = 'pair_weight',
             levels = specs$types,        baseline_by = 'older_type'),
   C2 = list(df = training$C2, outcome = 'ecec_hours_y', features = feats$C2, weight = 'pair_weight',
-            levels = specs$hours_levels, baseline_by = 'ecec_type_y')
+            levels = specs$hours_levels, baseline_by = 'ecec_type_y'),
+  # Reversed sibling stages (symmetric pair joint): same columns as B / C2 on
+  # the reverse_ecec_pairs() table, which predicts the older child given the
+  # younger. child_id_o / child_id_y keep their real meaning
+  BR  = list(df = training$BR,  outcome = 'ecec_type_y',  features = feats$BR,  weight = 'pair_weight',
+             levels = specs$types,        baseline_by = 'older_type'),
+  C2R = list(df = training$C2R, outcome = 'ecec_hours_y', features = feats$C2R, weight = 'pair_weight',
+             levels = specs$hours_levels, baseline_by = 'ecec_type_y')
 )
 
 # E1: household-grouped folds, shared by all stages and candidates
@@ -235,6 +248,8 @@ glmnet_interactions <- list(
   C2 = list(c('ecec_type_y', 'older_hours'), c('ecec_type_y', 'older_type'),
             c('ecec_type_y', 'employment_choice_pc'))
 )
+glmnet_interactions$BR  <- glmnet_interactions$B
+glmnet_interactions$C2R <- glmnet_interactions$C2
 
 SIMPLICITY <- c(marginal = 0, baseline = 1, glmnet = 2, xgboost = 3, ranger = 4, grf = 4,
                 xgboost_rf = 4, rfsrc = 4, ensemble = 5)
@@ -762,7 +777,11 @@ run_family_variants <- function(families, compare_dir) {
       cat('  rfsrc configs (top', args$rfsrc_top, 'prior ranger):', paste(top_cfg, collapse = ', '), '\n')
     }
 
-    # Reference candidates from the prior run
+    # Reference candidates from the prior run (older runs have no BR / C2R)
+    if (!stage_name %in% prior_win$stage) {
+      cat('  Stage', stage_name, 'not in the prior run; skipped\n')
+      next
+    }
     win_id <- prior_win$candidate[prior_win$stage == stage_name]
     rf_row <- prior_cands %>% filter(stage == stage_name, family == 'ranger') %>% slice_max(mean_ll, n = 1)
     ref_ids <- c(winner = win_id, best_ranger = rf_row$candidate)
@@ -1240,14 +1259,15 @@ for (stage_name in c('A', 'B')) {
     'D2 split only-children vs siblings (vs pooled)', 'A', sd, oof, spec$lambda)
 }
 
-# D2: drop sibling-age features (A)
+# D2: add the sibling-age features back (A; dropped from production Nov 12,
+# 2026). build_ecec_features() still computes them
 {
   sd <- stage_defs$A
-  sd_drop <- sd; sd_drop$features <- setdiff(sd$features, c('sib_age_min', 'sib_age_max'))
+  sd_add <- sd; sd_add$features <- c(sd$features, specs$sibling_age_features)
   spec <- winners$A
-  oof <- run_oof(sd_drop, spec)
+  oof <- run_oof(sd_add, spec)
   challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(
-    'D2 drop sib_age_min / sib_age_max', 'A', sd, oof, spec$lambda)
+    'D2 add sib_age_min / sib_age_max', 'A', sd, oof, spec$lambda)
 }
 
 #--------------------------------------------------------------------------
@@ -1270,81 +1290,49 @@ child_ll <- function(r) {
   out
 }
 
-# Younger-first pair table: condition the OLDER child on the younger one
-reverse_pairs <- function(pairs, children) {
-  cf <- children %>% select(hh_id, parent_unit_id, child_id, all_of(feats$A))
-  pairs %>%
-    select(hh_id, parent_unit_id, family_id, m, child_id_o, child_id_y, pair_weight,
-           older_type, older_hours, ecec_type_y, ecec_hours_y) %>%
-    left_join(cf %>% rename(child_id_y = child_id), by = c('hh_id', 'parent_unit_id', 'child_id_y')) %>%
-    left_join(child_features %>% select(hh_id, parent_unit_id, child_id_o = child_id, age_y = age, male_y = male),
-              by = c('hh_id', 'parent_unit_id', 'child_id_o')) %>%
-    mutate(
-      cond_type = ecec_type_y, cond_hours = ecec_hours_y,            # conditioning child = younger
-      out_type  = older_type,  out_hours  = older_hours              # outcome child = older
-    ) %>%
-    transmute(
-      hh_id, parent_unit_id, family_id, m, pair_weight,
-      child_id_first = child_id_y, child_id_second = child_id_o,
-      across(all_of(feats$A)), age_y, male_y,
-      older_type = cond_type, older_hours = cond_hours,
-      ecec_type_y = out_type, ecec_hours_y = out_hours
-    )
-}
-
-pair_ll_default <- function(r) {
-  # Older-first: A(o) C1(o) [child-level] + B(y | o) + C2(y | o) [pair-level]
+# Whole-pair OOF log-likelihood of one conditioning order, keyed by pair
+# (hh, unit, older id, younger id). Older-first: A(o) C1(o) B C2; younger-
+# first: A(y) C1(y) BR C2R. Both stage tables keep child_id_o / child_id_y as
+# the real older / younger child
+order_ll <- function(r, b_name, c2_name, cond_id) {
   cl <- child_ll(r)
-  sdB <- stage_defs$B; sdC2 <- stage_defs$C2
-  pb <- with(winner_oof$B[[r]], (1 - winners$B$lambda) * model + winners$B$lambda * baseline); pb <- pb / rowSums(pb)
+  sdB <- stage_defs[[b_name]]; sdC2 <- stage_defs[[c2_name]]
+  wB <- winners[[b_name]]; wC2 <- winners[[c2_name]]
+  pb <- with(winner_oof[[b_name]][[r]], (1 - wB$lambda) * model + wB$lambda * baseline); pb <- pb / rowSums(pb)
   lb <- log(pmax(pb[cbind(seq_len(nrow(pb)), match(as.character(sdB$df$ecec_type_y), sdB$levels))], 1e-12))
-  pc2 <- with(winner_oof$C2[[r]], (1 - winners$C2$lambda) * model + winners$C2$lambda * baseline); pc2 <- pc2 / rowSums(pc2)
+  pc2 <- with(winner_oof[[c2_name]][[r]], (1 - wC2$lambda) * model + wC2$lambda * baseline); pc2 <- pc2 / rowSums(pc2)
   lc2 <- log(pmax(pc2[cbind(seq_len(nrow(pc2)), match(as.character(sdC2$df$ecec_hours_y), sdC2$levels))], 1e-12))
   keyB <- paste(sdB$df$hh_id, sdB$df$parent_unit_id, sdB$df$child_id_o, sdB$df$child_id_y)
   keyC2 <- paste(sdC2$df$hh_id, sdC2$df$parent_unit_id, sdC2$df$child_id_o, sdC2$df$child_id_y)
-  out <- setNames(lb + cl[paste(sdB$df$hh_id, sdB$df$parent_unit_id, sdB$df$child_id_o)], keyB)
+  out <- setNames(lb + cl[paste(sdB$df$hh_id, sdB$df$parent_unit_id, sdB$df[[cond_id]])], keyB)
   out[keyC2] <- out[keyC2] + lc2
   out
 }
 
+# Default (since Nov 12, 2026): symmetric average of the two orders.
+# Challengers: each order alone
 {
   sdB <- stage_defs$B
-  rev_b <- reverse_pairs(sdB$df, child_features)
-  rev_c2 <- rev_b %>%
-    filter(ecec_type_y %in% specs$hours_types) %>%
-    mutate(ecec_type_y = factor(as.character(ecec_type_y), levels = specs$hours_types),
-           ecec_hours_y = factor(as.character(ecec_hours_y), levels = specs$hours_levels))
-  sd_rev_b <- stage_defs$B; sd_rev_b$df <- rev_b
-  sd_rev_c2 <- stage_defs$C2; sd_rev_c2$df <- rev_c2
-  oof_rev_b <- run_oof(sd_rev_b, winners$B)
-  oof_rev_c2 <- run_oof(sd_rev_c2, winners$C2)
-
   key_pair <- paste(sdB$df$hh_id, sdB$df$parent_unit_id, sdB$df$child_id_o, sdB$df$child_id_y)
   w_pair <- sdB$df$pair_weight
 
   pair_scores <- map(seq_len(args$repeats), function(r) {
-    ll_old <- pair_ll_default(r)[key_pair]
-    cl <- child_ll(r)
-    pb <- with(oof_rev_b[[r]], (1 - winners$B$lambda) * model + winners$B$lambda * baseline); pb <- pb / rowSums(pb)
-    lb <- log(pmax(pb[cbind(seq_len(nrow(pb)), match(as.character(rev_b$ecec_type_y), specs$types))], 1e-12))
-    pc2 <- with(oof_rev_c2[[r]], (1 - winners$C2$lambda) * model + winners$C2$lambda * baseline); pc2 <- pc2 / rowSums(pc2)
-    lc2 <- log(pmax(pc2[cbind(seq_len(nrow(pc2)), match(as.character(rev_c2$ecec_hours_y), specs$hours_levels))], 1e-12))
-    key_rev <- paste(rev_b$hh_id, rev_b$parent_unit_id, rev_b$child_id_second, rev_b$child_id_first)
-    ll_young <- setNames(lb + cl[paste(rev_b$hh_id, rev_b$parent_unit_id, rev_b$child_id_first)], key_rev)
-    key_rev_c2 <- paste(rev_c2$hh_id, rev_c2$parent_unit_id, rev_c2$child_id_second, rev_c2$child_id_first)
-    ll_young[key_rev_c2] <- ll_young[key_rev_c2] + lc2
-    ll_young <- ll_young[key_pair]
+    ll_old <- order_ll(r, 'B', 'C2', 'child_id_o')[key_pair]
+    ll_young <- order_ll(r, 'BR', 'C2R', 'child_id_y')[key_pair]
     ll_sym <- log(0.5 * exp(ll_old) + 0.5 * exp(ll_young))
     list(old = unname(ll_old), young = unname(ll_young), sym = unname(ll_sym))
   })
   # Per-pair whole-pair log-likelihood (A + C1 + B + C2), pairs x repeats
   old_m <- sapply(pair_scores, `[[`, 'old'); young_m <- sapply(pair_scores, `[[`, 'young')
   sym_m <- sapply(pair_scores, `[[`, 'sym')
+  if (anyNA(old_m) || anyNA(young_m)) {
+    stop('D3: missing pair log-likelihoods; B / BR rows are not aligned.')
+  }
   pair_folds <- make_folds(sdB$df)
   challenger_rows[[length(challenger_rows) + 1]] <- compare_variant(
-    'D3 younger-first (vs older-first), whole pair', 'pair', young_m, old_m, sdB$df$hh_id, w_pair, pair_folds)
+    'D3 older-first only (vs symmetric average), whole pair', 'pair', old_m, sym_m, sdB$df$hh_id, w_pair, pair_folds)
   challenger_rows[[length(challenger_rows) + 1]] <- compare_variant(
-    'D3 symmetric average (vs older-first), whole pair', 'pair', sym_m, old_m, sdB$df$hh_id, w_pair, pair_folds)
+    'D3 younger-first only (vs symmetric average), whole pair', 'pair', young_m, sym_m, sdB$df$hh_id, w_pair, pair_folds)
 }
 
 #--------------------------------------------------------------------------

@@ -640,8 +640,9 @@ run_acs_processing <- function() {
     )
     nsece_pair_features <- build_ecec_pairs(nsece_child_features)
     training <- prepare_ecec_training_data(nsece_child_features, nsece_pair_features)
-    cat(sprintf('  Training rows: A %d | C1 %d | B %d | C2 %d\n',
-                nrow(training$A), nrow(training$C1), nrow(training$B), nrow(training$C2)))
+    cat(sprintf('  Training rows: A %d | C1 %d | B %d | C2 %d | BR %d | C2R %d\n',
+                nrow(training$A), nrow(training$C1), nrow(training$B), nrow(training$C2),
+                nrow(training$BR), nrow(training$C2R)))
 
     cat('ECEC imputation: building ACS prediction features...\n')
     acs_income_pctiles <- compute_income_pctiles(
@@ -742,8 +743,8 @@ run_acs_processing <- function() {
     #------------------------------------------------------------------------
     # What calibration consumes, per child: the marginal for only-children;
     # for children in pairs, the average over the child's m - 1 pairs of the
-    # pair-implied marginal (older slot = A x C1, younger slot = sum of the
-    # joint over the older child). Pseudofamily child weights are w / (m - 1),
+    # pair-implied marginal (each slot = the symmetric joint summed over the
+    # other child). Pseudofamily child weights are w / (m - 1),
     # so this average times w reproduces the calibration-weighted total.
     #------------------------------------------------------------------------
 
@@ -757,15 +758,18 @@ run_acs_processing <- function() {
       idx_o <- match(paste(acs_pair_features$hh_id, acs_pair_features$parent_unit_id, acs_pair_features$child_id_o), child_key)
       idx_y <- match(paste(acs_pair_features$hh_id, acs_pair_features$parent_unit_id, acs_pair_features$child_id_y), child_key)
       share <- 1 / (acs_pair_features$m - 1)
-      older_part   <- rowsum(chain$marginal_matrix[idx_o, , drop = FALSE] * share, idx_o)
+      older_part   <- rowsum(chain$implied_older * share, idx_o)
       younger_part <- rowsum(chain$implied_younger * share, idx_y)
       consumed[as.integer(rownames(older_part)), ]   <- consumed[as.integer(rownames(older_part)), ] + older_part
       consumed[as.integer(rownames(younger_part)), ] <- consumed[as.integer(rownames(younger_part)), ] + younger_part
 
-      # D2 diagnostic: younger child's own A x C1 marginal vs chain-implied
+      # D2 diagnostic: each child's own A x C1 marginal vs pair-implied
       own_y <- chain$marginal_matrix[idx_y, , drop = FALSE]
+      own_o <- chain$marginal_matrix[idx_o, , drop = FALSE]
       tv <- 0.5 * rowSums(abs(own_y - chain$implied_younger))
+      tv_o <- 0.5 * rowSums(abs(own_o - chain$implied_older))
       w_pair <- acs_pair_features$child_weight_y * share
+      w_pair_o <- acs_pair_features$child_weight_o * share
       diag_lines <- c(
         'ECEC chain diagnostics (ACS)',
         paste('Generated:', format(Sys.time())),
@@ -775,6 +779,9 @@ run_acs_processing <- function() {
         'Younger child: Stage A x C1 marginal vs chain-implied marginal',
         sprintf('  Weighted mean total variation distance: %.4f', weighted.mean(tv, w_pair)),
         sprintf('  Weighted 90th pct TV distance: %.4f', Hmisc::wtd.quantile(tv, w_pair, 0.9)),
+        'Older child: Stage A x C1 marginal vs pair-implied marginal (symmetric joint)',
+        sprintf('  Weighted mean total variation distance: %.4f', weighted.mean(tv_o, w_pair_o)),
+        sprintf('  Weighted 90th pct TV distance: %.4f', Hmisc::wtd.quantile(tv_o, w_pair_o, 0.9)),
         '',
         'Class shares among younger children (own marginal | chain-implied):',
         sprintf('  %-32s %.4f | %.4f', class_names,
@@ -1253,12 +1260,15 @@ run_acs_processing <- function() {
   # Write 2019 ACS data to disk
   #-------------------------------------------
 
+  # The pair joint is large (every under-5 pair x 13 x 13 classes), so it is
+  # written gzipped; fread reads .csv.gz directly
   c('households', 'household_members', 'parent_units', 'children', 'tax_units',
     'enrollment', 'enrollment_joint') %>%
     walk(
       .f = function(table_name) {
+        ext <- if (table_name == 'enrollment_joint') '.csv.gz' else '.csv'
         estimation_info$paths$data %>%
-          file.path(paste0('acs_', table_name, '_2019.csv')) %>%
+          file.path(paste0('acs_', table_name, '_2019', ext)) %>%
           fwrite(processed_acs_2019[[table_name]], file = ., na = 'NA')
       }
     )

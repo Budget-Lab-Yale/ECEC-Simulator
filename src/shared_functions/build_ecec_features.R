@@ -22,6 +22,8 @@
 #   employment_choice_pc       caregiver's work status (none/pt/ft)
 #   partner_employment         partner's work status (no_partner/none/pt/ft)
 #   n_under5                   under-5 children in the parent unit (1/2/3+)
+# Also computed (not production features since Nov 12, 2026; kept for the
+# harness's 'add sibling ages' challenger):
 #   sib_age_min, sib_age_max   youngest / oldest OTHER under-5 sibling in the
 #                              real parent unit; PLACEHOLDER_SIB_AGE for only
 #                              children
@@ -199,7 +201,8 @@ build_ecec_features <- function(children, parent_units, households,
   feats <- feats %>%
     mutate(complete_features = complete.cases(across(all_of(feature_cols)))) %>%
     select(hh_id, parent_unit_id, child_id, child_weight, family_id, m, child_rank,
-           complete_features, all_of(feature_cols), any_of(c('ecec_type', 'ecec_hours')))
+           complete_features, all_of(feature_cols), any_of(specs$sibling_age_features),
+           any_of(c('ecec_type', 'ecec_hours')))
 
   cat(sprintf('  %s ECEC features: %d under-5 children in %d parent units',
               source_label, nrow(feats), n_distinct(feats$family_id)),

@@ -2,8 +2,9 @@
 # test_ecec_chain.R
 #
 # Unit tests for the ECEC imputation chain: feature placeholders, pair
-# enumeration and weights, older-first -> youngest-first storage transpose,
-# and probability normalization of marginals and pair joints.
+# enumeration and weights, reversed (younger-first) pair tables,
+# older-first -> youngest-first storage transpose, probability normalization
+# of marginals and pair joints, and the symmetric pair joint.
 #------------------------------------------------------------------------------
 
 
@@ -113,6 +114,52 @@ test_that('pairs enumerate choose(m, 2) per unit with (w_o + w_y) / (m - 1) weig
   # Older child carries its own Stage A vector; younger contributes age_y
   expect_equal(p3$age, 4)
   expect_equal(p3$age_y, 1)
+})
+
+
+
+test_that('reversed pairs swap the conditioning and predicted child', {
+  d <- make_synthetic_acs()
+  cf <- build_ecec_features(d$children, d$parent_units, d$households, income_pctiles = seq(1000, 99000, 1000),
+                            source_label = 'test', is_nsece = FALSE)
+  pf <- build_ecec_pairs(cf)
+  feats <- c(get_ecec_imputation_specs()$features$A, get_ecec_imputation_specs()$sibling_age_features)
+  pr <- reverse_ecec_pairs(pf, cf, feats)
+
+  # Same rows, same order, real IDs kept
+  expect_equal(nrow(pr), nrow(pf))
+  expect_equal(pr$child_id_o, pf$child_id_o)
+  expect_equal(pr$child_id_y, pf$child_id_y)
+  expect_equal(pr$pair_weight, pf$pair_weight)
+
+  # hh 3: older age 4 (male), younger age 1 (female). Reversed: the Stage A
+  # vector is the younger child's, age_y / male_y are the older child's
+  r3 <- pr %>% filter(hh_id == 3)
+  expect_equal(r3$age, 1)
+  expect_equal(r3$male, 0)
+  expect_equal(r3$age_y, 4)
+  expect_equal(r3$male_y, 1)
+
+  # Sibling ages follow the conditioning child
+  y_sib <- cf %>% filter(hh_id == 3, child_id == 2) %>% pull(sib_age_min)
+  expect_equal(r3$sib_age_min, y_sib)
+
+  # Observed care swaps too, and reversing twice is the identity
+  pf_obs <- pf %>% mutate(older_type = factor('a', levels = c('a', 'b')),
+                          older_hours = factor('ft', levels = ECEC_HOURS_OUTCOME_LEVELS),
+                          ecec_type_y = factor('b', levels = c('a', 'b')),
+                          ecec_hours_y = factor('pt', levels = ECEC_HOURS_OUTCOME_LEVELS))
+  pr_obs <- reverse_ecec_pairs(pf_obs, cf, feats)
+  expect_true(all(pr_obs$older_type == 'b' & pr_obs$ecec_type_y == 'a'))
+  expect_true(all(pr_obs$older_hours == 'pt' & pr_obs$ecec_hours_y == 'ft'))
+
+  # Reversing twice needs the older child's vector back: rebuild from the
+  # older child's features and compare with the input
+  back <- pr_obs %>% select(-any_of(feats)) %>%
+    left_join(cf %>% select(hh_id, parent_unit_id, child_id_o = child_id, all_of(feats)),
+              by = c('hh_id', 'parent_unit_id', 'child_id_o'))
+  expect_equal(back$older_type, factor(rep('b', nrow(pf)), levels = c('a', 'b')))
+  expect_equal(back$age, pf$age)
 })
 
 
@@ -242,4 +289,88 @@ test_that('grf, xgboost_rf, and rfsrc families return aligned probability matric
     }
     expect_true(all(predict_ecec_stage(st, df, lambda = 0.1)[, 'd'] > 0))
   }
+})
+
+
+
+test_that('symmetric pair joint averages both conditioning orders', {
+  set.seed(5)
+  specs <- get_ecec_imputation_specs()
+
+  n_pu <- 150
+  m <- sample(1:3, n_pu, replace = TRUE, prob = c(0.5, 0.35, 0.15))
+  children <- tibble(hh_id = rep(seq_len(n_pu), m)) %>%
+    group_by(hh_id) %>%
+    mutate(child_id = row_number() + 2L) %>%
+    ungroup() %>%
+    mutate(parent_unit_id = '1_2', child_weight = runif(n(), 50, 150),
+           age = sample(0:4, n(), TRUE), male = rbinom(n(), 1, 0.5))
+  two <- rbinom(n_pu, 1, 0.6) == 1
+  parent_units <- tibble(
+    hh_id = seq_len(n_pu), parent_unit_id = '1_2', hhm_id1 = 1L,
+    hhm_id2 = if_else(two, 2L, NA_integer_), male1 = 0L, male2 = if_else(two, 1L, NA_integer_),
+    hours1 = sample(c(0, 20, 40), n_pu, TRUE), hours2 = if_else(two, 40, NA_real_)
+  )
+  household_members <- bind_rows(
+    tibble(hh_id = seq_len(n_pu), hhm_id = 1L, age = sample(20:45, n_pu, TRUE)),
+    tibble(hh_id = seq_len(n_pu), hhm_id = 2L, age = sample(20:45, n_pu, TRUE))
+  )
+  households <- tibble(hh_id = seq_len(n_pu), income = runif(n_pu, 1e4, 2e5),
+                       n_members = 4, region = sample(1:4, n_pu, TRUE))
+  cls <- specs$classes[sample(nrow(specs$classes), nrow(children), TRUE), ]
+  enrollment <- tibble(hh_id = children$hh_id, child_id = children$child_id,
+                       ecec_choice = cls$ecec_type, ecec_hours_choice = cls$hours_choice)
+
+  cf <- build_ecec_features(children, parent_units, households, household_members, enrollment,
+                            income_pctiles = seq(2e3, 1.98e5, 2e3), source_label = 'test', is_nsece = TRUE)
+  pf <- build_ecec_pairs(cf)
+  tr <- prepare_ecec_training_data(cf, pf)
+  expect_equal(nrow(tr$BR), nrow(tr$B))
+  expect_true(all(c('BR', 'C2R') %in% names(tr)))
+
+  sp <- list(family = 'ranger', num.trees = 20, min.node.size = 5, mtry = 3, lambda = 0.1)
+  stages <- fit_ecec_chain(tr, list(A = sp, C1 = sp, B = sp, C2 = sp, BR = sp, C2R = sp))
+  expect_true(all(c('BR', 'C2R') %in% names(stages)))
+  res <- predict_ecec_chain(stages, cf, pf, chunk_size = 23)
+
+  # Joints sum to 1 per pair
+  sums <- res$joint[, .(s = sum(p_joint)), by = .(hh_id, parent_unit_id, child_id_1, child_id_2)]
+  expect_equal(nrow(sums), nrow(pf))
+  expect_equal(sums$s, rep(1, nrow(sums)), tolerance = 1e-9)
+
+  # Equals 1/2 [older-first + transposed younger-first], computed directly
+  key <- paste(cf$hh_id, cf$parent_unit_id, cf$child_id)
+  m_o <- res$marginal_matrix[match(paste(pf$hh_id, pf$parent_unit_id, pf$child_id_o), key), , drop = FALSE]
+  m_y <- res$marginal_matrix[match(paste(pf$hh_id, pf$parent_unit_id, pf$child_id_y), key), , drop = FALSE]
+  J_old <- predict_ecec_pair_joint(stages, pf, m_o, specs)
+  J_rev <- predict_ecec_pair_joint(list(B = stages$BR, C2 = stages$C2R),
+                                   reverse_ecec_pairs(pf, cf, specs$features$A), m_y, specs)
+  J_sym <- 0.5 * (J_old + aperm(J_rev, c(1, 3, 2)))
+  # Chunked output orders rows chunk by chunk, so compare on sorted keys
+  sort_joint <- function(j) {
+    j <- data.table::as.data.table(j)
+    data.table::setorder(j, hh_id, parent_unit_id, child_id_1, child_id_2, ecec_choice_1,
+                         ecec_hours_choice_1, ecec_choice_2, ecec_hours_choice_2)
+    j$p_joint
+  }
+  expect_equal(sort_joint(res$joint), sort_joint(format_ecec_pair_joint(J_sym, pf, specs$classes)),
+               tolerance = 1e-12)
+
+  # Relabeling: swapping the roles of the two orders (stages and pair
+  # tables) gives the transpose of the same symmetric joint
+  J_sym_swapped <- 0.5 * (J_rev + aperm(J_old, c(1, 3, 2)))
+  expect_equal(J_sym_swapped, aperm(J_sym, c(1, 3, 2)), tolerance = 1e-12)
+
+  # Implied per-child marginals are the joint's margins, and each child's
+  # implied marginal averages its own A x C1 and the other order's prediction
+  expect_equal(unname(res$implied_older), unname(apply(J_sym, c(1, 2), sum)), tolerance = 1e-12)
+  expect_equal(unname(res$implied_younger), unname(apply(J_sym, c(1, 3), sum)), tolerance = 1e-12)
+  expect_equal(unname(res$implied_older),
+               unname(0.5 * (m_o + apply(J_rev, c(1, 3), sum))), tolerance = 1e-12)
+  expect_equal(unname(rowSums(res$implied_younger)), rep(1, nrow(pf)), tolerance = 1e-9)
+
+  # symmetric = FALSE reproduces the older-first chain
+  res_old <- predict_ecec_chain(stages, cf, pf, symmetric = FALSE)
+  expect_equal(sort_joint(res_old$joint), sort_joint(format_ecec_pair_joint(J_old, pf, specs$classes)),
+               tolerance = 1e-12)
 })
