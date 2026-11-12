@@ -232,7 +232,7 @@ Memo: `/nfs/roberts/project/pi_nrs36/hre2/cps_benchmark/cps_benchmark.md` (IPUMS
 
 ## Part 3. File index (2019 round)
 
-- **Branch:** `rf_calib_revisions`, worktree `../ECEC-Simulator-rf_calib_revisions`. Commits `c4a4b7f` … `446f406` (not pushed as of Nov 12, 2026).
+- **Branch:** `rf_calib_revisions`, worktree `../ECEC-Simulator-rf_calib_revisions`. Commits `c4a4b7f` … `3562286` (not pushed as of Nov 12, 2026); `90abf4f` symmetric joint + sibling ages dropped, `fbff418` xgboost rounds by K-fold CV, `3562286` gzipped joint file.
 - **Harness outputs:** `~/claude_scratch/rfcv/`
   - `cv_full_v3/`: main run, household SE
   - `cv_forest_variants/`: grf, xgboost RF mode
