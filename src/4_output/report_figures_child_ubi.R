@@ -58,6 +58,8 @@ CARE_TYPE_MAP <- c(
   'High-Priced Center-Based'  = 'Center-Based',
   'Low-Priced Center-Based'   = 'Center-Based',
   'Unpaid Center-Based'       = 'Center-Based',
+  'Home-Based'                = 'Home-Based',
+  # Pre-merge labels (outputs from runs before Paid/Unpaid Home-Based merged)
   'Paid Home-Based'           = 'Home-Based',
   'Unpaid Home-Based'         = 'Home-Based',
   'Other Paid'                = 'Other',

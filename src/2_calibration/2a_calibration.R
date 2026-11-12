@@ -340,7 +340,7 @@ run_calibration <- function() {
       # Sector 1 = Unpaid Center (wedge = 1, but price = 0 so cost = 0)
       # Sector 2 = Low-Priced Center
       # Sector 3 = High-Priced Center
-      # Sector 4 = Paid Home-Based
+      # Sector 4 = Home-Based (unpaid users have wedge 0)
       wedge_by_sector <- list(
         `1` = rep(1, n_units_ecec),
         `2` = pu_subset$price_wedge.center_low,
@@ -670,7 +670,7 @@ run_calibration <- function() {
                     coalesce(calibration_df$per_weight2, calibration_df$per_weight1)) / 2
 
         # Working choices mask
-        n_children_ei <- if (n_choices_ei == 45) 1 else 2
+        n_children_ei <- if (n_choices_ei == N_CHOICES_1_CHILD) 1 else 2
         working_choices_ei <- get_working_choice_mask(n_children_ei)
 
         #----------------------------------------------------------------------
@@ -698,8 +698,10 @@ run_calibration <- function() {
         #----------------------------------------------------------------------
         # Build hours_paid_matrix: annual paid care hours by choice
         #----------------------------------------------------------------------
+        # Home-Based counts as market care for all users, including those
+        # with a zero price wedge (their hours count in sector-4 demand too)
         paid_care_types <- c('Low-Priced Center-Based', 'High-Priced Center-Based',
-                             'Paid Home-Based', 'Other Paid')
+                             'Home-Based', 'Other Paid')
 
         hours_annual_ei <- HOURS_ANNUAL
 
