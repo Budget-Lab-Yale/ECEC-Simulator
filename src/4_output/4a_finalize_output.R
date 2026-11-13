@@ -370,7 +370,7 @@ finalize_simulation <- function(sim_ctx) {
           ecec_choice == 'Parent Only' ~ 'Parent-Only',
           ecec_choice %in% c('High-Priced Center-Based', 'Low-Priced Center-Based',
                              'Unpaid Center-Based') ~ 'Center-Based',
-          ecec_choice %in% c('Paid Home-Based', 'Unpaid Home-Based') ~ 'Home-Based',
+          ecec_choice %in% c('Home-Based', 'Paid Home-Based', 'Unpaid Home-Based') ~ 'Home-Based',
           TRUE ~ 'Other'
         )
       ) %>%

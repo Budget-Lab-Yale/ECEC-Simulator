@@ -20,7 +20,7 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
   # Draws 4 separate price_wedge values:
   #   - price_wedge.center_low: for low-priced center-based care (sector 2)
   #   - price_wedge.center_high: for high-priced center-based care (sector 3)
-  #   - price_wedge.home: for paid home-based care (sector 4)
+  #   - price_wedge.home: for home-based care (sector 4; can be exactly 0)
   #   - price_wedge.other_paid: for Other Paid care (non-market sector)
   #
   # Uses baseline AGI for income percentile calculation rather than
@@ -121,7 +121,9 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
     # Clip to reasonable bounds
     price_wedge.center_low  <- pmax(0.1, pmin(5.0, price_wedge.center_low))
     price_wedge.center_high <- pmax(0.1, pmin(5.0, price_wedge.center_high))
-    price_wedge.home        <- pmax(0.1, pmin(5.0, price_wedge.home))
+    # Home-Based allows an exact zero: unpaid users (zero net payment) are
+    # part of the sector, so the QRF carries a point mass at 0
+    price_wedge.home        <- pmax(0.0, pmin(5.0, price_wedge.home))
     price_wedge.other_paid  <- pmax(0.1, pmin(5.0, price_wedge.other_paid))
 
     # Assign to complete cases

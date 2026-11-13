@@ -110,7 +110,7 @@ slurm/                        # SLURM parallel execution scripts
 
 ### Equilibrium
 
-Solves for market-clearing prices across four care sectors (unpaid center-based, low-priced center-based, high-priced center-based, paid home-based) using L-BFGS-B with warm-start from the previous year. Demand is multinomial logit over (employment, care type, care hours) choices; supply is constant elasticity labor supply.
+Solves for market-clearing prices across four care sectors (unpaid center-based, low-priced center-based, high-priced center-based, home-based) using L-BFGS-B with warm-start from the previous year. Demand is multinomial logit over (employment, care type, care hours) choices; supply is constant elasticity labor supply.
 
 ### ECEC Enrollment Imputation
 
@@ -150,10 +150,12 @@ The candidate grid includes ranger, glmnet, xgboost, honest `grf` forests and xg
 ### Parent Unit Types
 
 Families are classified into 2 types by number of children:
-- **c1**: 1-child families (45 choice alternatives)
-- **c2plus**: 2+ child families (675 choice alternatives)
+- **c1**: 1-child families (39 choice alternatives)
+- **c2plus**: 2+ child families (507 choice alternatives)
 
-Each choice combines: primary caregiver employment (FT/PT/NW) x child care arrangements (type x hours per child).
+Each choice combines: primary caregiver employment (FT/PT/NW) x child care arrangements (type x hours per child). There are 13 care choices per child: Parent Only, plus pt/ft for each of 6 types (High-, Low-Priced and Unpaid Center-Based, Home-Based, Other Paid, Other Unpaid).
+
+**Home-Based sector.** Paid and unpaid home-based care form one market sector (sector 4). Unpaid users (zero net household payment in the NSECE) are captured by a price wedge of exactly 0: the home wedge quantile forest is trained on all home-based providers with net hourly cost >= 0, and the home wedge clip allows 0. Zero-wedge families pay nothing, so they receive no new subsidy, but their hours count in sector-4 labor demand. The sector's supply price and per-unit residual still come from paid users only. The LATE matrices in `resources/` merge the two former types by NSECE under-5 enrollment weights. Supply YAML keys keep the name `paid_home_based` for compatibility.
 
 ### Two-Stage Choice Simulation
 
