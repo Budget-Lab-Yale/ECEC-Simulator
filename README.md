@@ -157,6 +157,8 @@ Each choice combines: primary caregiver employment (FT/PT/NW) x child care arran
 
 **Home-Based sector.** Paid and unpaid home-based care form one market sector (sector 4). Unpaid users (zero net household payment in the NSECE) are captured by a price wedge of exactly 0: the home wedge quantile forest is trained on all home-based providers with net hourly cost >= 0, and the home wedge clip allows 0. Zero-wedge families pay nothing, so they receive no new subsidy, but their hours count in sector-4 labor demand. The sector's supply price and per-unit residual still come from paid users only. The LATE matrices in `resources/` give Home-Based the unadjusted literature effect: its potential (the `Parent Only` column) is the simple mean of the former paid and unpaid tiers (-0.0215 at both 0-3 and 3-4), because the paid/unpaid split came only from a quality-index scaling constrained to simple-average to the literature LATE. Supply YAML keys keep the name `paid_home_based` for compatibility.
 
+**Price-wedge quantile forests.** Each of the four wedge forests (low- and high-priced center, Home-Based, Other Paid) is trained on a 50,000-row survey-weighted resample of the NSECE providers with `min.node.size` scaled so a leaf holds about 20 original providers (`ceiling(20 * 50000 / n)`). The earlier setting, a node size of 10 resampled rows, meant leaves of under one original provider with 200-600 providers per type. 1a also saves the wedge training rows (`cache/price_models/price_qrf_training_data.rds`) next to the models for out-of-sample checks.
+
 ### Two-Stage Choice Simulation
 
 1. **Equilibrium**: Uses softmax probabilities (smooth, differentiable)

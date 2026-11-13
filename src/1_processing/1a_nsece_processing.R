@@ -76,7 +76,7 @@ run_nsece_processing <- function() {
   }
 
 
-  train_single_qrf <- function(df, target_col, name, min_original_per_leaf = NULL) {
+  train_single_qrf <- function(df, target_col, name, min_original_per_leaf = 20) {
 
     #--------------------------------------------------------------------------
     # Trains a single quantile regression forest model.
@@ -85,9 +85,11 @@ run_nsece_processing <- function() {
     #   - df (df): Input dataframe with predictor and target columns
     #   - target_col (chr): Name of the target column to predict
     #   - name (chr): Display name for logging progress
-    #   - min_original_per_leaf (int): if set, min.node.size is scaled so a
-    #     leaf holds about this many ORIGINAL rows after the 50,000-row
-    #     resample (NULL = min.node.size 10, the historical setting)
+    #   - min_original_per_leaf (int): min.node.size is scaled so a leaf
+    #     holds about this many ORIGINAL providers after the 50,000-row
+    #     weighted resample (default 20, used for every wedge forest; NULL =
+    #     min.node.size 10 resampled rows, the pre-Nov-2026 setting, which
+    #     with 200-600 providers meant leaves of under one original provider)
     #
     # Returns: (ranger) Trained QRF model with region_levels attached
     #--------------------------------------------------------------------------
@@ -1398,7 +1400,7 @@ run_nsece_processing <- function() {
             if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0
           ) %>%
           mutate(price_wedge = net_hourly_cost / base_price) %>%
-          select(income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
+          select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
       }
 
       # Other Paid has no supply sector; use weighted mean OOP as base price
@@ -1426,13 +1428,14 @@ run_nsece_processing <- function() {
 
     price_qrf_models <- {
 
+      # Every wedge forest uses leaves of about 20 original providers after
+      # the 50,000-row weighted resample (train_single_qrf default). For
+      # Home-Based this also means the point mass at zero is estimated from
+      # more than a handful of unpaid providers.
+      cat('Training price-wedge quantile forests (about 20 original providers per leaf)...\n')
       qrf_center_low_price  <- train_single_qrf(qrf_data$center_low_price, 'price_wedge', 'center_low_price')
       qrf_center_high_price <- train_single_qrf(qrf_data$center_high_price, 'price_wedge', 'center_high_price')
-      # Home-Based: larger leaves (about 20 original providers per leaf after
-      # the 50,000-row resample) so the point mass at zero is estimated from
-      # more than a handful of unpaid providers
-      qrf_home_price        <- train_single_qrf(qrf_data$home_price, 'price_wedge', 'home_price',
-                                                min_original_per_leaf = 20)
+      qrf_home_price        <- train_single_qrf(qrf_data$home_price, 'price_wedge', 'home_price')
       qrf_other_paid_price  <- train_single_qrf(qrf_data$other_paid_price, 'price_wedge', 'other_paid_price')
 
       model_keys <- c('center_low_price', 'center_high_price', 'home_price', 'other_paid_price')
@@ -1539,7 +1542,7 @@ run_nsece_processing <- function() {
       wedge_stats <- list(
         'Low-priced center'  = ss$center_low_price,
         'High-priced center' = ss$center_high_price,
-        'Paid home-based'    = ss$home_price,
+        'Home-based'         = ss$home_price,
         'Other paid'         = ss$other_paid_price
       )
       price_info <- capture.output({
@@ -1560,6 +1563,9 @@ run_nsece_processing <- function() {
     dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
 
     saveRDS(price_qrf_models, file.path(cache_dir, 'price_qrf_models.rds'))
+
+    # Wedge training rows (with hh_id), for out-of-sample checks of the forests
+    saveRDS(qrf_data, file.path(cache_dir, 'price_qrf_training_data.rds'))
   }
 
   cat('NSECE estimation data preparation complete!\n')
