@@ -683,6 +683,11 @@ run_acs_processing <- function() {
         cat('Spec:\n'); str(stage$spec)
         cat('\nBaseline (marginal):\n'); print(round(stage$baseline$marginal, 4))
         if (!is.null(stage$fit$model)) { cat('\nModel:\n'); print(stage$fit$model) }
+        if (!is.null(stage$fit$models)) {
+          cat('\nxgboost seed ensemble:', length(stage$fit$models), 'members; rounds by xgb.cv:',
+              paste(stage$fit$n_rounds, collapse = ', '), '\n')
+          cat('\nFirst member:\n'); print(stage$fit$models[[1]])
+        }
       })
       writeLines(out, file.path(estimation_info$paths$output, 'models',
                                 sprintf('ecec_stage_%s.txt', stage_name)))

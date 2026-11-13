@@ -37,6 +37,13 @@
 
 
 
+# Production xgboost stages are seed ensembles of this many members (each
+# with its own household-grouped xgb.cv round choice; probabilities are
+# averaged). The harness scores single-seed candidates (n_seeds unset = 1).
+ECEC_XGB_N_SEEDS <- 5
+
+
+
 get_ecec_imputation_specs <- function() {
 
   #----------------------------------------------------------------------------
@@ -150,7 +157,7 @@ get_ecec_production_specs <- function() {
   # when sibling ages were features; it is capped at the feature count.
   b_spec  <- list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.2)
   c2_spec <- list(family = 'ranger',  num.trees = 1000, min.node.size = 40, mtry = 19,  lambda = 0.05)
-  list(
+  specs <- list(
     A   = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 20, lambda = 0),
     C1  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0),
     B   = b_spec,
@@ -158,4 +165,10 @@ get_ecec_production_specs <- function() {
     BR  = b_spec,
     C2R = c2_spec
   )
+
+  # Every xgboost stage is a seed ensemble (see ECEC_XGB_N_SEEDS)
+  map(specs, function(sp) {
+    if (identical(sp$family, 'xgboost')) sp$n_seeds <- ECEC_XGB_N_SEEDS
+    sp
+  })
 }

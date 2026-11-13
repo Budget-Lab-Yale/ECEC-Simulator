@@ -114,7 +114,11 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
 
   if (fit$type == 'xgboost') {
     x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
-    pr <- predict(fit$model, xgboost::xgb.DMatrix(x))
+    # Seed ensembles: average the members' predicted probabilities (fits
+    # saved before Nov 2026 carry a single 'model')
+    dx <- xgboost::xgb.DMatrix(x)
+    models <- fit$models %||% list(fit$model)
+    pr <- Reduce(`+`, lapply(models, function(m) predict(m, dx))) / length(models)
     if (fit$K == 2) {
       out[, lv[2]] <- pr
       out[, lv[1]] <- 1 - pr

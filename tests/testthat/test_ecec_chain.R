@@ -374,3 +374,38 @@ test_that('symmetric pair joint averages both conditioning orders', {
   expect_equal(sort_joint(res_old$joint), sort_joint(format_ecec_pair_joint(J_old, pf, specs$classes)),
                tolerance = 1e-12)
 })
+
+
+
+test_that('xgboost seed ensemble averages member probabilities', {
+  set.seed(11)
+  n <- 300
+  df <- tibble(
+    hh_id         = rep(seq_len(n / 2), each = 2),
+    income_pctile = runif(n, 1, 100),
+    region        = factor(sample(1:4, n, TRUE)),
+    w             = runif(n, 50, 150)
+  )
+  lv <- c('a', 'b', 'c')
+  df$y <- factor(ifelse(df$income_pctile > 60, 'a', sample(c('b', 'c'), n, TRUE)), levels = lv)
+  sp <- list(family = 'xgboost', max_depth = 2, eta = 0.3, min_child_weight = 1,
+             max_rounds = 200, early_stopping_rounds = 10, lambda = 0)
+
+  # Members are the single-seed fits at the member seeds
+  st3 <- fit_ecec_stage(df, 'y', c('income_pctile', 'region'), 'w',
+                        modifyList(sp, list(n_seeds = 3)), lv, seed = 4)
+  expect_length(st3$fit$models, 3)
+  expect_length(st3$fit$n_rounds, 3)
+  p3 <- predict_ecec_stage(st3, df)
+  p_members <- map(st3$fit$member_seeds, function(s) {
+    predict_ecec_stage(fit_ecec_stage(df, 'y', c('income_pctile', 'region'), 'w', sp, lv, seed = s), df)
+  })
+  expect_equal(p3, Reduce(`+`, p_members) / 3, tolerance = 1e-6)
+  expect_equal(unname(rowSums(p3)), rep(1, n), tolerance = 1e-6)
+
+  # Production specs put ECEC_XGB_N_SEEDS on every xgboost stage only
+  prod <- get_ecec_production_specs()
+  for (sp_p in prod) {
+    if (sp_p$family == 'xgboost') expect_equal(sp_p$n_seeds, ECEC_XGB_N_SEEDS) else expect_null(sp_p$n_seeds)
+  }
+})

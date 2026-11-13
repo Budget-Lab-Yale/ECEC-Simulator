@@ -14,7 +14,11 @@
 #   glmnet  : alpha, interactions (list of feature pairs), inner_folds
 #   xgboost : max_depth, eta, min_child_weight, subsample, colsample_bytree,
 #             max_rounds, early_stopping_rounds, round_folds (rounds chosen
-#             by household-grouped K-fold xgb.cv, default 5 folds)
+#             by household-grouped K-fold xgb.cv, default 5 folds), n_seeds
+#             (default 1; > 1 = seed ensemble: each member draws its own
+#             CV folds, chooses its own rounds by xgb.cv, and is refit with
+#             its own row/column subsampling; predicted probabilities are
+#             averaged across members)
 #   grf     : honest probability forest (grf::probability_forest) on the
 #             boosting design matrix; num.trees, min.node.size, mtry
 #             ('sqrt', 'all', or a count of design columns), honesty;
@@ -211,23 +215,37 @@ fit_ecec_model <- function(df, y, w, features, spec, outcome_levels, group_col, 
     # Number of rounds by household-grouped K-fold CV (xgb.cv; early stopping
     # on the mean held-out weighted log-loss across folds), then refit on all
     # rows. Replaced a single random 20% validation split (Nov 12, 2026),
-    # whose selected round count moved with the seed
-    set.seed(seed)
+    # whose selected round count moved with the seed.
+    #
+    # Seed ensemble (spec$n_seeds, Nov 2026): the CV is run once PER MEMBER,
+    # not once for all. The remaining seed noise after K-fold CV comes mostly
+    # from the round count (fold assignment) and the subsampling; a shared
+    # round count would leave the first source common to every member, so
+    # it would not average out
     groups <- df[[group_col]]
     ug <- unique(groups)
     n_cv <- min(spec$round_folds %||% 5, length(ug))
-    fold_of_group <- sample(rep_len(seq_len(n_cv), length(ug)))
-    row_fold <- fold_of_group[match(groups, ug)]
-    cv_folds <- lapply(seq_len(n_cv), function(k) which(row_fold == k))
     dall <- xgboost::xgb.DMatrix(design$x, label = label, weight = w)
-    cv <- xgboost::xgb.cv(
-      params = params, data = dall, nrounds = spec$max_rounds %||% 2000,
-      folds = cv_folds, early_stopping_rounds = spec$early_stopping_rounds %||% 50,
-      verbose = 0
-    )
-    n_rounds <- max(1, cv$best_iteration)
-    model <- xgboost::xgb.train(params = params, data = dall, nrounds = n_rounds, verbose = 0)
-    return(list(type = 'xgboost', model = model, design_info = design$info, K = K, n_rounds = n_rounds))
+    n_seeds <- spec$n_seeds %||% 1
+    member_seeds <- seed + 10007L * (seq_len(n_seeds) - 1L)
+
+    members <- lapply(member_seeds, function(s) {
+      set.seed(s)
+      fold_of_group <- sample(rep_len(seq_len(n_cv), length(ug)))
+      row_fold <- fold_of_group[match(groups, ug)]
+      cv_folds <- lapply(seq_len(n_cv), function(k) which(row_fold == k))
+      cv <- xgboost::xgb.cv(
+        params = params, data = dall, nrounds = spec$max_rounds %||% 2000,
+        folds = cv_folds, early_stopping_rounds = spec$early_stopping_rounds %||% 50,
+        verbose = 0
+      )
+      n_rounds <- max(1, cv$best_iteration)
+      list(model = xgboost::xgb.train(params = params, data = dall, nrounds = n_rounds, verbose = 0),
+           n_rounds = n_rounds)
+    })
+
+    return(list(type = 'xgboost', models = map(members, 'model'), design_info = design$info,
+                K = K, n_rounds = map_dbl(members, 'n_rounds'), member_seeds = member_seeds))
   }
 
   if (family == 'grf') {
