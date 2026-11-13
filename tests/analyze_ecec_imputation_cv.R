@@ -40,7 +40,7 @@
 #   srun --mem=64G --cpus-per-task=32 --time=06:00:00 \
 #     Rscript tests/analyze_ecec_imputation_cv.R --interface <timestamp> \
 #       --out <output dir> [--cores 32] [--repeats 5] [--folds 5] [--quick] [--resume]
-#       [--se-rule household|nb|repeat|naive] [--skip-nested]
+#       [--se-rule household|nb|repeat|naive] [--skip-nested] [--exclude-families rfsrc]
 #       [--families grf,xgboost_rf --compare-dir <prior full-run output dir>]
 #
 # --interface: an output timestamp whose estimation/data holds NSECE tables
@@ -66,6 +66,9 @@
 #   Picks under household and NB are reported in cv_winners.csv; all four
 #   SE columns are in cv_candidates.csv.
 # --skip-nested: skip the nested-CV estimate for the winning chain (E7).
+# --exclude-families: comma-separated candidate families to leave out of the
+#   selection (main phase and nested CV), e.g. rfsrc: its entropy arm is
+#   invalid in randomForestSRC 3.2.3 and its Gini arm matches ranger.
 # --families: run ONLY the listed candidate families (comma-separated,
 #   e.g. grf,xgboost_rf) on the same folds and seeds, then compare them with
 #   the saved per-row out-of-fold log-likelihoods of a prior full run in
@@ -146,6 +149,7 @@ parse_cv_args <- function(args) {
     se_rule   = get('--se-rule', 'household'),
     nested    = !('--skip-nested' %in% args),
     families  = get('--families'),
+    exclude_families = strsplit(get('--exclude-families', ''), ',')[[1]],
     rfsrc_top = as.integer(get('--rfsrc-top', NA)),
     compare_dir = get('--compare-dir')
   )
@@ -613,7 +617,8 @@ select_stage <- function(stage_name, sd, df = sd$df, folds = make_folds(df),
   #   fold_scores (all candidates, long), picks (winner id by rule)
   #----------------------------------------------------------------------------
 
-  cands <- make_candidates(stage_name, length(sd$features), args$quick)
+  cands <- make_candidates(stage_name, length(sd$features), args$quick) %>%
+    keep(~ !.x$family %in% args$exclude_families)
   n_folds <- length(unique(folds[[1]]))
 
   oofs <- list(); tuned <- list()
