@@ -143,27 +143,27 @@ get_ecec_production_specs <- function() {
   # Returns: (list) Named list of specs (A, C1, B, C2, BR, C2R)
   #----------------------------------------------------------------------------
 
-  # E5 winners, tests/analyze_ecec_imputation_cv.R full run of 2026-11-10
-  # (NSECE from interface 202611101418; 5 x 5 household-grouped folds;
-  # one-SE rule with repeat-level SEs). Held-out share of the marginal's
-  # entropy explained: A 0.155, C1 0.168, B 0.507, C2 0.459. Under the
-  # Nadeau-Bengio SE the B pick would be glmnet (alpha = 1); other stages
-  # are the same under every SE rule.
-  #
-  # BR / C2R (reversed sibling stages, added Nov 12, 2026) reuse the B / C2
-  # specs; the harness's D3 symmetric-average challenger scored the reversed
-  # stages with those specs. Rerun the harness (which now tunes BR / C2R as
-  # stages of their own) to confirm. Note C2's mtry = 19 was 'all features'
-  # when sibling ages were features; it is capped at the feature count.
-  b_spec  <- list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.2)
-  c2_spec <- list(family = 'ranger',  num.trees = 1000, min.node.size = 40, mtry = 19,  lambda = 0.05)
+  # E5 winners, tests/analyze_ecec_imputation_cv.R full run v4 of
+  # 2026-11-13 (NSECE from interface 202611122139, merged Home-Based type,
+  # 13 classes; 5 x 5 household-grouped folds; one-SE rule with the
+  # household-level paired SE; rfsrc excluded). Held-out share of the
+  # marginal's entropy explained: A 0.156, C1 0.175, B 0.503, C2 0.447,
+  # BR 0.408, C2R 0.396. Every pick is within about 1 household SE of the
+  # best candidate (B: best xgboost d3 w5, 0.96 SE; C2: best ranger n40
+  # m17, 0.61 SE). Under the Nadeau-Bengio SE the picks agree except C2
+  # (ranger n40 m17) and C2R (xgboost d4 w1); the household rule is the
+  # pre-committed default. glmnet B uses the harness's B interactions.
   specs <- list(
     A   = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 20, lambda = 0),
-    C1  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0),
-    B   = b_spec,
-    C2  = c2_spec,
-    BR  = b_spec,
-    C2R = c2_spec
+    C1  = list(family = 'xgboost', max_depth = 3, eta = 0.05, min_child_weight = 1,  lambda = 0.02),
+    B   = list(family = 'glmnet', alpha = 1, lambda = 0.2,
+               interactions = list(c('older_type', 'age_y'),
+                                   c('older_type', 'employment_choice_pc'),
+                                   c('older_type', 'older_hours'),
+                                   c('employment_choice_pc', 'age_y'))),
+    C2  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 1,  lambda = 0),
+    BR  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.3),
+    C2R = list(family = 'ranger',  num.trees = 1000, min.node.size = 20, mtry = 17, lambda = 0.05)
   )
 
   # Every xgboost stage is a seed ensemble (see ECEC_XGB_N_SEEDS)
