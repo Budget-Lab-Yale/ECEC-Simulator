@@ -1,6 +1,6 @@
 # ECEC care-choice imputation: process memo and rerun prompt (2024 NSECE + ACS)
 
-*Written Nov 12, 2026, at the end of the imputation-model review on branch `rf_calib_revisions`. The second half is a prompt to give Claude when the model moves to the 2024 data. Everything below describes the 2019 work unless it says otherwise.*
+*Written Nov 12, 2026, at the end of the imputation-model review on branch `rf_calib_revisions`; updated Nov 20, 2026 with the v4 harness on the merged Home-Based data (1.3a), seed-ensemble boosting and the price-wedge forest change (1.6). The second half is a prompt to give Claude when the model moves to the 2024 data. Everything below describes the 2019 work unless it says otherwise.*
 
 ---
 
@@ -9,7 +9,7 @@
 ### Purpose
 
 1b imputes **actual** care choices for every ACS child under five, given observed characteristics and **observed** employment. The models are trained on the NSECE household survey. The outputs are:
-- per-child marginal probabilities over 13 classes (Parent Only plus 6 care types × part-time/full-time);
+- per-child marginal probabilities over 13 classes (Parent Only plus 6 care types × part-time/full-time; since Nov 2026 Paid and Unpaid Home-Based are one 'Home-Based' type, merged from branch `home_based_merge`);
 - a joint distribution over 169 cells for every pair of under-5 siblings in a parent unit.
 
 Calibration (2a) inverts these probabilities into utility parameters.
@@ -101,6 +101,46 @@ Shares are held-out share of entropy explained; in-sample shares are in parenthe
 | D5 stacked prediction C1 → C2 | −0.003 |
 | D5 stacked prediction A → B | −0.008 |
 
+### 1.3a Results on 2019 data after the Home-Based merge (v4, Nov 13, 2026)
+
+Run: `~/claude_scratch/rfcv/cv_full_v4/` on the rebuilt NSECE (merged Home-Based, 13 classes; tables identical to interface `202611122217`). Household-SE one-SE rule, 5×5 folds, grf and xgboost_rf in the main grid, rfsrc excluded (`--exclude-families rfsrc`; see 1.4). BR and C2R are selected as stages of their own for the first time. Shares are held-out (in-sample in parentheses).
+
+| Stage | v4 pick (production) | Share | Best candidate (gap, household SE) | Best ranger | NB pick | v3 pick (share) |
+|---|---|---|---|---|---|---|
+| A | xgboost d2 mcw20, λ 0 | 0.156 (0.225) | itself | n160 m4: 0.151 | same | xgboost d2 mcw20 (0.154) |
+| C1 | xgboost d3 mcw1, λ 0.02 | 0.175 (0.292) | itself | n160 m4: 0.171 | same | xgboost d2 mcw5 (0.168) |
+| B | glmnet lasso + interactions, λ 0.2 | 0.503 (0.567) | xgboost d3 mcw5: 0.510 (0.0085, SE 0.0088) | n5 m6 λ 0.5 (boundary): 0.490 | same | xgboost d2 mcw5 (0.507) |
+| C2 | xgboost d2 mcw1, λ 0 | 0.447 (0.627) | ranger n40 m17: 0.458 (0.0065, SE 0.0107) | n40 m17 | **ranger n40 m17** | ranger n40 m19 (0.459) |
+| BR | xgboost d2 mcw5, λ 0.3 | 0.408 (0.496) | itself | n5 m6 λ 0.5 (boundary): 0.395 | same | (copied B) |
+| C2R | ranger n20 m17, λ 0.05 | 0.396 (0.724) | itself | itself | **xgboost d4 mcw1** | (copied C2) |
+
+- **The NB rule disagrees on C2 and C2R.** The household rule is the pre-committed default and was followed.
+- **Every pick is within about 1 household SE of the stage's best candidate.** B and C2 go to the simpler family under the one-SE rule. The selection is not well determined, but the downstream shares barely move (below).
+- **Nested-CV optimism** is 0.005–0.011 for A, C1, B, BR and C2, and 0.031 for C2R. The C2R ranger also has the largest in-sample gap (0.72 vs 0.40).
+- **B and BR ranger candidates all sit at λ = 0.5**, the grid boundary, as in v3.
+
+**Structural challengers (v4; variant − default, household SE):**
+
+| Comparison | Difference (SE) | Decision |
+|---|---|---|
+| D1 split by parent count, A / B | −0.008 (0.003) / −0.005 (0.007) | keep pooled |
+| D2 split only children vs. siblings | −0.008 (0.005) | keep pooled |
+| D2 add sibling-age features | −0.0003 (0.0007) | stay dropped |
+| D3 older-first only vs. symmetric | −0.032 (0.010), 3.2 SE | **keep symmetric average** |
+| D3 younger-first only vs. symmetric | −0.020 (0.009) | keep symmetric |
+| D5 stacked role-flag hours | +0.009 (0.012) | no |
+| D5 stacked prediction C1 → C2 | +0.008 (0.006, NB 0.013) | +1.27 household SE but < 1 NB SE: fails the 2-SE rule; not adopted |
+| D5 stacked prediction A → B | −0.001 (0.004) | no |
+
+**Downstream (imputed full ACS, interface `202611201556` vs. the previous `202611101934`, old Paid/Unpaid merged; NSECE observed alongside):**
+
+- **Aggregate type shares are unchanged** to within 0.2pp: Parent Only 47.5 vs. 47.5 (NSECE 52.2); Home-Based 5.1 vs. 5.2 (NSECE 4.3).
+  - By child age, every cell moves by at most 0.3pp. Parent Only by age 0–4 is 58.0/52.1/49.7/43.3/36.3 (NSECE 67.7/58.3/53.0/47.0/38.3). The under-prediction of Parent Only for infants is unchanged.
+  - Type shares come from Stage A alone, whose spec did not change, so they are identical between the merged run with old specs (`202611122217`) and with v4 specs.
+- **The employment gradient is unchanged.** Parent Only is 25.7 / 37.4 / 76.8 for full-time / part-time / not-working caregivers (previous 25.6 / 37.8 / 76.8; NSECE 24.4 / 36.6 / 78.2).
+- **Sibling concordance rose.** Same type 73.9% vs. 73.0% previously (73.5% with the merged code and old specs; NSECE 78.0%). Same type and hours: 71.2% vs. 70.3% (NSECE 77.1%). The full-time-caregiver gap is still the largest: 69.0% vs. 67.3%.
+- **Seed noise** (5-seed ensembles; see 1.6): per-child TV between independent ensembles is 0.009–0.012 and per-pair TV 0.011–0.013. Single-seed fits on the same data give 0.021–0.027 / 0.022–0.032.
+
 ### 1.4 Forest variants tested (none adopted)
 
 | Variant | Result |
@@ -125,13 +165,33 @@ A clean Gini-vs-entropy test would need a hand-rolled forest. The plan: `scikit-
 
 ### 1.6 Decisions as of Nov 12, 2026
 
-- **Interim model family:** keep the harness winners (boosting in A, C1, B; ranger in C2).
-- **D3 symmetric average: ADOPTED and implemented** (+0.026, about 2.8 household SE). The pair joint is ½[A(o)C1(o)B(y|o)C2(y|·) + A(y)C1(y)BR(o|y)C2R(o|·)]. The reversed stages are called **BR** and **C2R** in the code (`reverse_ecec_pairs()`, `fit_ecec_chain()`, `predict_ecec_chain()`); their production specs currently copy B and C2. The harness now selects BR and C2R as stages of their own, and its D3 challengers are older-first only and younger-first only vs. the symmetric default. Re-check on the 2024 data.
+- **Interim model family:** keep the harness winners (boosting in A, C1, B; ranger in C2). Superseded Nov 20, 2026 by the v4 picks (below).
+- **D3 symmetric average: ADOPTED and implemented** (+0.026, about 2.8 household SE). The pair joint is ½[A(o)C1(o)B(y|o)C2(y|·) + A(y)C1(y)BR(o|y)C2R(o|·)]. The reversed stages are called **BR** and **C2R** in the code (`reverse_ecec_pairs()`, `fit_ecec_chain()`, `predict_ecec_chain()`); their production specs copied B and C2 until the v4 run (1.3a), which selects BR and C2R as stages of their own, and its D3 challengers are older-first only and younger-first only vs. the symmetric default. Re-check on the 2024 data.
 - **D2 sibling-age features: DROPPED** (no gain: +0.0008, SE 0.0008), per the D2 pin's rule. `build_ecec_features()` still computes them, and the harness challenger tests adding them back. Re-check on the 2024 data.
 - **xgboost rounds by household-grouped K-fold CV** (`xgb.cv`, 5 folds by `hh_id`, early stopping on mean held-out log-loss, then refit on all rows), replacing early stopping on one random 20% split, which made the selected rounds and per-child probabilities move with the seed. Applies to production fits and to every harness training fold.
 - **Pair joint file is gzipped:** `acs_enrollment_joint_2019.csv.gz`. 2a, 3a and the interface-copy patterns in `main.R` read `.csv.gz`.
 - **Feature-audit fixes and the employment-definition issue:** deferred to the 2024 update (see 1.7 and 1.8).
 - **Race and caregiver education as features:** on hold pending a colleague discussion. Caregiver education is not on the NSECE public-use file.
+
+**Added Nov 20, 2026:**
+- **Paid and Unpaid Home-Based are merged** into one Home-Based market sector (13 / 39 / 507 choices). The chain's classes follow the catalog automatically.
+  - LATE matrices: Home-Based gets the unadjusted literature effect, the simple mean of the old tiers (−0.0215 at 0–3 and 3–4).
+- **Production specs are the v4 picks** (1.3a): xgboost for A, C1, C2 and BR; glmnet lasso for B; ranger for C2R.
+- **Boosted stages are 5-seed ensembles** (`ECEC_XGB_N_SEEDS`, spec field `n_seeds`). Each member draws its own `xgb.cv` folds, picks its own rounds and is refit with its own subsampling; probabilities are averaged.
+  - CV runs per member, not once: after K-fold CV the remaining seed noise is mostly in the round count, which a shared count would not average out.
+  - This halves the seed noise (1.3a). Harness candidates stay single-seed, so harness scores slightly understate the production ensembles.
+- **Price-wedge quantile forests (1a)** for every paid type now use leaves of about 20 original providers: `min.node.size = ceiling(20 × 50,000 / n)` on the 50,000-row weighted resample, as the Home-Based forest already did. The old size of 10 resampled rows meant leaves of under one provider (n = 230–600 per type).
+  - In household-grouped 5×4 CV, the held-out pinball loss averaged over 99 quantiles fell by 23–38% for every type:
+
+    | Type | Before | After | SE |
+    |---|---|---|---|
+    | Low-priced center | 0.155 | 0.107 | 0.005 |
+    | High-priced center | 0.327 | 0.203 | 0.053 |
+    | Home-Based | 0.292 | 0.228 | 0.017 |
+    | Other Paid | 0.354 | 0.275 | 0.015 |
+
+  - Implied mean wedges barely move: 0.814→0.811, 1.113→1.104, 0.872→0.860, 0.988→0.979. The Home-Based zero share is 0.108→0.111 (raw 0.108).
+  - Ranger OOB is not usable here because the resample duplicates providers.
 
 ### 1.7 Open feature-audit issues (2019 findings; recheck on 2024)
 
@@ -187,6 +247,7 @@ Memo: `/nfs/roberts/project/pi_nrs36/hre2/cps_benchmark/cps_benchmark.md` (IPUMS
 - **Interface timestamps can collide** when two runs start in the same minute; check `run_info.txt`.
 - **randomForestSRC 3.2.3 entropy splitting is broken** (see 1.4).
 - **Saved winner λ values carry names;** strip them before reuse.
+- **rfsrc is in the default candidate grid.** Pass `--exclude-families rfsrc` unless the entropy rule has been fixed (1.4); it otherwise adds 48 candidates per stage to the main grid and to nested CV.
 
 ---
 
@@ -215,7 +276,8 @@ Memo: `/nfs/roberts/project/pi_nrs36/hre2/cps_benchmark/cps_benchmark.md` (IPUMS
 >   - Adopt a structural challenger only if it beats the default by more than 2 household SEs **and** more than 1 NB SE. Present it to me before adopting.
 >   - Sibling-age features: add them back only if they beat the default by the same margin.
 >   - Symmetric average: revert to older-first only if older-first is better or the gain falls below 1 household SE.
-> - Boosting already chooses its rounds by household-grouped K-fold CV (Nov 12, 2026). If boosting wins any stage, still report seed-to-seed noise in the downstream check (Step 3).
+> - Boosting already chooses its rounds by household-grouped K-fold CV (Nov 12, 2026), and production boosted stages are 5-seed ensembles (Nov 20, 2026). If boosting wins any stage, still report seed-to-seed noise between independent ensembles in the downstream check (Step 3); the 2019 value was 0.009–0.012 per child.
+> - Compare against the v4 results (memo 1.3a), the latest 2019 baseline.
 >
 > **Step 3. Downstream check** (`~/claude_scratch/rfcv/downstream/downstream_check.R` as a template).
 > - Compare the new winners with the 2019 production chain refit on 2024 data, and with ranger everywhere.
@@ -232,15 +294,21 @@ Memo: `/nfs/roberts/project/pi_nrs36/hre2/cps_benchmark/cps_benchmark.md` (IPUMS
 
 ## Part 3. File index (2019 round)
 
-- **Branch:** `rf_calib_revisions`, worktree `../ECEC-Simulator-rf_calib_revisions`. Commits `c4a4b7f` … `3562286` (not pushed as of Nov 12, 2026); `90abf4f` symmetric joint + sibling ages dropped, `fbff418` xgboost rounds by K-fold CV, `3562286` gzipped joint file.
+- **Branch:** `rf_calib_revisions`, worktree `../ECEC-Simulator-rf_calib_revisions`. Commits `c4a4b7f` … `3562286` (not pushed as of Nov 12, 2026); `90abf4f` symmetric joint + sibling ages dropped, `fbff418` xgboost rounds by K-fold CV, `3562286` gzipped joint file. Nov 20, 2026: `a3aa608` merge of `home_based_merge`, `2cc2193` LATE simple mean, `3349b95` wedge-forest leaves, `fd4aa2a` seed ensembles, `7760705` `--exclude-families`, `ce1e648` v4 production specs.
 - **Harness outputs:** `~/claude_scratch/rfcv/`
-  - `cv_full_v3/`: main run, household SE
+  - `cv_full_v3/`: main run, household SE (pre-merge, 15 classes)
+  - `cv_full_v4/`: main run after the Home-Based merge, BR/C2R tuned (1.3a)
+  - `v4/`: v4 scripts and logs: `seednoise/` (single vs. 5-seed TV), `wedge_qrf_eval.R` / `.csv`, `compare_runs.R` with `compare_old/` and `compare_specs/`
   - `cv_forest_variants/`: grf, xgboost RF mode
   - `cv_rfsrc/`
   - `insample_rf/`: in-sample fits and boosting split importance
   - `downstream/`
   - `logs/`
-- **Interfaces:**
+- **Interfaces (post-merge, Nov 2026):**
+  - `202611122217`: NSECE + full ACS on the merged branch, pre-v4 specs (stops at 2a by design);
+  - `202611201556`: NSECE copied from `202611122217`, full ACS re-imputed with the v4 production specs (current);
+  - the 1% smoke interface `202611122139` (whose NSECE the v4 harness read, byte-identical to `202611122217`'s) has been deleted.
+- **Interfaces (pre-merge):**
   - NSECE `202611101418`;
   - full-sample ACS `202611101934`. Its `run_info.txt` was relabeled after a timestamp collision; the original is saved in `~/claude_scratch/rfcv/`.
 - **Feature audit:** `/nfs/roberts/project/pi_nrs36/hre2/feature_audit/feature_audit.md`

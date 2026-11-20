@@ -144,9 +144,9 @@ get_ecec_production_specs <- function() {
   #----------------------------------------------------------------------------
 
   # E5 winners, tests/analyze_ecec_imputation_cv.R full run v4 of
-  # 2026-11-13 (NSECE from interface 202611122139, merged Home-Based type,
-  # 13 classes; 5 x 5 household-grouped folds; one-SE rule with the
-  # household-level paired SE; rfsrc excluded). Held-out share of the
+  # 2026-11-13 (NSECE tables identical to interface 202611122217; merged
+  # Home-Based type, 13 classes; 5 x 5 household-grouped folds; one-SE rule
+  # with the household-level paired SE; rfsrc excluded). Held-out share of the
   # marginal's entropy explained: A 0.156, C1 0.175, B 0.503, C2 0.447,
   # BR 0.408, C2R 0.396. Every pick is within about 1 household SE of the
   # best candidate (B: best xgboost d3 w5, 0.96 SE; C2: best ranger n40
