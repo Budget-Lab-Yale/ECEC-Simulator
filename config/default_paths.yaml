@@ -10,6 +10,6 @@ dependencies:
   ACS-2024: '/raw_data/ACS/v1/2024'
   Census-ACS-SPM: '/raw_data/Census-ACS-SPM/v1/2019'
   Macro-Projections: '/model_data/Macro-Projections/v3/2026071916/baseline'
-  Tax-Simulator: '/model_data/Tax-Simulator/v1/202512180813/baseline_ex_cdctc'
+  Tax-Simulator: '/model_data/ECEC-Simulator/tax_donors/2026120121_acs_puf'  # ACS-PUF donors (src/misc/make_acs_puf_tax_donors.R); was Tax-Simulator/v1/202512180813/baseline_ex_cdctc
   Tax-Simulator-Full-MTR: '/model_data/Tax-Simulator/v1/202601210826/baseline'
   Tax-Data: '/model_data/Tax-Data/v1/2025060311/baseline'

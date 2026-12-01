@@ -71,21 +71,23 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     )
   }
 
-  derive_employment_choice <- function(hours) {
+  derive_employment_choice <- function(hours, pt_line = 35) {
 
     #--------------------------------------------------------------------------
     # Map weekly hours worked to an employment choice factor with levels
-    # 'none', 'pt' (part-time), and 'ft' (full-time). Threshold at 35 hours.
+    # 'none', 'pt' (part-time), and 'ft' (full-time). Threshold at pt_line
+    # hours: 35 for ACS, NSECE_WORK_LINE for NSECE training data.
     #
     # Params:
     #   - hours (num vec): Weekly hours worked (NA or 0 treated as 'none')
+    #   - pt_line (num): hours at or above which work is full-time
     #
     # Returns: (factor) Employment choice with levels c('none', 'pt', 'ft')
     #--------------------------------------------------------------------------
 
     factor(case_when(
       is.na(hours) | hours == 0 ~ 'none',
-      hours < 35                ~ 'pt',
+      hours < pt_line           ~ 'pt',
       TRUE                      ~ 'ft'
     ), levels = c('none', 'pt', 'ft'))
   }
@@ -353,12 +355,13 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       # forest trains on the parent it is applied to. Parent 1 is the
       # respondent, the father in about 28% of two-parent units (weighted);
       # using the respondent here mismatched training and prediction.
-      # Parent 2's sex unknown -> parent 1, as before.
+      # Parent 2's sex unknown -> parent 1, as before. Work line by survey
+      # year (NSECE_WORK_LINE) so NSECE part-time share matches ACS's.
       rf_tmp <- rf_tmp %>%
         mutate(
           primary_caregiver = get_primary_caregiver(p.hhm_id2, p.male1, p.male2, p.hours1, p.hours2),
           hours_pc = if_else(primary_caregiver == 1L, p.hours1, p.hours2),
-          employment_choice_pc = derive_employment_choice(hours_pc),
+          employment_choice_pc = derive_employment_choice(hours_pc, NSECE_WORK_LINE[[as.character(nsece_year)]]),
           p.age_pc      = if_else(primary_caregiver == 1L, p.age1, p.age2),
           p.age_partner = if_else(primary_caregiver == 1L, p.age2, p.age1)
         ) %>%
@@ -545,6 +548,13 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # fragment per unit, so reconstruct_tax_unit_agi() returns unit AGI unchanged.
   own_crosswalk_path <- file.path(acs_dir, paste0('tax_unit_crosswalk_', acs_year, '.csv'))
   use_own_units      <- file.exists(own_crosswalk_path)
+  # Both years run on Affordability-Index units, AGI (Anna, 2026-12-01) --
+  # no silent fallback to Census corrected 2019 crosswalk
+  if (!use_own_units) {
+    stop('No Affordability-Index tax-unit crosswalk for ', acs_year, ': ', own_crosswalk_path, '\n',
+         'Build it with src/misc/make_tax_unit_crosswalk.R from John Iselin\'s household_tax files ',
+         '(model_data/Affordability-Index/v1/<build>/household_tax/', acs_year, '/).')
+  }
 
   # Grandparent caregivers: grandparent_caregivers_<year>.csv beside
   # ipums_usa.csv (IPUMS USA SERIAL, PERNUM, GCRESPON -- grandparent
@@ -1341,17 +1351,12 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # paid-care error within work, income groups 2.1, 0.8 vs 12.7, 2.6. Forests
   # (no-parent, one-parent w/ respondent as parent) 4 to 22 points;
   # logits, donors bias paid hours 3% to 12% (npcv1117, npcg1123).
-  # Calendar households only: 1a's typical-week fill redraws these children
-  # from forest of parent families, reversing work split (2024: paid 89.9% vs
-  # 0.0%, 10 records each; calendar 7.0% vs 14.8%; archive cgflip.R)
+  # All households, typical-week care as reported (calendar-only limit
+  # dropped w/ 1a typical-week fill, 2026-11-30)
   no_parent_care_dist <- {
     is_np <- function(x) is.na(x) | as.character(x) %in% c('', 'NA')
-    cal_hh_np <- as_tibble(processed_nsece_hh$households) %>%
-      filter(if ('calendar' %in% names(.)) calendar %in% 1L else TRUE) %>%
-      distinct(hh_id)
     np_children <- as_tibble(processed_nsece_hh$children) %>%
       filter(age < 5, is_np(parent_unit_id)) %>%
-      semi_join(cal_hh_np, by = 'hh_id') %>%
       inner_join(
         as_tibble(processed_nsece_hh$enrollment) %>%
           select(hh_id, child_id, ecec_choice, ecec_hours_choice),
@@ -1398,16 +1403,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # rate, (obs - exp) / (1 - exp), pairs = two youngest per parent unit,
   # pair weight = mean child weight. Caregiver joint = (1 - rho) s(a) s(b) +
   # rho 1[a = b] s(a) -- keeps each child's distribution (archive npcg1123 npcg4).
-  # Calendar households only: 1a fills typical-week care per child, which
-  # cuts same care in those pairs from 72% to 29% (2024, archive twk.R).
+  # All households -- typical-week care now as reported (2026-11-30).
   sibling_tie_rate <- {
     is_np <- function(x) is.na(x) | as.character(x) %in% c('', 'NA')
-    cal_hh <- as_tibble(processed_nsece_hh$households) %>%
-      filter(if ('calendar' %in% names(.)) calendar %in% 1L else TRUE) %>%
-      distinct(hh_id)
     kids <- as_tibble(processed_nsece_hh$children) %>%
       filter(age < 5, !is_np(parent_unit_id)) %>%
-      semi_join(cal_hh, by = 'hh_id') %>%
       inner_join(as_tibble(processed_nsece_hh$enrollment) %>% select(hh_id, child_id, ecec_choice, ecec_hours_choice),
                  by = c('hh_id', 'child_id')) %>%
       filter(!is.na(ecec_choice), ecec_choice != '', !is.na(ecec_hours_choice), ecec_hours_choice != '') %>%

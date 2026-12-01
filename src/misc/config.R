@@ -168,10 +168,9 @@ parse_args <- function() {
         cat('Note: --nsece-2024-options hours is always on for 2024 and no longer an option; ignored.\n')
         nsece_2024_options <- setdiff(nsece_2024_options, 'hours')
       }
-      # 'calendar_forest' is always on for 2024 now -- accept the old name, drop it
+      # 'calendar_forest' dropped 2026-11-30 (typical-week care as reported) -- accept old name, ignore
       if ('calendar_forest' %in% nsece_2024_options) {
-        cat('Note: --nsece-2024-options calendar_forest is always on for 2024 and no longer an option; ignored.
-')
+        cat('Note: --nsece-2024-options calendar_forest was dropped (typical-week care enters as reported); ignored.\n')
         nsece_2024_options <- setdiff(nsece_2024_options, 'calendar_forest')
       }
       unknown_options <- setdiff(nsece_2024_options, NSECE_2024_OPTIONS)

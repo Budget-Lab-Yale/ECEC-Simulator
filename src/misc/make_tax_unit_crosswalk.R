@@ -12,8 +12,11 @@
 # files/*_federal.parquet (one per implicate -- PUF donor returns taxed by
 # pinned Tax-Simulator).
 #
-# AGI: primary returns only (dependents' own returns excluded), mean over
-# implicates; unit w/o return -> 0. tax_unit = household serial * 100 +
+# AGI: primary returns only (dependents' own returns excluded), married-
+# filing-separately rows summed, mean over implicates; unit w/o return -> 0.
+# Final files (John Iselin, 2026-11-30): shared model_data/Affordability-Index/
+# v1/2026113014_income_V7_census/household_tax/<year>/ -- link as
+# <ai_income_dir>/<year>/files beside interim tax_units_<year>.parquet. tax_unit = household serial * 100 +
 # primary filer PERNUM.
 #
 # --check: stale (exit 1) if any input newer than crosswalk.
@@ -53,10 +56,16 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
     stop('No *_federal.parquet files in ', file.path(year_dir, 'files'), '\n',
          'Run the Affordability-Index income chain through tax_federal for this year first.')
   }
-  unit_agi <- bind_rows(lapply(fed_files, read_parquet, col_select = c('tu_id', 'is_dependent_return', 'agi'))) %>%
+  # Married filing separately: two rows per tu_id (part 1, 2) -- sum within
+  # implicate, then mean over implicates
+  unit_agi <- bind_rows(lapply(seq_along(fed_files), function(k) {
+      read_parquet(fed_files[k], col_select = c('tu_id', 'is_dependent_return', 'agi')) %>% mutate(imp = k)
+    })) %>%
     filter(!is_dependent_return) %>%
+    group_by(tu_id, imp) %>%
+    summarise(agi = sum(agi), .groups = 'drop') %>%
     group_by(tu_id) %>%
-    summarise(agi = mean(agi), .groups = 'drop')
+    summarise(agi = sum(agi) / length(fed_files), .groups = 'drop')
   cat('  Persons', nrow(units), '| units', n_distinct(units$tu_id), '| federal files', length(fed_files),
       '| units w/o AGI', n_distinct(setdiff(units$tu_id, unit_agi$tu_id)), '\n')
 

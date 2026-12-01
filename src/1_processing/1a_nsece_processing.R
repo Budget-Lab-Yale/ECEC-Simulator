@@ -30,7 +30,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
   # years -- see parent units below)
   use_2024_weights <- nsece_year == 2024 && 'weights' %in% nsece_2024_options
   use_2024_supply  <- nsece_year == 2024 && 'supply'  %in% nsece_2024_options
-  use_cal_forest   <- nsece_year == 2024  # calendar forest, always on for 2024 (Anna, 2026-11-19)
+  use_usual_week   <- TRUE                # usual-week care concept, both years (Anna, 2026-11-24)
   if (nsece_year == 2024) {
     cat('2024 NSECE options:',
         if (length(nsece_2024_options) == 0) 'none' else paste(nsece_2024_options, collapse = ', '), '\n')
@@ -140,6 +140,11 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
     sample_size  <- 50000
     replace_flag <- nrow(df) < sample_size
 
+    # Fixed seed from model-wide base -- resample + forest no longer depend on
+    # RNG draws upstream (2019 median-cut test: 2 of 747 arrangements moved
+    # across cut -> +$40 bil Universal via resample noise alone; Anna,
+    # 2026-12-01)
+    set.seed(random_seed_base + 6)
     train_df <- df %>%
       sample_n(size = sample_size, weight = weight, replace = replace_flag) %>%
       rename(target = !!sym(target_col)) %>%
@@ -153,7 +158,8 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
       mtry          = 4,
       min.node.size = 10,
       quantreg      = TRUE,
-      keep.inbag    = TRUE
+      keep.inbag    = TRUE,
+      seed          = random_seed_base + 6
     )
 
     # Store factor levels for prediction alignment
@@ -196,8 +202,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
           # Census region: 1=Northeast, 2=Midwest, 3=South, 4=West
           region = HH9_REGION,
           # Care reported for a calendar week (2019: all; 2024: QUEXVERSION
-          # 1). Typical-week care is filled per child below, so sibling-pair
-          # measures use calendar households only (1b sibling_tie_rate)
+          # 1), else typical week -- both read on usual-week concept
           calendar = if ('HH9_METH_QUEXVERSION' %in% names(.)) as.integer(HH9_METH_QUEXVERSION %in% 1) else 1L,
           # Grandparent of a child under 13 in household (care-forest input,
           # 1b builds ACS match). 5-fold CV (archive npcg1123 gpfeat.R): cuts
@@ -923,7 +928,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
         ) %>%
 
         # 2019 only: care-type coding to 2024 rules (item C17)
-        { if (nsece_year == 2019) recode_2019_center_coding(., children) else . } %>%
+        { if (nsece_year == 2019) recode_2019_center_coding(., children, households) else . } %>%
 
         # Status handling; add CARELOC and PRIORREL
         {
@@ -955,7 +960,24 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
             )
           }
           df
-        } %>%
+        }
+
+      # Usual-week care concept (Anna, 2026-11-24): regular arrangement w/ 0
+      # reported hours -- calendar households' regular-not-last-week
+      # providers, typical-week regular arrangements w/o hours -- counts as
+      # care, hours from donor by predictive mean matching (2026-11-30, see
+      # function). Puts calendar households on typical week's
+      # usual-week concept (docs/nsece_2024/calendar_and_work_hours.md,
+      # choices 1c, 2e)
+      if (use_usual_week) providers <- impute_usual_week_hours(providers, nsece_hh, children, parent_units)
+
+      # Low/high center price cut: within-year weighted median (Anna,
+      # 2026-11-24) -- follows any processing change (C17 coding, fills)
+      center_price_cut <- get_center_price_cut(providers, children)
+      cat('  Center price cut (weighted median, paid regular center care, children under 5): $',
+          sprintf('%.2f', center_price_cut), '/hr\n', sep = '')
+
+      providers <- providers %>%
 
         # Derive per-hour costs and categorize providers
         mutate(
@@ -972,14 +994,13 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
 
           # is_other will be derived below using location/relationship.
           # Low/high center split on the household's own out-of-pocket price
-          # per hour: the within-year median ($4.75 in 2019, $6.86 in 2024;
-          # see get_nsece_year_settings())
+          # per hour: the within-year weighted median (get_center_price_cut())
           # A payment of don't know / refused (-1 -> NA) is missing, not
           # unpaid: is_paid stays NA, so the arrangement gets no category and
           # the child is classified by its other arrangements, or is NA
           is_paid      = paid_calc == 1,
-          is_lowprice  = is_center & is_paid & net_hourly_cost_status == 'OK' & net_hourly_cost <  nsece_settings$center_price_cut,
-          is_highprice = is_center & is_paid & net_hourly_cost_status == 'OK' & net_hourly_cost >= nsece_settings$center_price_cut,
+          is_lowprice  = is_center & is_paid & net_hourly_cost_status == 'OK' & net_hourly_cost <  center_price_cut,
+          is_highprice = is_center & is_paid & net_hourly_cost_status == 'OK' & net_hourly_cost >= center_price_cut,
 
           # - "Home-Based": individual care (TOC 1-3), outside child's home, no prior relationship
           # - "Other":     individual care with in-home/prior-rel, OR org/irregular/unknown (TOC 5,7,8)
@@ -1167,128 +1188,10 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
            'join has likely broken; inspect the household roster processing.')
     }
 
-    # Calendar forest, 2024 (Anna, 2026-11-19; always on). Typical-week children under 5 (HH9_METH_QUEXVERSION 2, 3)
-    # take care category x hours class (Parent Only, < 20, 20+ weekly hrs)
-    # drawn from probability forest fit on calendar children (1): age,
-    # poverty group (HH9_POV_RATIO_TC), family, primary caregiver's D1a,
-    # region; child weights. Hours = class's weighted mean among calendar
-    # children. Provider rows (prices) unchanged. Holdout evidence:
-    # crosswalk, John's optional 2024 treatments.
+    # Typical-week children (2024 HH9_METH_QUEXVERSION 2, 3) keep reported
+    # care -- usual-week concept puts both versions on same week, no fill
+    # (Anna, 2026-11-30; calendar forest dropped)
     enrollment_out <- enrollment_data$enrollment
-    if (use_cal_forest) {
-      hh_cal <- nsece_hh %>%
-        transmute(
-          hh_id    = HH9_METH_CASEID,
-          calendar = HH9_METH_QUEXVERSION %in% 1,
-          pov      = case_when(
-            is.na(HH9_POV_RATIO_TC) | HH9_POV_RATIO_TC < 0 ~ '5: income missing',
-            HH9_POV_RATIO_TC < 1 ~ '1', HH9_POV_RATIO_TC < 2 ~ '2', HH9_POV_RATIO_TC < 4 ~ '3', TRUE ~ '4'
-          ),
-          region   = as.character(HH9_REGION)
-        )
-      d1a_cols <- grep('^HH9_D1A_WORK_[0-9]+$', names(nsece_hh), value = T)
-      d1a <- nsece_hh %>%
-        select(hh_id = HH9_METH_CASEID, all_of(d1a_cols)) %>%
-        mutate(across(all_of(d1a_cols), as.integer)) %>%
-        pivot_longer(-hh_id, names_to = 'hhm_pc', names_prefix = 'HH9_D1A_WORK_', values_to = 'd1a') %>%
-        mutate(hhm_pc = as.integer(hhm_pc))
-      # Primary caregiver -- same rule as 1b get_primary_caregiver(): mother;
-      # same-sex couple -> parent w/ fewer work hours, tie or missing -> parent 1
-      pc <- parent_units %>%
-        mutate(
-          same_sex = !is.na(hhm_id2) & (male1 == male2) %in% TRUE,
-          h1       = coalesce(as.numeric(hours1), 0),
-          h2       = coalesce(as.numeric(hours2), 0)
-        ) %>%
-        transmute(
-          hh_id, parent_unit_id,
-          family = if_else(is.na(hhm_id2), 'one parent', 'two parents'),
-          hhm_pc = as.integer(case_when(same_sex & h2 < h1                ~ hhm_id2,
-                                        same_sex                          ~ hhm_id1,
-                                        !is.na(hhm_id2) & male1 %in% 0L ~ hhm_id1,
-                                        !is.na(hhm_id2) & male2 %in% 0L ~ hhm_id2,
-                                        TRUE                            ~ hhm_id1))
-        ) %>%
-        left_join(d1a, by = c('hh_id', 'hhm_pc'))
-      kids <- children %>%
-        filter(age < 5) %>%
-        select(hh_id, child_id, parent_unit_id, age, child_weight) %>%
-        inner_join(enrollment_out, by = c('hh_id', 'child_id')) %>%
-        filter(!is.na(ecec_choice), !is.na(child_weight), child_weight > 0) %>%
-        left_join(hh_cal, by = 'hh_id') %>%
-        left_join(pc, by = c('hh_id', 'parent_unit_id')) %>%
-        mutate(
-          family = coalesce(family, 'no parent identified'),
-          pc_d1a = case_when(d1a %in% 1L ~ 'worked', d1a %in% 2L ~ 'did not work', TRUE ~ 'unknown or no parent'),
-          cls    = if_else(ecec_choice == 'Parent Only', 'Parent Only_none',
-                           paste0(ecec_choice, if_else(hours >= 20, '_20+', '_<20'))),
-          across(c(age, pov, family, pc_d1a, region), ~ factor(as.character(.x)))
-        )
-      tr <- kids %>% filter(calendar)
-      te <- kids %>% filter(!calendar)
-      if (nrow(te) > 0) {
-        fit <- ranger(
-          y = factor(tr$cls), x = as.data.frame(tr[, c('age', 'pov', 'family', 'pc_d1a', 'region')]),
-          num.trees = 500, min.node.size = 10, mtry = 5, probability = TRUE,
-          case.weights = tr$child_weight, seed = 1119, num.threads = 1
-        )
-        p <- predict(fit, data = as.data.frame(te[, c('age', 'pov', 'family', 'pc_d1a', 'region')]),
-                     num.threads = 1)$predictions
-
-        # Siblings drawn jointly (Anna, 2026-11-23). Per-child draws cut same
-        # care in typical-week sibling pairs from 72% to 29% (2024). Tie rate
-        # from calendar pairs (two youngest per family), as 1b
-        # sibling_tie_rate: rho = (obs - exp) / (1 - exp), exp from class
-        # shares by age. Family ties w/ prob rho -> one class for all its
-        # children under 5, drawn from mean of their probabilities; else each
-        # child draws own. Keeps each child's expected class shares.
-        fam_key <- function(d) paste(d$hh_id, coalesce(as.character(d$parent_unit_id), 'np'))
-        tie_rho <- {
-          age_sh <- tr %>% count(age, cls, wt = child_weight, name = 's') %>%
-            group_by(age) %>% mutate(s = s / sum(s)) %>% ungroup()
-          pr <- tr %>% mutate(fam = fam_key(tr)) %>% arrange(fam, age, child_id) %>%
-            group_by(fam) %>% filter(n() >= 2) %>%
-            summarise(a1 = age[1], a2 = age[2], c1 = cls[1], c2 = cls[2],
-                      w = (child_weight[1] + child_weight[2]) / 2, .groups = 'drop')
-          if (nrow(pr) == 0) 0 else {
-            e_i <- mapply(function(x, y) {
-              s1 <- age_sh %>% filter(age == x); s2 <- age_sh %>% filter(age == y)
-              sum(s1$s * s2$s[match(s1$cls, s2$cls)], na.rm = TRUE)
-            }, as.character(pr$a1), as.character(pr$a2))
-            e <- weighted.mean(e_i, pr$w); o <- weighted.mean(pr$c1 == pr$c2, pr$w)
-            max(0, min(1, (o - e) / (1 - e)))
-          }
-        }
-        set.seed(1119)
-        draw <- colnames(p)[apply(p, 1, function(r) sample.int(length(r), 1, prob = r))]
-        fam <- fam_key(te)
-        for (g in unique(fam[duplicated(fam)])) {
-          i <- which(fam == g)
-          if (runif(1) < tie_rho) draw[i] <- colnames(p)[sample.int(ncol(p), 1, prob = colMeans(p[i, , drop = FALSE]))]
-        }
-        cat('  Typical-week fill: sibling tie rate', round(tie_rho, 3), 'from calendar pairs |',
-            sum(duplicated(fam)), 'typical-week siblings drawn jointly\n')
-        class_hours <- tr %>%
-          group_by(cls) %>%
-          summarise(hours = weighted.mean(hours, child_weight), .groups = 'drop')
-        new <- te %>%
-          transmute(hh_id, child_id, cls = draw) %>%
-          left_join(class_hours, by = 'cls') %>%
-          mutate(
-            ecec_choice       = sub('_(none|<20|20\\+)$', '', cls),
-            ecec_hours_choice = case_when(grepl('_none$', cls) ~ 'none', grepl('_<20$', cls) ~ 'pt', TRUE ~ 'ft'),
-            hours             = if_else(ecec_hours_choice == 'none', 0, hours)
-          ) %>%
-          select(hh_id, child_id, ecec_choice, hours, ecec_hours_choice)
-        po <- function(d, w) 100 * sum(w[d$ecec_choice == 'Parent Only']) / sum(w)
-        cat('  calendar_forest: typical-week children under 5 re-drawn:', nrow(te), '(calendar donors', nrow(tr),
-            ') | their Parent Only share', sprintf('%.1f%% -> %.1f%%', po(te, te$child_weight),
-                                                     po(new, te$child_weight[match(paste(new$hh_id, new$child_id),
-                                                                                    paste(te$hh_id, te$child_id))])), '\n')
-        enrollment_out <- enrollment_out %>%
-          rows_update(new, by = c('hh_id', 'child_id'))
-      }
-    }
 
     # Return as list
     list(
@@ -2475,6 +2378,166 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
 
 
 
+impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units, seed = 1124) {
+  #----------------------------------------------------------------------------
+  # Usual-week care concept. Regular arrangement (5+ hrs in usual week) w/ 0
+  # reported hours -- calendar household's regular-not-last-week provider, or
+  # typical-week arrangement w/o hours -- gets weekly hours of a donor by
+  # predictive mean matching (Anna, 2026-11-30): regression forest on regular
+  # arrangements w/ hours (child weights; 500 trees, leaf 10) predicts hours;
+  # each arrangement takes hours of random donor among 5 w/ closest OOB
+  # predictions. Inputs: child's other regular care (hours, count), type of
+  # care, child age, prior relationship, primary caregiver's, other parent's
+  # work hours, weekly cost, payment status, poverty group, care location,
+  # two parents, region, typical-week household, Head Start, public pre-K,
+  # subsidy. Arrangements needing hours predicted as typical-week (usual
+  # week defines concept). Masking check, 3 x 5 folds (uw1130 uw_cmp.R):
+  # same side of 20 hrs 0.80 (2019), 0.78 (2024) vs 0.71, 0.70 for old
+  # TOC x payment donors; 0.76, 0.75 for donor cells dropping inputs to 20
+  # donors; filled spread 1.02x true. Own RNG stream; global seed restored.
+  # Which arrangements: every regular arrangement w/ 0 hrs, incl. providers
+  # flagged LASTWEEK = 1 (household-level flag; 86-90% have no calendar hrs
+  # w/ any child -- care reported, missed by calendar). Rule test, children
+  # under 5 (uw1130 rule_test.R): calendar children reweighted to typical-week
+  # composition; Parent Only gap vs typical week 0.0 (2024 May), +3.4 (2024
+  # fall), -5.4 (2019 May; se 3.4-5.3) vs +7.3, +11.4, +2.1 w/ no fill,
+  # +4.0, +7.6, -3.2 filling LASTWEEK = 0 only; dropping 0-hr other-org
+  # arrangements within noise.
+  #
+  # Params:
+  #   - providers (df): provider rows after status handling (hh_id, child_id,
+  #       regular, type_raw, hours, net_weekly_cost, headstart, pubprek,
+  #       careloc, priorrel, subsidy_weekly)
+  #   - nsece_hh (df): household file (questionnaire version, poverty, region)
+  #   - children (df): hh_id, child_id, parent_unit_id, age_months, child_weight
+  #   - parent_units (df): hh_id, parent_unit_id, hhm_id2, male1, male2,
+  #       hours1, hours2
+  #   - seed (int): seed for forest, donor draws
+  #
+  # Returns: (df) providers w/ hours filled for those arrangements
+  #----------------------------------------------------------------------------
+
+  hhv <- nsece_hh %>%
+    transmute(
+      hh_id   = HH9_METH_CASEID,
+      typical = (if ('HH9_METH_QUEXVERSION' %in% names(nsece_hh)) HH9_METH_QUEXVERSION %in% c(2, 3) else FALSE) |
+                (if ('HH9_SUMMERQUEX' %in% names(nsece_hh)) HH9_SUMMERQUEX %in% 1 else FALSE),
+      pov     = case_when(is.na(HH9_POV_RATIO_TC) | HH9_POV_RATIO_TC < 0 ~ 'na', HH9_POV_RATIO_TC < 1 ~ '<1',
+                          HH9_POV_RATIO_TC < 2 ~ '1-2', HH9_POV_RATIO_TC < 4 ~ '2-4', TRUE ~ '4+'),
+      region  = as.character(HH9_REGION)
+    )
+
+  # Primary caregiver -- 1b get_primary_caregiver() rule: mother; same-sex
+  # couple -> parent w/ fewer hours; one parent -> that parent
+  pc <- parent_units %>%
+    mutate(
+      h1   = coalesce(as.numeric(hours1), 0),
+      h2   = coalesce(as.numeric(hours2), 0),
+      two  = !is.na(hhm_id2),
+      same = two & (male1 == male2) %in% TRUE,
+      pc_h = case_when(!two ~ h1, same ~ pmin(h1, h2), male1 %in% 0L ~ h1, male2 %in% 0L ~ h2, TRUE ~ h1),
+      oth_h = case_when(!two ~ -1, same ~ pmax(h1, h2), male1 %in% 0L ~ h2, male2 %in% 0L ~ h1, TRUE ~ h2)
+    ) %>%
+    select(hh_id, parent_unit_id, two, pc_h, oth_h)
+
+  kid <- children %>%
+    select(hh_id, child_id, parent_unit_id, age_months, child_weight) %>%
+    left_join(pc, by = c('hh_id', 'parent_unit_id'))
+
+  p <- providers %>%
+    mutate(row_id = row_number()) %>%
+    left_join(hhv, by = 'hh_id') %>%
+    left_join(kid %>% select(-parent_unit_id), by = c('hh_id', 'child_id'))
+  reg <- p %>% filter(regular %in% 1)
+  tot <- reg %>%
+    group_by(hh_id, child_id) %>%
+    summarise(n_reg = n(), tot_h = sum(pmax(hours, 0, na.rm = TRUE)), .groups = 'drop')
+  reg <- reg %>%
+    left_join(tot, by = c('hh_id', 'child_id')) %>%
+    mutate(
+      type      = factor(as.character(type_raw)),
+      pay       = factor(case_when(is.na(net_weekly_cost) ~ 'unknown', net_weekly_cost > 0 ~ 'paid', TRUE ~ 'free')),
+      cost      = coalesce(pmax(net_weekly_cost, 0), -1),
+      age_m     = coalesce(as.numeric(age_months), -1),
+      pc_h      = coalesce(pc_h, -1),
+      oth_h     = coalesce(oth_h, -1),
+      two       = as.numeric(coalesce(two, FALSE)),
+      careloc   = factor(as.character(coalesce(careloc, -9))),
+      headstart = coalesce(as.numeric(headstart), 0),
+      pubprek   = coalesce(as.numeric(pubprek), 0),
+      priorrel  = coalesce(as.numeric(priorrel), -9),
+      subs      = as.numeric(coalesce(subsidy_weekly, 0) > 0),
+      n_reg     = coalesce(n_reg, 1L),
+      other_h   = pmax(coalesce(tot_h, 0) - pmax(coalesce(hours, 0), 0), 0),
+      pov       = factor(coalesce(pov, 'na')),
+      region    = factor(coalesce(region, 'na')),
+      typical   = as.numeric(typical %in% TRUE),
+      w         = coalesce(child_weight, 0)
+    )
+  feats  <- c('type', 'pay', 'cost', 'age_m', 'pc_h', 'oth_h', 'two', 'careloc', 'headstart', 'pubprek',
+              'priorrel', 'subs', 'n_reg', 'other_h', 'pov', 'region', 'typical')
+  need   <- reg %>% filter(hours %in% 0)
+  donors <- reg %>% filter(hours > 0, w > 0)
+  if (nrow(need) == 0) return(providers)
+
+  old_seed <- if (exists('.Random.seed', envir = globalenv())) get('.Random.seed', envir = globalenv()) else NULL
+  set.seed(seed)
+  fit <- ranger(
+    x = as.data.frame(donors[, feats]), y = donors$hours, case.weights = donors$w,
+    num.trees = 500, min.node.size = 10, seed = seed, num.threads = 1
+  )
+  x_need         <- as.data.frame(need[, feats])
+  x_need$typical <- 1
+  pred_need  <- predict(fit, x_need, num.threads = 1)$predictions
+  pred_donor <- fit$predictions  # out-of-bag
+  drawn <- vapply(pred_need, function(v) {
+    nn <- order(abs(pred_donor - v))[1:5]
+    donors$hours[nn[sample.int(5, 1)]]
+  }, numeric(1))
+  if (is.null(old_seed)) rm('.Random.seed', envir = globalenv()) else assign('.Random.seed', old_seed, envir = globalenv())
+
+  cat('  Usual-week concept: regular arrangements w/ 0 hours given donor hours (PMM):', nrow(need),
+      '(calendar', sum(need$typical == 0), '| typical week', sum(need$typical == 1),
+      ') | mean donor hours', round(mean(drawn), 1), '| share 20+', round(mean(drawn >= 20), 3), '\n')
+  providers$hours[need$row_id] <- drawn
+  providers
+}
+
+
+
+get_center_price_cut <- function(providers, children) {
+  #----------------------------------------------------------------------------
+  # Low/high center price cut: within-year weighted median of household
+  # out-of-pocket price per hour, paid regular center care (TOC 4) of
+  # children under 5, child weights, positive prices only. Replaces typed-in
+  # $4.75 (2019) / $6.86 (2024): those sat at 48th / 51st percentile under
+  # current processing (memo 2026-12-01, sec 2). Lower median: smallest
+  # price w/ cumulative weight >= half.
+  #
+  # Params:
+  #   - providers (df): provider rows after status handling (regular,
+  #       type_raw, hours, net_weekly_cost, net_weekly_cost_status)
+  #   - children (df): hh_id, child_id, age, child_weight
+  #
+  # Returns: (dbl) cut, $/hour
+  #----------------------------------------------------------------------------
+
+  z <- providers %>%
+    filter(regular %in% 1, type_raw %in% 4, net_weekly_cost_status == 'OK',
+           hours > 0, net_weekly_cost > 0) %>%
+    mutate(price = net_weekly_cost / hours) %>%
+    inner_join(children %>% filter(age < 5, child_weight > 0) %>% select(hh_id, child_id, child_weight),
+               by = c('hh_id', 'child_id')) %>%
+    arrange(price)
+  if (nrow(z) == 0) {
+    stop('get_center_price_cut: no paid regular center arrangements for children under 5; ',
+         'check provider status handling and the children join.')
+  }
+  z$price[which(cumsum(z$child_weight) >= sum(z$child_weight) / 2)[1]]
+}
+
+
+
 get_nsece_year_settings <- function(nsece_year) {
 
   #----------------------------------------------------------------------------
@@ -2487,19 +2550,13 @@ get_nsece_year_settings <- function(nsece_year) {
   # harmonize functions recode the few 2024 reserve codes that differ from
   # 2019, so the processing code serves both years unchanged.
   #
-  # The household-side cut between low- and high-priced center care is the
-  # within-year weighted median hourly out-of-pocket price of paid center care
-  # for the youngest child under 5 (Borowsky et al. 2022): child weights,
-  # positive fees only. That recipe gives $4.73 on 2019 (the model keeps the
-  # published $4.75) and $6.86 on 2024. See
-  # src/misc/nsece_2024_checks/05_price_cutoff.py and
-  # docs/nsece_2019_to_2024_crosswalk.md. Growing $4.75 by the CPI for day
-  # care ($5.76) is not used: center prices rose faster than that index.
+  # The low/high center price cut is no longer set here -- computed from the
+  # data by get_center_price_cut() (Anna, 2026-11-24).
   #
   # Params:
   #   - nsece_year (int): Survey year, 2019 or 2024
   #
-  # Returns: (list) folder, prefix_digit, files, center_price_cut, harmonize
+  # Returns: (list) folder, prefix_digit, files, harmonize
   #----------------------------------------------------------------------------
 
   settings <- list(
@@ -2512,7 +2569,6 @@ get_nsece_year_settings <- function(nsece_year) {
         home      = '37941-0007-Data.tsv',
         workforce = '37941-0005-Data.tsv'
       ),
-      center_price_cut = 4.75,
       harmonize        = list()
     ),
     '2024' = list(
@@ -2525,7 +2581,6 @@ get_nsece_year_settings <- function(nsece_year) {
         workforce = '39466-0001-Data.tsv',
         calendar  = '39466-0004-Data.tsv'   # weekly child + adult calendars, 15-min blocks
       ),
-      center_price_cut = 6.86,
       harmonize        = list(
         household = harmonize_nsece_2024_household,
         center    = harmonize_nsece_2024_centers,
@@ -3072,7 +3127,7 @@ parent_calendar_hours <- function(nsece_root, nsece_settings) {
 
 
 
-recode_2019_center_coding <- function(providers, children, seed = 76) {
+recode_2019_center_coding <- function(providers, children, households, seed = 76) {
 
   #----------------------------------------------------------------------------
   # Puts 2019 care-type coding on 2024 rules. 2024 item C17 (kind of single
@@ -3080,41 +3135,58 @@ recode_2019_center_coding <- function(providers, children, seed = 76) {
   # (other organizational) to 4 (center-based) or 6 (K-8). 2019 file has no
   # C17, so no record-level recode exists. OPRE raises its 2019 estimates of
   # any center use 7.2% under 3, 8.7% ages 3-5 (2024 household book of
-  # tables, Appendix B) -- upper bound: 2024 C17-movable arrangements imply
-  # 1.075 / 1.086. Here: per age band, children 0-5 w/ regular type-5
-  # arrangement, no regular type-4 one, eligible. Band target weight =
-  # (OPRE factor - 1) x weighted children w/ center use, split across type-5
-  # weekly hours groups (<10, 10-19, 20-34, 35+) by 2024 C17-moved children's
-  # hours mix (hours_target). Per band x hours group, eligible children taken
-  # in random order until drawn weight reaches group target; child crossing
-  # target kept w/ prob = remaining weight / own weight (fixed_total_draw).
-  # Group w/ eligible weight below target takes all (no reallocation; not hit
-  # in 2019). Fixed totals (Anna, 2026-11-16) replace coin flips at matched
-  # rates: same hours mix, factor per draw within ~0.01 of OPRE vs up to
-  # 0.025 (500 draws; 5th-95th pct under 3 1.063-1.080 vs 1.050-1.097).
-  # Uniform coin flips gave 23.3 h/week, 49.7% at 20+ vs target 28.5 h,
-  # 69.7%; 2024-fit logit matched payment, missed hours (scratch
-  # mtg1113/checks_1116b.R, rf1116/c17v.R). Drawn children's regular type-5
+  # tables, Appendix B). Those factors include 2024 Head Start / public pre-K
+  # moves (13 of 103 moved arrangements); 2019 already codes every Head
+  # Start / pre-K arrangement as center (361 arrangements of children <5,
+  # 1.06 mil weighted; none type 5) -> factors scaled by 2024 non-Head-Start
+  # share of C17 increase (implied 1.0600 / 1.0746 under 3, 1.0818 / 1.0870
+  # at 3-5): 1.058, 1.082 (Anna, 2026-12-01).
+  #
+  # Eligible: children 0-5 w/ regular type-5 arrangement, no regular type-4
+  # one. Calibrated selection (logit calibration, per age band): each
+  # eligible child gets chance p = plogis(a + z'b), solved so expected moved
+  # weight = (factor - 1) x weighted children w/ center use, and moved
+  # children's weighted means of z = 2024 C17-moved children's (ex Head
+  # Start / pre-K): type-5 weekly hours group (10-19, 20-34, 35+; <10 base),
+  # paid (any regular type-5 arrangement w/ weekly payment > 0), household
+  # income at or above 2024 moved children's median ($147,857, 2024 $), mean
+  # log income (2024 $; 2019 x CPI-U 313.689 / 255.657). Draw: children in
+  # order of -log(u) / p, taken until drawn weight reaches band total; child
+  # crossing it kept w/ prob = remaining weight / own weight.
+  #
+  # Test, 500 draws (c17p1201/c17m3.R, factors 1.072 / 1.087): moved median
+  # income $132k vs $88k under hours x payment cells (2024 moved $148k);
+  # hours, paid shares as close; factor range across draws 1.068-1.076 /
+  # 1.086-1.088 vs 1.062-1.081 / 1.083-1.091. Closing half or 3/4 of income
+  # gap gave lower income, same draw spread. Overfitting check (c17m4.R,
+  # scaled factors): Kish effective moved children 64 (3-moment version
+  # 20+ hrs / paid / hi: 64; cells: 70), median $133k vs 3-moment $120k,
+  # cells $87k; 2024 target itself effective n 45, bootstrap SE ~7 pts on
+  # shares, median 90% band $119k-$154k. Drawn children's regular type-5
   # arrangements recoded 4, then priced and sorted into center sectors like
   # any center arrangement. Draws use own seed; global RNG state restored,
   # so later draws in 1a/1b unchanged.
   #
   # Params:
   #   - providers (df): child x provider rows w/ hh_id, child_id, regular,
-  #       type_raw (raw codes, before status handling), hours (weekly)
+  #       type_raw (raw codes, before status handling), hours (weekly),
+  #       net_weekly_cost (raw)
   #   - children (df): hh_id, child_id, age_months, child_weight
+  #   - households (df): hh_id, income (annual, 2019 $)
   #   - seed (int): seed for draws (default 76)
   #
   # Returns: (df) providers w/ type_raw recoded for drawn children
   #----------------------------------------------------------------------------
 
-  factors <- c('under 3' = 1.072, '3 to 5' = 1.087)
+  factors <- c('under 3' = 1.058, '3 to 5' = 1.082)
 
-  # 2024 children w/ a C17-moved arrangement (TOC 4/6, C17 = 5 or 10):
-  # child-weighted shares by weekly hours in those arrangements
-  # (scratch mtg1113/checks_1116c.R)
-  hours_target <- c('<10' = 0.1738, '10-19' = 0.1290, '20-34' = 0.3002, '35+' = 0.3970)
-  hours_group  <- function(h) as.character(cut(h, c(-Inf, 9.999, 19.999, 34.999, Inf), labels = names(hours_target)))
+  # 2024 children w/ a C17-moved arrangement (TOC 4/6, C17 = 5 or 10), Head
+  # Start / pre-K arrangements excluded: child-weighted means (114 children,
+  # 507k weighted; c17p1201/c17m3.R)
+  target <- c(h1019 = 0.146800, h2034 = 0.319677, h35 = 0.356118,
+              paid  = 0.636702, hi    = 0.503272, linc = 11.704735)
+  inc_cut  <- 147857               # 2024 moved children's weighted median income, 2024 $
+  cpi_2024 <- 313.689 / 255.657    # CPI-U annual average, 2024 / 2019
 
   kids <- providers %>%
     group_by(hh_id, child_id) %>%
@@ -3122,20 +3194,41 @@ recode_2019_center_coding <- function(providers, children, seed = 76) {
       center = any(regular %in% 1 & type_raw %in% 4),
       other5 = any(regular %in% 1 & type_raw %in% 5),
       hours5 = sum(pmax(hours[regular %in% 1 & type_raw %in% 5], 0, na.rm = TRUE)),
+      paid5  = any(regular %in% 1 & type_raw %in% 5 & net_weekly_cost > 0, na.rm = TRUE),
       .groups = 'drop'
     )
   kids <- children %>%
     filter(age_months < 72) %>%
     select(hh_id, child_id, age_months, child_weight) %>%
     left_join(kids, by = c('hh_id', 'child_id')) %>%
+    left_join(households %>% select(hh_id, income), by = 'hh_id') %>%
     mutate(
       center = coalesce(center, F),
       other5 = coalesce(other5, F),
       hours5 = coalesce(hours5, 0),
-      hgroup = hours_group(hours5),
-      band   = if_else(age_months < 36, 'under 3', '3 to 5')
+      paid5  = coalesce(paid5, F),
+      inc24  = if_else(is.na(income) | income < 0, NA_real_, income * cpi_2024),
+      band   = if_else(age_months < 36, 'under 3', '3 to 5'),
+      eligible = other5 & !center
     ) %>%
     arrange(hh_id, child_id)
+
+  # Missing / negative income (about 1% of pool): below cut, log income at
+  # pool's weighted median
+  el  <- kids$eligible & !is.na(kids$inc24)
+  o   <- order(kids$inc24[el])
+  med <- kids$inc24[el][o][which(cumsum(kids$child_weight[el][o]) / sum(kids$child_weight[el]) >= 0.5)[1]]
+  kids <- kids %>%
+    mutate(
+      hi   = !is.na(inc24) & inc24 >= inc_cut,
+      linc = log1p(coalesce(inc24, med)),
+      z_h1019 = as.numeric(hours5 >= 10 & hours5 < 20),
+      z_h2034 = as.numeric(hours5 >= 20 & hours5 < 35),
+      z_h35   = as.numeric(hours5 >= 35),
+      z_paid  = as.numeric(paid5),
+      z_hi    = as.numeric(hi),
+      z_linc  = linc
+    )
 
   # Own RNG stream; restore global state after
   old_seed <- if (exists('.Random.seed', envir = globalenv())) get('.Random.seed', envir = globalenv()) else NULL
@@ -3144,18 +3237,18 @@ recode_2019_center_coding <- function(providers, children, seed = 76) {
   kids$v <- runif(nrow(kids))
   if (is.null(old_seed)) rm('.Random.seed', envir = globalenv()) else assign('.Random.seed', old_seed, envir = globalenv())
 
-  kids <- kids %>%
-    mutate(eligible = other5 & !center) %>%
-    group_by(band) %>%
-    mutate(target_w = (factors[band[1]] - 1) * sum(child_weight * center)) %>%
-    group_by(band, hgroup, eligible) %>%
-    mutate(
-      group_target = target_w * unname(hours_target[hgroup]),
-      move         = if (eligible[1]) fixed_total_draw(child_weight, u, v, group_target[1]) else FALSE
-    ) %>%
-    ungroup()
+  kids$move <- FALSE
+  kids$p    <- 0
+  for (b in names(factors)) {
+    i <- which(kids$band == b & kids$eligible)
+    T <- (factors[[b]] - 1) * sum(kids$child_weight[kids$band == b & kids$center])
+    z <- cbind(1, as.matrix(kids[i, paste0('z_', names(target))]))
+    p <- calibrate_logit(z, kids$child_weight[i], c(T, T * target))
+    kids$p[i]    <- p
+    kids$move[i] <- priority_total_draw(kids$child_weight[i], p, kids$u[i], kids$v[i], T)
+  }
 
-  cat('  2019 care-type coding to 2024 rules (C17): any center use, children 0-5\n')
+  cat('  2019 care-type coding to 2024 rules (C17), calibrated: any center use, children 0-5\n')
   for (b in names(factors)) {
     k <- kids %>% filter(band == b)
     W <- sum(k$child_weight)
@@ -3163,10 +3256,11 @@ recode_2019_center_coding <- function(providers, children, seed = 76) {
     cat('    ', b, ': ', round(100 * sum(k$child_weight * k$center) / W, 1), '% -> ',
         round(100 * sum(k$child_weight * (k$center | k$move)) / W, 1), '% (factor ',
         round(sum(k$child_weight * (k$center | k$move)) / sum(k$child_weight * k$center), 4),
-        ', OPRE ', factors[b], '; type-5-only children ', round(100 * sum(k$child_weight * k$eligible) / W, 1),
-        '%, children recoded ', nrow(m), '; recoded hours ',
-        round(weighted.mean(m$hours5, m$child_weight), 1), ' a week, ',
-        round(100 * sum(m$child_weight * (m$hours5 >= 20)) / sum(m$child_weight), 1), '% at 20+)\n', sep = '')
+        ', target ', factors[b], '; children recoded ', nrow(m), ' of ', sum(k$eligible), ' eligible; ',
+        round(weighted.mean(m$hours5, m$child_weight), 1), ' h/week, ',
+        round(100 * sum(m$child_weight * (m$hours5 >= 20)) / sum(m$child_weight), 1), '% at 20+, ',
+        round(100 * sum(m$child_weight * m$paid5) / sum(m$child_weight), 1), '% paid, ',
+        round(100 * sum(m$child_weight * m$hi) / sum(m$child_weight), 1), '% at/above $', inc_cut, ')\n', sep = '')
   }
 
   moved <- kids %>% filter(move) %>% select(hh_id, child_id) %>% mutate(.move = T)
@@ -3178,17 +3272,58 @@ recode_2019_center_coding <- function(providers, children, seed = 76) {
 
 
 
-fixed_total_draw <- function(w, u, v, target) {
+calibrate_logit <- function(z, w, g) {
 
   #----------------------------------------------------------------------------
-  # Draws records in random order until drawn weight reaches target. Records
-  # taken by ascending u while cumulative weight <= target; record crossing
-  # target kept w/ prob (target - weight taken) / own weight, via v. Drawn
-  # weight within one record of target, equal to it in expectation. Total
-  # weight <= target -> all drawn.
+  # Logit calibration: finds b so p = plogis(z %*% b) satisfies
+  # colSums(z * w * p) = g. Damped Newton from uniform rate g[1] / sum(w).
+  # Stops if not solved to 1e-8 of g[1].
+  #
+  # Params:
+  #   - z (matrix): design, first column 1 (total), rest moment variables
+  #   - w (num): record weights
+  #   - g (num): targets -- total, then total x target mean per column
+  #
+  # Returns: (num) chance p per record
+  #----------------------------------------------------------------------------
+
+  b <- c(qlogis(g[1] / sum(w)), rep(0, ncol(z) - 1))
+  r <- colSums(z * (w * plogis(drop(z %*% b)))) - g
+  for (it in 1:200) {
+    if (max(abs(r)) / g[1] < 1e-8) break
+    p  <- plogis(drop(z %*% b))
+    J  <- crossprod(z, z * (w * p * (1 - p)))
+    st <- solve(J + diag(1e-8 * max(diag(J)), ncol(J)), r)
+    s  <- 1
+    for (k in 1:30) {
+      bn <- b - s * st
+      rn <- colSums(z * (w * plogis(drop(z %*% bn)))) - g
+      if (sum(rn^2) < sum(r^2)) break
+      s <- s / 2
+    }
+    b <- bn
+    r <- rn
+  }
+  if (max(abs(r)) / g[1] >= 1e-8) {
+    stop('C17 recode calibration did not converge (max residual ', signif(max(abs(r)) / g[1], 3),
+         ' of band total). The 2019 pool may not be able to reach the 2024 target means.')
+  }
+  plogis(drop(z %*% b))
+}
+
+
+
+priority_total_draw <- function(w, p, u, v, target) {
+
+  #----------------------------------------------------------------------------
+  # Draws records in order of -log(u) / p (larger chance, earlier) until
+  # drawn weight reaches target. Record crossing target kept w/ prob
+  # (target - weight taken) / own weight, via v. p = 0 never drawn. Total
+  # weight <= target -> all w/ p > 0 drawn.
   #
   # Params:
   #   - w (num): record weights
+  #   - p (num): chances from calibrate_logit()
   #   - u (num): uniform draws, set order
   #   - v (num): uniform draws, decide crossing record
   #   - target (num): drawn weight
@@ -3196,10 +3331,11 @@ fixed_total_draw <- function(w, u, v, target) {
   # Returns: (lgl) drawn flag per record
   #----------------------------------------------------------------------------
 
-  if (sum(w) <= target) return(rep(TRUE, length(w)))
-  o    <- order(u)
-  cw   <- cumsum(w[o])
+  ok   <- which(p > 0)
   take <- logical(length(w))
+  if (sum(w[ok]) <= target) { take[ok] <- TRUE; return(take) }
+  o    <- ok[order(-log(u[ok]) / p[ok])]
+  cw   <- cumsum(w[o])
   take[o[cw <= target]] <- TRUE
   i    <- o[which(cw > target)[1]]
   if (v[i] < (target - sum(w[take])) / w[i]) take[i] <- TRUE

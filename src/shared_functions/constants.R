@@ -83,6 +83,16 @@ NSECE_ACS_YEAR_PAIRS <- c(
   '2024' = 2024
 )
 
+# NSECE part-time work line (weekly hrs, primary caregiver): below it = 'pt'
+# in forest training data. Set by rank so NSECE part-time share of working
+# caregivers matches ACS share below 35 hrs (23.1% 2024, 23.8% 2019 -- ACS
+# 52% report exactly 40 usual hrs, NSECE 12%). ACS line stays 35. Anna,
+# 2026-12-01: year-specific lines for comparability.
+NSECE_WORK_LINE <- c(
+  '2019' = 26,
+  '2024' = 28
+)
+
 # Optional data treatments for the 2024 NSECE (--nsece-2024-options). Each is
 # off by default and has no effect when the 2019 survey is used. The former
 # 'hours' option (missing-hours fill) is always on in both years; config.R
@@ -92,9 +102,9 @@ NSECE_ACS_YEAR_PAIRS <- c(
 #   supply:  center staffing from directors' staff counts instead of
 #            workforce file. Censored rates now filled in both years by
 #            fill_censored_rates() (crosswalk mismatch item 4), no option
-# The calendar forest (typical-week children's care from calendar children)
-# is always on for 2024; config.R accepts the old name 'calendar_forest'
-# and drops it.
+# Calendar forest (typical-week children's care from calendar children)
+# dropped 2026-11-30 -- typical-week care enters as reported; config.R
+# accepts old name 'calendar_forest', ignores it.
 NSECE_2024_OPTIONS <- c('weights', 'supply')
 
 # Stanford Childcare Model employer labor-cost multipliers (white paper Oct
