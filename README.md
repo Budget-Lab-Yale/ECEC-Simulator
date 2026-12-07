@@ -51,7 +51,6 @@ Rscript src/main.R --help
 | `--no-stanford-multipliers` | | Drop the Stanford labor-cost multipliers, which are on by default (see Equilibrium below) |
 | `--no-employment-targeting` | | Skip employment targeting in equilibrium solver |
 | `--nsece-year` | | NSECE survey year to calibrate on: `2019` (default) or `2024`. Sets the paired ACS year, which is the model base year (see Calibration year below). Pass the same value when reusing a run with `-N`, `-A`, or `-C` |
-| `--nsece-2024-options` | | Optional 2024 NSECE data treatments, comma-separated, or `all` (default: none, no effect with the 2019 survey. The missing-hours fill, formerly `hours`, is always on in both years, and that name is accepted and ignored): `weights` (child weights of children under 5 raked to the March 2024 CPS share of children by mother's work status and family type), `supply` (center staffing from directors' staff counts. Censored rates are filled in both years without an option, as crosswalk mismatch item 4 describes). See Calibration year below |
 | `--calib-target1-name` | | First calibration target (default: `part_cost`) |
 | `--calib-target1-value` | | Value for first calibration target |
 | `--calib-target2-name` | | Second calibration target (default: `hours_income`) |
@@ -143,11 +142,9 @@ slurm/                        # SLURM parallel execution scripts
    - The script reads its Bouchet paths (work folder, John's Affordability-Index and Tax-Simulator clones, `household_tax` files, Tax-Data lines) from `config/tax_donor_paths.yaml`, which git ignores. Copy `config/tax_donor_paths.example.yaml` to that name, fill it in, and run the script from the repo root.
    - The output keeps the Tax-Simulator layout (`static/detail/<year>.csv`, `static/supplemental/percentiles_<year>.csv`), and `Tax-Simulator` in `config/default_paths.yaml` points at it. `Tax-Simulator-Full-MTR`, which the fiscal present-value calculation uses for children's future earnings, still points at the Tax-Simulator PUF run.
    - The donors also set the median-income thresholds by family size (the AGI median of four-person filers), so they move the means-tested eligibility lines.
-   **Optional 2024 treatments.** `--nsece-2024-options` treatments are all off by default and apply to the 2024 survey only. They are defined in `NSECE_2024_OPTIONS` in `constants.R` and applied in 1a.
-   - `weights` multiplies the child weights of children under 5 by the factors in `config/nsece_reweight/nsece2024_child_weight_factors_cps2024.csv`. Those factors rake the 2024 NSECE to the March 2024 CPS shares of children under 5 in five groups (two parents with the mother at work or not, one parent at work or not, no parent). This lowers the share of young children with a working mother or single parent from 64.3% to 59.6%.
-   - `supply` measures center staffing per FTE child from the director's count of teachers and aides for children 0-5 (BA share from the workforce file) instead of the workforce file's national totals.
+   **2024 weights and staffing.** The 2024 NSECE runs with its published survey weights and with center staffing from the workforce file, as 2019 does. John Ricco's optional treatments (`weights`, which raked 2024 child weights to the March 2024 CPS, and `supply`, which measured center staffing from directors' staff counts) and the `--nsece-2024-options` flag were removed on 2026-12-07.
 
-   Each run rebuilds the price-model cache in `cache/price_models/`, so runs with different options must not share one code folder at the same time.
+   Each run rebuilds the price-model cache in `cache/price_models/`, so runs with different settings must not share one code folder at the same time.
 
 2. **Calibration** - Estimates CRRA demand parameters (beta, rho) by targeting empirical elasticities. Backs out household-level preference heterogeneity (alpha matrices) from observed/imputed choice probabilities.
 

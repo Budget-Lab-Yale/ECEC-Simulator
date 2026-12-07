@@ -12,7 +12,7 @@ The 2024 household sample is smaller (6,403 households against 8,576). Fieldwork
 
 ## Decision 1: whether to reweight the 2024 household sample
 
-Status: open (crosswalk Open item 4). The `weights` option is off by default.
+Status: decided (Anna, 7 December). The model uses the published survey weights in both years. The `weights` option and its factor file were removed from the code (crosswalk Open item 4).
 
 The 2024 survey reports far more maternal employment than outside sources. Among children under 5 living with a parent, the share whose mother (or the one parent) worked last week was:
 

@@ -21,7 +21,6 @@
 #   -b, --baseline      Baseline interface timestamp (reuse converged baseline results)
 #   -f, --fiscal-npv    Enable fiscal NPV calculations
 #   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2019)
-#   --nsece-2024-options  Optional 2024 NSECE treatments, comma-separated
 #   --mem               Memory per job (default: 32G)
 #   --time              Time limit per job (default: 4:00:00)
 #   --partition         SLURM partition (default: day)
@@ -79,8 +78,6 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} --no-stanford-multipliers"; shift ;;
     --nsece-year)
       R_FLAGS="${R_FLAGS} --nsece-year $2"; shift 2 ;;
-    --nsece-2024-options)
-      R_FLAGS="${R_FLAGS} --nsece-2024-options $2"; shift 2 ;;
     --no-employment-targeting)
       R_FLAGS="${R_FLAGS} --no-employment-targeting"; shift ;;
     --mem)

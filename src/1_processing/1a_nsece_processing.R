@@ -4,7 +4,7 @@
 # and price heterogeneity model training. Called from main.R.
 
 
-run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = character(0), stanford_multipliers = TRUE) {
+run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE) {
 
   #----------------------------------------------------------------------------
   # Processes NSECE data: household demand data, supply parameters,
@@ -17,24 +17,13 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
   #
   # Params:
   #   - nsece_year (int): Survey year to process, 2019 (default) or 2024
-  #   - nsece_2024_options (chr): optional 2024 data treatments, any of
-  #       NSECE_2024_OPTIONS ('weights', 'supply'; see constants.R).
-  #       Ignored for 2019. Default none.
   #   - stanford_multipliers (lgl): apply STANFORD_WAGE_MULTIPLIERS to staff
   #       ratios, both survey years. Default TRUE.
   #
   # Returns: nothing (side effects only)
   #----------------------------------------------------------------------------
 
-  # Optional treatments, 2024 survey only (missing-hours fill always on, both
-  # years -- see parent units below)
-  use_2024_weights <- nsece_year == 2024 && 'weights' %in% nsece_2024_options
-  use_2024_supply  <- nsece_year == 2024 && 'supply'  %in% nsece_2024_options
-  use_usual_week   <- TRUE                # usual-week care concept, both years (Anna, 2026-11-24)
-  if (nsece_year == 2024) {
-    cat('2024 NSECE options:',
-        if (length(nsece_2024_options) == 0) 'none' else paste(nsece_2024_options, collapse = ', '), '\n')
-  }
+  use_usual_week <- TRUE  # usual-week care concept, both years (Anna, 2026-11-24)
 
   # Get estimation data info
   estimation_info <- get_estimation_info()
@@ -274,33 +263,6 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
         ) %>%
         select(hh_id, child_id, child_weight, age, age_months, age_sep1, age_months_sep1, male) %>%
         arrange(hh_id, child_id)
-    }
-
-    # Optional 2024 treatment 'weights': the 2024 NSECE overstates mothers'
-    # employment (64.3% of children under 5 have a working mother or one
-    # parent, against 59.6% in the March 2024 CPS). Multiply the child
-    # weights of children under 5 by factors that rake them to the March 2024
-    # CPS shares of children under 5 in five groups: two parents with the
-    # mother at work / not at work, one parent at work / not at work, no
-    # parent. Children whose caregiver's work status is unknown keep their
-    # share; children 5 and older keep their weights. The factors were built
-    # by analysis/nsece2024_options/variants2024/scripts/build_v2_weights.R
-    # (option B of the employment benchmark report).
-    if (use_2024_weights) {
-      weight_factors <- read_csv(
-        './config/nsece_reweight/nsece2024_child_weight_factors_cps2024.csv',
-        show_col_types = FALSE
-      )
-      children <- children %>%
-        left_join(weight_factors, by = c('hh_id', 'child_id')) %>%
-        mutate(
-          weight_factor = if_else(age_months < 60 & !is.na(weight_factor), weight_factor, 1),
-          child_weight  = child_weight * weight_factor
-        )
-      cat('  Option weights: child weights of', sum(children$weight_factor != 1),
-          'children under 5 raked to the March 2024 CPS (factor range',
-          round(min(children$weight_factor), 3), 'to', round(max(children$weight_factor), 3), ')\n')
-      children <- children %>% select(-weight_factor)
     }
 
     household_members <- {
@@ -1293,8 +1255,8 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
   # age: 2019 deletes them (-2), 2024 sets them to the cap value. Both years:
   # each censored rate gets lognormal mean beyond its cut, so cell keeps its
   # sector (low tail Low-priced, high tail High-priced) instead of dropping
-  # out (2019) or pricing at the cap (2024). Replaces option 'supply' part 1
-  # (2024 caps deleted). Anna, 2026-11-06; crosswalk mismatch item 4.
+  # out (2019) or pricing at the cap (2024). Anna, 2026-11-06; crosswalk
+  # mismatch item 4.
   nsece_cb <- fill_censored_rates(nsece_cb, nsece_year, estimation_info$paths$NSECE)
 
   supply_params <- {
@@ -1596,67 +1558,6 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
           labor_cost  = wage_rates['ba'] * ba_ratio + wage_rates['no_ba'] * no_ba_ratio,
           residual    = if_else(price > 0, price - labor_cost, NA)
         )
-    }
-
-    # Optional 2024 treatment 'supply', part 2: measure center staffing from
-    # the director's count of teachers and aides working with children 0-5
-    # (full-time counts 1, part-time 0.5), spread over the center's age
-    # groups in proportion to FTE enrollment, divided by FTE enrollment of
-    # the same center-age cells. Numerator and denominator then come from the
-    # same centers, unlike the workforce-file ratio above. The BA / no-BA
-    # split is the FTE-weighted BA share of the workforce records counted
-    # above in each sector. Prices and enrollment are unchanged.
-    if (use_2024_supply) {
-      to_count <- function(x) if_else(!is.na(x) & x >= 0, as.numeric(x), NA_real_)
-
-      director_staff <- nsece_cb %>%
-        transmute(
-          id        = CB9_METH_CASEID,
-          n_teach   = to_count(CB9_STAFF_TYPE_TCHR_NUM_0TO5),
-          n_aide    = to_count(CB9_STAFF_TYPE_AIDEASST_NUM0TO5),
-          pft_teach = to_count(CB9_STAFF_TYPE_TCHR_PRCNTFT_0TO5),
-          pft_aide  = to_count(CB9_STAFF_TYPE_AIDEASST_PFT0TO5),
-          staff_fte = n_teach * (pft_teach / 100 + 0.5 * (1 - pft_teach / 100)) +
-                      n_aide  * (pft_aide  / 100 + 0.5 * (1 - pft_aide  / 100))
-        ) %>%
-        select(id, staff_fte)
-
-      director_ratios <- processed_centers %>%
-        group_by(id) %>%
-        mutate(fte_center = sum(enrollment_fte)) %>%
-        ungroup() %>%
-        left_join(director_staff, by = 'id') %>%
-        filter(!is.na(ecec_choice), !is.na(staff_fte), fte_center > 0) %>%
-        group_by(ecec_choice) %>%
-        summarise(
-          staff_ratio = sum(staff_fte * enrollment_fte / fte_center * center_weight) /
-                        sum(enrollment_fte * center_weight),
-          .groups = 'drop'
-        )
-
-      ba_shares <- processed_wf %>%
-        left_join(processed_classrooms %>% select(id, age_bin), by = 'id') %>%
-        left_join(processed_centers %>% select(id, age_bin, ecec_choice), by = c('id', 'age_bin')) %>%
-        filter(role %in% 1:2, !is.na(age_bin), !is.na(ecec_choice), !is.na(college), !is.na(ft)) %>%
-        group_by(ecec_choice) %>%
-        summarise(ba_share = weighted.mean(college, ft * worker_weight), .groups = 'drop')
-
-      center_inputs <- center_inputs %>%
-        left_join(director_ratios, by = 'ecec_choice') %>%
-        left_join(ba_shares, by = 'ecec_choice') %>%
-        mutate(
-          ba_ratio    = staff_ratio * ba_share,
-          no_ba_ratio = staff_ratio * (1 - ba_share),
-          labor_cost  = wage_rates['ba'] * ba_ratio + wage_rates['no_ba'] * no_ba_ratio,
-          residual    = if_else(price > 0, price - labor_cost, NA)
-        ) %>%
-        select(-staff_ratio, -ba_share)
-
-      cat('  Option supply: director-reported staff per FTE child (no BA / BA):\n')
-      for (k in seq_len(nrow(center_inputs))) {
-        cat('    ', center_inputs$ecec_choice[k], ': ', round(center_inputs$no_ba_ratio[k], 4), ' / ',
-            round(center_inputs$ba_ratio[k], 4), ', residual ', round(center_inputs$residual[k], 2), '\n', sep = '')
-      }
     }
 
     # Administrative-data centers (public-school programs mostly, 0.11-0.14

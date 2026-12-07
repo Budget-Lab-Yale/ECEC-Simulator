@@ -135,20 +135,6 @@ NSECE_WORK_LINE <- c(
   '2024' = 28
 )
 
-# Optional data treatments for the 2024 NSECE (--nsece-2024-options). Each is
-# off by default and has no effect when the 2019 survey is used. The former
-# 'hours' option (missing-hours fill) is always on in both years; config.R
-# still accepts the name and drops it.
-#   weights: child weights of children under 5 raked to the March 2024 CPS
-#            share of children by mother's work status and family type
-#   supply:  center staffing from directors' staff counts instead of
-#            workforce file. Censored rates now filled in both years by
-#            fill_censored_rates() (crosswalk mismatch item 4), no option
-# Calendar forest (typical-week children's care from calendar children)
-# dropped 2026-11-30 -- typical-week care enters as reported; config.R
-# accepts old name 'calendar_forest', ignores it.
-NSECE_2024_OPTIONS <- c('weights', 'supply')
-
 # Stanford Childcare Model employer labor-cost multipliers (white paper Oct
 # 2026, sec 2.2): cost = multiplier x wage. Centers 1.25 (fringe benefits),
 # home-based helpers 1.1 (payroll tax), home-based owners 0.8 (self-employment

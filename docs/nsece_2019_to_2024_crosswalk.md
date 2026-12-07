@@ -12,7 +12,7 @@ The checks that produced the numbers are in [`src/misc/nsece_2024_checks/`](../s
 - This file, the checks, and the decisions below sit on top of his commits.
 - `1a` runs on 2024. `1b` runs on 2024 only when a tax-unit crosswalk sits beside the ACS file, because IPUMS has not released the 2024 `TAXID` and `ADJGINC` (Open item 3). The 2024 1% smoke test passed on the Affordability-Index crosswalk (job 32703540).
 - Decided: sector wages (Open item 2, one wage pair kept, 2026-11-16), the 2024 tax units and AGI (Open item 3, 2026-11-09), censored rates (mismatch item 4, 2026-11-06), administrative-data centers (2026-11-12, fixed Low/High split confirmed 2026-11-19), the refit of NORC's imputed staff counts (mismatch item 7, 2026-11-17), and `L_0` kept on the provider side (Open item 1, 2026-11-19).
-- Open: John's `weights` and `supply` options (Open item 4). Both years use the Affordability-Index tax units from John Iselin's final files since 2026-11-30 (Open item 3). Typical-week children keep their reported care since 2026-11-30 (the calendar forest is dropped).
+- Removed 2026-12-07 (Anna): John's `weights` and `supply` options (Open item 4). Both years use the Affordability-Index tax units from John Iselin's final files since 2026-11-30 (Open item 3). Typical-week children keep their reported care since 2026-11-30 (the calendar forest is dropped).
 
 ## Supply-side terms
 
@@ -33,13 +33,13 @@ Each paragraph says what the original model (2019, as on `main`) does, what the 
 
 Sector wages (Open item 2, decided 2026-11-16). The original model uses one wage pair for every sector, from the workforce survey. Low-priced centers pay less than the average, so in 2024 their residual is negative (−$0.45 per child-hour, +$0.27 at their own pair). The model keeps one wage pair and accepts the negative residual (*Negative non-labor cost for low-priced centers in 2024*).
 
-Reweighting (Open item 4, open). The original model uses the NSECE weights as given. John's `weights` option rakes the 2024 child weights to an outside benchmark of mothers' employment by family type. The NSECE is off from the CPS in opposite directions in the two years: 53.6% of mothers working in 2019 against 57.1%, and 64.3% in 2024 against 59.6%. Reweighting only 2024 would treat the years differently. The consistent choices are to reweight both years or neither. The 2024 targets can be the March 2024 CPS or the 2024 ACS.
+Reweighting (Open item 4, decided 2026-12-07: no reweighting, option removed). The original model uses the NSECE weights as given, and so does this branch. John's `weights` option rakes the 2024 child weights to an outside benchmark of mothers' employment by family type. The NSECE is off from the CPS in opposite directions in the two years: 53.6% of mothers working in 2019 against 57.1%, and 64.3% in 2024 against 59.6%. Reweighting only 2024 would treat the years differently. The consistent choices are to reweight both years or neither. The 2024 targets can be the March 2024 CPS or the 2024 ACS.
 
 Censored rates (mismatch item 4, decided 2026-11-06). NORC censors extreme posted rates. The 2019 file deletes them, and the 2024 file sets them to the cap. `1a` fills each censored rate in both years with the lognormal mean beyond its cut, so the cell keeps its sector.
 
 Administrative-data centers (decided 2026-11-12). `1a` keeps the free admin centers in the Unpaid sector and the paying ones in the Low- and High-priced sectors, each with its own staff count (*Administrative-data centers*). The 2024 staff counts that NORC imputed are refit with a random forest (mismatch item 7). Paying programs are split between Low and High by a fixed share (mismatch item 5).
 
-The `supply` option (open). John Ricco added it on 2026-10-17. It did two things: it deleted the 2024 censoring caps, and it measures center staffing from the director's staff count. The original model gets the first from the 2019 file and does not do the second (it uses the workforce file). The cap deletion is gone since 2026-11-06. The director staffing is still an option (*John's optional 2024 treatments*).
+The `supply` option (removed 2026-12-07). John Ricco added it on 2026-10-17. It did two things: it deleted the 2024 censoring caps, and it measured center staffing from the director's staff count. The original model gets the first from the 2019 file and does not do the second (it uses the workforce file). The cap deletion was replaced on 2026-11-06 (mismatch item 4). The director staffing was removed on 2026-12-07, so center staffing comes from the workforce file in both years.
 
 ## Files
 
@@ -264,7 +264,7 @@ Current rule. Decision of 2026-10-27, restored on 2026-11-12 and extended to pay
 5. It converts the headcount to FTE, and splits it by BA, with the shares of teachers and assistants in interviewed public-school centers with the same payment status (free: 68.5% BA in 2019, 69.6% in 2024, paying: 47.4% and 51.9%). Free admin programs resemble free public-school centers more than any other group.
 6. It adds the free centers' staff and FTE enrollment to the Unpaid row, and the paying centers' to the Low and High rows. Paying programs are split by the FTE shares of interviewed paying public-school programs (71.9% Low in 2024, 85.1% in 2019), because the 2024 file withholds their price (mismatch item 5). The paying centers add enrollment and staff, not price. The ratios become the pooled ratios, the Low and High residuals are recomputed, and `hours_by_sector` and `L_0` include the admin centers.
 
-The pooled step runs after the optional `supply` treatment, so it applies under either staffing measure. This changes 2019 results. The children in admin programs still enter the household side through their parents' reports.
+This changes 2019 results. The children in admin programs still enter the household side through their parents' reports.
 
 In the original model, free admin centers (2019 rate flag −8, which `main` reads as free) already sit in the Unpaid sector's enrollment, but with no staff, because they have no workforce records. That makes Unpaid staff per FTE child too low: 0.0517 for staff without a BA in 2019, against 0.0556 with admin centers dropped.
 
@@ -305,7 +305,7 @@ Staff counts in the administrative records (`08_admin_staffing.py`, staff per ch
 | Interviewed not public-school, no family pays, 0 to 5 classroom staff FTE | 708 | 0.169 | 772 | 0.230 |
 | Interviewed, families pay, 0 to 5 classroom staff FTE | 3,662 | 0.202 | 3,506 | 0.215 |
 
-- Classroom staff FTE counts full-time staff as 1 and part-time staff as 0.5, as option `supply` in `1a` does. The admin total count is a headcount, so it is an upper bound on their staff FTE.
+- Classroom staff FTE counts full-time staff as 1 and part-time staff as 0.5, as the removed option `supply` did. The admin total count is a headcount, so it is an upper bound on their staff FTE.
 - Admin centers report about 0.12 to 0.14 staff per FTE child. Interviewed centers report 0.17 to 0.23. So admin centers staff at about 55% to 80% of the interviewed rate.
 - Dropping the admin centers therefore overstates the staff that public-school programs need. In 2024 they hold 18.8% of Unpaid FTE enrollment, so the bias in the Unpaid ratio is material.
 - The admin staff count is measured, not implied, so including the admin centers adds their own staff to `L_0` and their own enrollment to `hours_by_sector`. It does not assume that public-school programs staff like interviewed centers.
@@ -335,11 +335,11 @@ Every cell has at least 280 workers. About 1,000 workers per year have a wage bu
 
 Without a fill, parents with a −10 calendar block count as not working, which understates 2024 parent employment by about 3.5 to 5 points. The missing-hours fill fixes it (mismatch item 3). Only 73% of 2024 households did the weekly calendar, against 94% in 2019, and from June 2024 most got a typical-week question. The wording change alone lowers parent-only care by about 3.4 points. The 2024 survey also puts 64.3% of young children with a working mother, against 59.6% in the March 2024 CPS and 62.9% in the 2024 ACS (check `11`). See `docs/nsece_2024/calendar_and_work_hours.md` and `employment_and_reweighting.md`.
 
-### John's optional 2024 treatments (`--nsece-2024-options`)
+### John's optional 2024 treatments (removed)
 
-`weights` and `supply` are off by default. Sizes for the first two come from John's runs on older settings, summarized in `docs/nsece_2024/decisions.md`. Current figures are in Open item 4. The former `hours` option is always on in both years (mismatch item 3).
-- `weights` reweights 2024 child weights to the March 2024 CPS on mothers' employment by family type. In John's runs it shrank the 2019 to 2024 change in parent-only care from −6.7 points to between −2.2 and −3.5, and in any paid care from +4.2 to between +0.1 and +1.3.
-- `supply` (John Ricco, commit `fb56186`): see *The main choices*. Its cap deletion is gone since 2026-11-06 (mismatch item 4).
+The `--nsece-2024-options` flag and its `weights` and `supply` options were removed on 2026-12-07 (Anna). Their measured effects stay in Open item 4 and `docs/nsece_2024/decisions.md`. The former `hours` option is always on in both years (mismatch item 3).
+- `weights` reweighted 2024 child weights to the March 2024 CPS on mothers' employment by family type. In John's runs it shrank the 2019 to 2024 change in parent-only care from −6.7 points to between −2.2 and −3.5, and in any paid care from +4.2 to between +0.1 and +1.3.
+- `supply` (John Ricco, commit `fb56186`): see *The main choices*.
 - The calendar forest (Anna, 2026-11-19, formerly the option `calendar_forest`) addressed the calendar wording change. It drew each typical-week child's care from a probability forest fit on calendar children. It was dropped on 2026-11-30. The usual-week concept (`impute_usual_week_hours()`) puts calendar and typical-week households on the same week, so typical-week children now keep the care they reported, as in 2019. The no-parent care distribution and the sibling tie rate in 1b now use all households, not calendar households only. Every treatment John tried moves 2024 parent-only care by 1.2 points or less, except counting usual providers in both years, which also moves 2019 (52.6% to 47.9%).
 
 ### Other findings
@@ -489,7 +489,7 @@ Measured on 2026-10-28 on the code of `7b12f29`: `09_definition_checks.py` on th
      - The units are reproducible: the `tax_units` stage rerun on GitHub `main` (`1a3e512`) gives the same unit and the same role for every person in both years (3,087,291 and 3,238,311 persons).
      - The ECEC runs use John's current federal files (2026-10-31 for 2024, 2026-10-12 for 2019) as they stand. Pipeline changes and reruns belong to the Affordability-Index repo. Check them with `--check`, and rebuild the crosswalk when John updates them.
    - History. Our own tax-unit builder (household roster, ACS income, IRS dependent tests) ran on 2026-11-09 and was replaced the same day. Its code and 2019 validation are in commit `d89994c`.
-4. Decide whether to turn on John's `weights` and `supply` options (*The main choices*, `hours` is always on). Open. The calendar forest was dropped on 2026-11-30 (*John's optional 2024 treatments*). Measured on 2026-10-29 on the code of that day (`1a` per option, children under 5, child weights, children with no care category in the denominator, runs `19_new`, `24_new`, `24_caps2`, `24_supply2`, `24_wcps`, `24_wacs`):
+4. Decide whether to turn on John's `weights` and `supply` options (*The main choices*, `hours` is always on). Decided on 2026-12-07 (Anna): neither, and both were removed from the code. The figures below are kept as the record. The calendar forest was dropped on 2026-11-30 (*John's optional 2024 treatments*). Measured on 2026-10-29 on the code of that day (`1a` per option, children under 5, child weights, children with no care category in the denominator, runs `19_new`, `24_new`, `24_caps2`, `24_supply2`, `24_wcps`, `24_wacs`):
 
    | | 2019 | 2024 now | `supply` | `supply`, rate deletion only |
    |---|---|---|---|---|
