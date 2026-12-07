@@ -383,6 +383,7 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
   base <- pc$base
 
   if (any(!is.finite(base$agi_matrix)) ||
+      any(!is.finite(base$magi_matrix)) ||
       any(!is.finite(base$taxes_matrix)) ||
       any(!is.finite(base$gross_ecec_cost_matrix))) {
     stop('get_demand_prob_matrix: non-finite values in base matrices (', pu_name, ').')
@@ -397,7 +398,7 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
     stop('get_demand_prob_matrix: non-finite transfer_matrix (', pu_name, ').')
   }
 
-  Y_policy <- base$agi_matrix - base$taxes_matrix + pc$transfer_matrix
+  Y_policy <- base$magi_matrix - base$taxes_matrix + pc$transfer_matrix
   C_policy <- base$gross_ecec_cost_matrix - pc$subsidy_matrix - pc$cdctc_matrix
   NI_policy <- Y_policy - C_policy
 
@@ -582,6 +583,8 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   }
 
   agi_matrix      <- build_emp_matrix('agi')
+  # MAGI: utility, demand policy income (interfaces before 2026-12-04 -> AGI)
+  magi_matrix     <- if ('magi.none' %in% names(parent_units_df)) build_emp_matrix('magi') else agi_matrix
   taxes_matrix    <- build_emp_matrix('total_tax')
   iit_matrix      <- build_emp_matrix('income_tax')
   agi1_matrix     <- build_emp_matrix('agi1')
@@ -602,7 +605,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   child1_sector <- catalog$child1_market_sector_id
   child1_hours <- unname(hours_annual[catalog$child1_hours_choice])
 
-  # Wedge vectors by sector (length n_units)
+  # Price wedge vectors by sector (length n_units)
   wedge_by_sector <- list(
     `1` = rep(1, n_units),
     `2` = price_wedge.center_low,
@@ -642,7 +645,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
     # Scale base price by CPI growth from calibration year to simulation year
     other_paid_price <- other_paid_base_price * cpi_growth_factor
 
-    # Get household-specific wedge
+    # Get household-specific price wedge
     wedge_other_paid <- price_wedge.other_paid
     if (is.null(wedge_other_paid)) wedge_other_paid <- rep(1, n_units)
 
@@ -680,7 +683,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   # to all rows, making every household pay the same price). Only asserted for
   # non-trivial unit counts: employment-targeting group solves call this on
   # small demographic subgroups (a few units in small-state/sample runs), where
-  # identical wedges are legitimate -- e.g. pseudofamily splits of one household
+  # identical price wedges are legitimate -- e.g. pseudofamily splits of one household
   if (n_units > 30) {
     for (wedge_name in c('center_low', 'center_high', 'home')) {
       w <- get(paste0('price_wedge.', wedge_name))
@@ -710,6 +713,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
 
   return(list(
     agi_matrix = agi_matrix,
+    magi_matrix = magi_matrix,
     taxes_matrix = taxes_matrix,
     iit_matrix = iit_matrix,
     gross_ecec_cost_matrix = gross_ecec_cost_matrix,
@@ -730,7 +734,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
 
 build_final_components <- function(agi_matrix, taxes_matrix, gross_ecec_cost_matrix,
                                     subsidy_matrix, cdctc_matrix,
-                                    transfer_matrix = NULL) {
+                                    transfer_matrix = NULL, magi_matrix = NULL) {
 
   #----------------------------------------------------------------------------
   # Combines base matrices with subsidies/CDCTC/transfers to produce final .k
@@ -745,6 +749,8 @@ build_final_components <- function(agi_matrix, taxes_matrix, gross_ecec_cost_mat
   #   - cdctc_matrix (matrix): n_units x n_choices CDCTC credit amounts
   #   - transfer_matrix (matrix): n_units x n_choices choice-dependent cash
   #       transfers (NULL = zeros). Enters income (Y), NOT care cost (C)
+  #   - magi_matrix (matrix): n_units x n_choices MAGI -- income in net_income,
+  #       Y (NULL = agi_matrix). agi.k output stays AGI (reporting groups)
   #
   # Returns: (df) Tibble with agi.k, taxes.k, gross_ecec_cost.k, subsidy.k,
   #   cdctc.k, transfer.k, net_income.k, Y.k, C.k columns for each choice k
@@ -755,22 +761,23 @@ build_final_components <- function(agi_matrix, taxes_matrix, gross_ecec_cost_mat
   if (is.null(transfer_matrix)) {
     transfer_matrix <- matrix(0, nrow = nrow(agi_matrix), ncol = n_choices)
   }
+  if (is.null(magi_matrix)) magi_matrix <- agi_matrix
 
   #--------------------------
   # Calculate net_income (with CDCTC and transfers)
   #--------------------------
 
-  # net_income = agi - taxes - gross_ecec_cost + subsidy + cdctc + transfer
-  net_income_matrix <- agi_matrix - taxes_matrix - gross_ecec_cost_matrix +
+  # net_income = magi - taxes - gross_ecec_cost + subsidy + cdctc + transfer
+  net_income_matrix <- magi_matrix - taxes_matrix - gross_ecec_cost_matrix +
     subsidy_matrix + cdctc_matrix + transfer_matrix
 
   #--------------------------
   # Two-parameter model: Y (pre-care income) and C (out-of-pocket cost)
   #--------------------------
 
-  # Y = agi - taxes + transfer (disposable income BEFORE care costs;
+  # Y = magi - taxes + transfer (disposable income BEFORE care costs;
   # transfers are cash income, so they belong here and never offset C)
-  Y_matrix <- agi_matrix - taxes_matrix + transfer_matrix
+  Y_matrix <- magi_matrix - taxes_matrix + transfer_matrix
 
   # C = gross_ecec_cost - subsidy - cdctc (out-of-pocket care cost)
   # CDCTC reduces out-of-pocket cost (flows through price channel)
@@ -2009,7 +2016,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           # -- Assertions: extraction correctness ----
           # Accounting identity must survive extraction (catches extracting
           # from the wrong column prefix, or choices indexing the wrong row)
-          stopifnot(all(abs(net_income - (agi - taxes - gross_ecec_cost + subsidy + cdctc + transfer)) < 1e-4))
+          # (income is MAGI, not extracted agi, since 2026-12-04 -- check via Y, C)
+          Y_sel <- extract_selected_values(parent_units_df, choices, 'Y', n_choices)
+          C_sel <- extract_selected_values(parent_units_df, choices, 'C', n_choices)
+          stopifnot(all(abs(C_sel - (gross_ecec_cost - subsidy - cdctc)) < 1e-4))
+          stopifnot(all(abs(net_income - (Y_sel - C_sel)) < 1e-4))
 
           # Step 4: Identify columns to keep (non-wide columns)
           wide_prefixes <- c('u', 'p', 'V', 'epsilon', 'agi', 'taxes', 'gross_ecec_cost', 'subsidy', 'cdctc', 'transfer', 'net_income', 'Y', 'C')

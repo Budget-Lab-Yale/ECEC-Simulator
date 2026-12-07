@@ -4,7 +4,7 @@
 # and price heterogeneity model training. Called from main.R.
 
 
-run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = character(0), stanford_wedges = TRUE) {
+run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = character(0), stanford_multipliers = TRUE) {
 
   #----------------------------------------------------------------------------
   # Processes NSECE data: household demand data, supply parameters,
@@ -20,7 +20,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
   #   - nsece_2024_options (chr): optional 2024 data treatments, any of
   #       NSECE_2024_OPTIONS ('weights', 'supply'; see constants.R).
   #       Ignored for 2019. Default none.
-  #   - stanford_wedges (lgl): apply STANFORD_WAGE_MULTIPLIERS to staff
+  #   - stanford_multipliers (lgl): apply STANFORD_WAGE_MULTIPLIERS to staff
   #       ratios, both survey years. Default TRUE.
   #
   # Returns: nothing (side effects only)
@@ -1678,7 +1678,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
     # (federal funds, state funds, funding-source mix, state/local pre-K
     # source), community poverty density, urban density; fit on admin
     # centers w/ count from records (IMP = 0), out-of-bag smearing
-    # retransform. Holdout tests (cluster agr55/nsece_evidence/admincv1116,
+    # retransform. Holdout tests (cluster nsece_evidence/admincv1116,
     # 10 folds x 20, held-out programs reweighted to look like imputed ones):
     # error 0.53 in log staff per child vs 0.57 log size alone; reweighted
     # total +2% (bootstrap SE 7%); refit total 9.2% below NORC's in model run
@@ -1930,7 +1930,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
     # Home-based multiplier per
     # education group = owner/helper mix of listed providers (provider
     # weights, same filters as home_inputs).
-    if (stanford_wedges) {
+    if (stanford_multipliers) {
       m <- STANFORD_WAGE_MULTIPLIERS
       hb_mix <- nsece_hb %>%
         filter(HB9_METH_SAMPLE_SOURCE == 2, HB9_ENRL_TOTAL >= 0, HB9_CAREER_EDUC > 0, HB9_H2_NUMHELP > -4,
@@ -1992,7 +1992,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
       as.matrix()
     rownames(L_req) <- sector_order
 
-    # Labor cost multipliers (1 w/o stanford_wedges); unit labor cost =
+    # Labor cost multipliers (1 w/o stanford_multipliers); unit labor cost =
     # (L_req * M) %*% w, see get_labor_cost_matrix()
     if (!'mult_no_ba' %in% names(inputs)) inputs <- inputs %>% mutate(mult_no_ba = 1, mult_ba = 1)
     M <- inputs %>%
@@ -2250,7 +2250,7 @@ run_nsece_processing <- function(nsece_year = 2019, nsece_2024_options = charact
       summary_stats$other_paid_base_price    <- qrf_data$other_paid_base_price
 
       # Base prices in base-year dollars (calibration and simulation multiply
-      # the wedges by these)
+      # the price wedges by these)
       if (nsece_year != base_year) {
         summary_stats$supply_price_center_low  <- supply_params$prices['Low-Priced Center-Based']
         summary_stats$supply_price_center_high <- supply_params$prices['High-Priced Center-Based']

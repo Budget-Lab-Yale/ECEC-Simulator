@@ -1,0 +1,7 @@
+# Paths for src/misc/make_acs_puf_tax_donors.R (Bouchet only).
+# Copy to config/tax_donor_paths.yaml (git-ignored) and fill in.
+work_dir: '<project root>/<your folder>/acspuf_v7c'
+affordability_index: '<project root>/<clone owner>/repos/Affordability-Index'
+tax_simulator: '<project root>/<clone owner>/repos/budget-lab/Tax-Simulator--pinned'
+household_tax: '<shared root>/model_data/Affordability-Index/v1/2026113014_income_V7_census/household_tax'
+tax_data: '<project root>/<your folder>/acspuf/taxdata_2026111310'

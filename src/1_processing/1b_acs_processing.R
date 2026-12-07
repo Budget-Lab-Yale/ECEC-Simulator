@@ -537,16 +537,18 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     fread() %>%
     tibble()
 
-  # Own tax-unit crosswalk: tax_unit_crosswalk_<year>.csv beside ipums_usa.csv
+  # Own tax-unit crosswalk: tax_unit_crosswalk_magi_<year>.csv beside ipums_usa.csv
   # (serialno, sporder, tax_unit, agi -- same columns as the 2019 corrected
   # crosswalk below, but tax_unit is a numeric id unique across households and
-  # agi is unit AGI repeated on every member). Used for ACS years where IPUMS
+  # agi is unit AGI repeated on every member -- plus magi, agi_wages,
+  # acs_wages_box1, premium_tier, filer). Older tax_unit_crosswalk_<year>.csv
+  # (no MAGI, 2026-11-30) stays in same folder for code before 2026-12-07. Used for ACS years where IPUMS
   # lacks TAXID, ADJGINC (2024: Census SPM file not out), and for 2019 when
   # present -- takes priority over Census corrected crosswalk, so both years
   # can use Affordability-Index units, AGI (Anna, 2026-11-16). 2019 ACS folder
   # w/ own crosswalk: dependency ACS-2019 in default_paths.yaml. One legacy
   # fragment per unit, so reconstruct_tax_unit_agi() returns unit AGI unchanged.
-  own_crosswalk_path <- file.path(acs_dir, paste0('tax_unit_crosswalk_', acs_year, '.csv'))
+  own_crosswalk_path <- file.path(acs_dir, paste0('tax_unit_crosswalk_magi_', acs_year, '.csv'))
   use_own_units      <- file.exists(own_crosswalk_path)
   # Both years run on Affordability-Index units, AGI (Anna, 2026-12-01) --
   # no silent fallback to Census corrected 2019 crosswalk
@@ -602,12 +604,26 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
     taxid_crosswalk <- crosswalk_path %>%
       fread(integer64 = 'double') %>%
-      tibble() %>%
+      tibble()
+    # Wage parts of AGI, MAGI (own crosswalk only) -- work-choice AGI moves by
+    # taxable wages (compute_box1_wages()), MAGI by gross earnings
+    box1_cols <- c('magi', 'agi_wages', 'acs_wages_box1', 'premium_tier', 'filer')
+    if (use_own_units && !all(box1_cols %in% names(taxid_crosswalk))) {
+      stop('Tax-unit crosswalk lacks ', paste(setdiff(box1_cols, names(taxid_crosswalk)), collapse = ', '),
+           ': ', crosswalk_path, '\n',
+           'Rebuild it with src/misc/make_tax_unit_crosswalk.R (adds MAGI and the wage parts of AGI).')
+    }
+    taxid_crosswalk <- taxid_crosswalk %>%
       transmute(
         census_serialno       = as.numeric(serialno),
         PERNUM                = as.integer(sporder),
         tax_unit_id_corrected = tax_unit,
-        agi_corrected         = agi
+        agi_corrected         = agi,
+        magi                  = if (use_own_units) magi else NA_real_,
+        agi_wages             = if (use_own_units) agi_wages else NA_real_,
+        acs_wages_box1        = if (use_own_units) acs_wages_box1 else NA_real_,
+        premium_tier          = if (use_own_units) premium_tier else NA_real_,
+        filer                 = if (use_own_units) as.integer(filer) else NA_integer_
       )
   } else {
     cat('  No corrected tax-unit crosswalk for', acs_year, '- using the IPUMS TAXID as the tax unit\n')
@@ -615,7 +631,12 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       census_serialno       = numeric(0),
       PERNUM                = integer(0),
       tax_unit_id_corrected = numeric(0),
-      agi_corrected         = numeric(0)
+      agi_corrected         = numeric(0),
+      magi                  = numeric(0),
+      agi_wages             = numeric(0),
+      acs_wages_box1        = numeric(0),
+      premium_tier          = numeric(0),
+      filer                 = integer(0)
     )
   }
 
@@ -661,6 +682,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         tax_unit_id_legacy,
         agi,
         agi_corrected,
+        magi, agi_wages, acs_wages_box1, premium_tier, filer,
         any_of(c('SPMFAMUNIT', 'SPMTOTRES', 'SPMTHRESH',
                  'SPMCHXPNS', 'SPMWKXPNS', 'SPMCAPXPNS'))
       ) %>%
@@ -826,7 +848,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         age = AGE, male, married,
         race = RACE, hispanic,
         educ = EDUC, educd = EDUCD,
-        hours, weeks, earnings, hourly_earnings
+        hours, weeks, earnings, hourly_earnings,
+        wages, se_earnings, filer
       ) %>%
       arrange(hh_id, hhm_id)
 
@@ -1034,7 +1057,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         age1, male1, married1, race1, hispanic1, educ1, educd1,
         age2, male2, married2, race2, hispanic2, educ2, educd2,
         hours1, weeks1, earnings1, hourly_earnings1,
-        hours2, weeks2, earnings2, hourly_earnings2
+        hours2, weeks2, earnings2, hourly_earnings2,
+        wages1, se_earnings1, filer1, wages2, se_earnings2, filer2
       ) %>%
       # Parent units w/ parent under 18 kept (Anna, 2026-11-12) -- NSECE
       # training data keep them (0.29% of NSECE children under 5, 2024);
@@ -1060,17 +1084,25 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           T                 ~ 1
         ),
         n_dep_u13 = pmin(3, sum(AGE <= 12)),
+        # MAGI, wage parts of crosswalk AGI (unit-level, same on every member)
+        magi           = first(magi),
+        agi_wages      = first(agi_wages),
+        acs_wages_box1 = first(acs_wages_box1),
+        premium_tier   = first(premium_tier),
         .groups = 'drop'
       ) %>%
       left_join(
         reconstruct_tax_unit_agi(acs),
         by = c('hh_id', 'tax_unit_id')
       ) %>%
+      # No crosswalk MAGI (IPUMS or Census units): MAGI = AGI
+      mutate(magi = coalesce(magi, agi)) %>%
       select(hh_id, tax_unit_id, tax_unit_weight, filing_status, n_dep_u13,
-             agi, n_legacy_fragments, has_survivor_fragment) %>%
+             agi, magi, agi_wages, acs_wages_box1, premium_tier,
+             n_legacy_fragments, has_survivor_fragment) %>%
       arrange(hh_id, tax_unit_id)
 
-    stopifnot(!anyNA(tax_units$agi))
+    stopifnot(!anyNA(tax_units$agi), !anyNA(tax_units$magi))
 
 
     #-------------------------------------------
@@ -1971,7 +2003,17 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         hours_pc           = if_else(primary_caregiver == 1, hours1, hours2),
         weeks_pc           = if_else(primary_caregiver == 1, weeks1, weeks2),
         earnings_pc        = if_else(primary_caregiver == 1, baseline_earnings1, baseline_earnings2),
-        hourly_earnings_pc = if_else(primary_caregiver == 1, hourly_earnings1, hourly_earnings2)
+        hourly_earnings_pc = if_else(primary_caregiver == 1, hourly_earnings1, hourly_earnings2),
+        # Taxable-wage inputs (compute_box1_wages()): caregiver's gross wages,
+        # self-employment, filer status, co-filing partner's gross wages,
+        # caregiver's tax unit (unit whose AGI moves w/ caregiver's work)
+        wages_pc       = pmax(coalesce(if_else(primary_caregiver == 1, wages1, wages2), 0), 0),
+        se_pc          = coalesce(if_else(primary_caregiver == 1, se_earnings1, se_earnings2), 0),
+        filer_pc       = if_else(primary_caregiver == 1, filer1, filer2),
+        same_tu        = !is.na(tax_unit_id2) & tax_unit_id1 == tax_unit_id2,
+        wages_partner  = if_else(same_tu & coalesce(if_else(primary_caregiver == 1, filer2, filer1), 0L) == 1L,
+                                 pmax(coalesce(if_else(primary_caregiver == 1, wages2, wages1), 0), 0), 0),
+        tax_unit_id_pc = if_else(primary_caregiver == 1 | is.na(tax_unit_id2) | same_tu, tax_unit_id1, tax_unit_id2)
       ) %>%
       mutate(
         employment_choice_observed = case_when(
@@ -1993,10 +2035,21 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       ) %>%
       complete(employment_choice = c('none', 'pt', 'ft'), fill = list(mean_hours = 0, mean_weeks = 0))
 
+    # John's reference-period scalars for ACS base year (1 if none)
+    ref_scalars <- ACS_REF_PERIOD_SCALAR[[as.character(acs_year)]]
+    ref_wages   <- if (is.null(ref_scalars)) 1 else ref_scalars[['wages']]
+    ref_se      <- if (is.null(ref_scalars)) 1 else ref_scalars[['self_employment']]
+    cat('  Reference-period scalars (work-choice AGI, MAGI changes): wages', ref_wages, '| self-employment', ref_se, '\n')
+
     # Create three records per parent unit (one observed + two counterfactuals)
     expanded_parent_units <- caregiver_base %>%
       expand_grid(employment_choice = c('none', 'pt', 'ft')) %>%
       left_join(mean_hours_weeks, by = 'employment_choice') %>%
+      left_join(
+        processed_acs_2019$tax_units %>%
+          select(hh_id, tax_unit_id_pc = tax_unit_id, agi_wages, acs_wages_box1, premium_tier),
+        by = c('hh_id', 'tax_unit_id_pc')
+      ) %>%
       mutate(
         p_employment = as.integer(employment_choice == employment_choice_observed),
 
@@ -2011,7 +2064,45 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           p_employment == 1                               ~ earnings_pc,
           TRUE                                            ~ hourly_earnings_pc * hours_choice * weeks_choice
         ),
-        earnings_delta = earnings_choice - earnings_pc,
+        earnings_delta = earnings_choice - earnings_pc
+      ) %>%
+      mutate(
+        # Change in caregiver's tax unit AGI. AI AGI holds taxable (W-2 Box 1)
+        # wages, not gross, so AGI moves by change in caregiver's Box 1 wages
+        # (AI rule, compute_box1_wages(); coverage held as observed) plus
+        # change in self-employment. Box 1 change scaled by k = donor Box 1
+        # wages in AGI / unit's ACS Box 1 wages (1 when unit has none), so
+        # no-work removes exactly caregiver's share of wages in AGI. Observed
+        # work choice keeps observed AGI. Caregiver not a filer (dependent
+        # w/ own return): wages not in unit AGI -> no change. No crosswalk
+        # wage parts (IPUMS units): gross change, as before.
+        # AI AGI, MAGI in calendar-year dollars: Box 1 wages (rule on raw ACS
+        # wages), self-employment times John's reference-period scalars
+        # (ACS_REF_PERIOD_SCALAR) -- same order as AI 04_harmonize.R, so
+        # changes match crosswalk levels
+        wage_share   = if_else(wages_pc + pmax(se_pc, 0) > 0, wages_pc / (wages_pc + pmax(se_pc, 0)), 1),
+        wages_choice = if_else(p_employment == 1 & employment_choice != 'none', wages_pc, wage_share * earnings_choice),
+        se_choice    = if_else(p_employment == 1 & employment_choice != 'none', se_pc, earnings_choice - wages_choice),
+        box1_k       = if_else(coalesce(acs_wages_box1, 0) > 0, agi_wages / acs_wages_box1, 1),
+        box1_delta   = ref_wages * (compute_box1_wages(wages_choice, wages_partner, premium_tier, acs_year) -
+                                    compute_box1_wages(wages_pc, wages_partner, premium_tier, acs_year)),
+        se_delta     = se_choice - se_pc,
+        agi_delta    = case_when(
+          is.na(agi_wages)                                  ~ earnings_delta,
+          p_employment == 1 & employment_choice != 'none'   ~ 0,
+          coalesce(filer_pc, 1L) == 0L                      ~ 0,
+          TRUE                                              ~ box1_k * box1_delta + ref_se * se_delta
+        ),
+        # Change in unit MAGI: MAGI adds pre-tax deductions back, so its wage
+        # part is gross -- moves by caregiver's gross earnings change (wage,
+        # self-employment parts scaled as above), same observed, non-filer
+        # rules as AGI
+        magi_delta   = case_when(
+          is.na(agi_wages)                                  ~ earnings_delta,
+          p_employment == 1 & employment_choice != 'none'   ~ 0,
+          coalesce(filer_pc, 1L) == 0L                      ~ 0,
+          TRUE                                              ~ ref_wages * (earnings_delta - se_delta) + ref_se * se_delta
+        ),
 
         # Update hours/weeks/earnings for primary caregiver parent
         hours1 = case_when(
@@ -2048,7 +2139,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       select(
         -hhm_id_pc, -per_weight_pc, -hours_pc, -weeks_pc, -earnings_pc,
         -hourly_earnings_pc, -employment_choice_observed, -mean_hours, -mean_weeks,
-        -hours_choice, -weeks_choice, -earnings_choice
+        -hours_choice, -weeks_choice, -earnings_choice,
+        -wages_pc, -se_pc, -filer_pc, -same_tu, -wages_partner, -tax_unit_id_pc,
+        -agi_wages, -acs_wages_box1, -premium_tier, -wage_share, -wages_choice, -se_choice,
+        -box1_k, -box1_delta, -se_delta,
+        -wages1, -se_earnings1, -filer1, -wages2, -se_earnings2, -filer2
       ) %>%
       relocate(employment_choice, .after = tax_unit_id2)
 
@@ -2060,53 +2155,55 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       processed_acs_2019_temp_parent_units %>%
         left_join(
           processed_acs_2019$tax_units %>%
-            select(hh_id, tax_unit_id1 = tax_unit_id, filing_status1 = filing_status, n_dep_u13_1 = n_dep_u13, agi1 = agi),
+            select(hh_id, tax_unit_id1 = tax_unit_id, filing_status1 = filing_status, n_dep_u13_1 = n_dep_u13,
+                   agi1 = agi, magi1 = magi),
           by = c('hh_id', 'tax_unit_id1')
         ) %>%
         left_join(
           processed_acs_2019$tax_units %>%
-            select(hh_id, tax_unit_id2 = tax_unit_id, filing_status2 = filing_status, n_dep_u13_2 = n_dep_u13, agi2 = agi),
+            select(hh_id, tax_unit_id2 = tax_unit_id, filing_status2 = filing_status, n_dep_u13_2 = n_dep_u13,
+                   agi2 = agi, magi2 = magi),
           by = c('hh_id', 'tax_unit_id2')
         ) %>%
         mutate(
           across(
-            .cols = c(filing_status2, n_dep_u13_2, agi2),
+            .cols = c(filing_status2, n_dep_u13_2, agi2, magi2),
             .fns  = ~ if_else(is.na(tax_unit_id2) | (tax_unit_id1 == tax_unit_id2), NA, .)
           )
         ) %>%
-        select(hh_id, parent_unit_id, employment_choice, filing_status1, filing_status2, n_dep_u13_1, n_dep_u13_2, agi1, agi2)
+        select(hh_id, parent_unit_id, employment_choice, filing_status1, filing_status2, n_dep_u13_1, n_dep_u13_2,
+               agi1, agi2, magi1, magi2)
     }
 
-    # Join AGI to expanded parent_units and adjust based on earnings_delta
+    # Join AGI to expanded parent_units and adjust by agi_delta (taxable-wage
+    # change). agi_delta1/2 also drive income tax change in 3b (EMTR x change
+    # in AGI); payroll tax stays on gross earnings
     expanded_parent_units %>%
       left_join(agi_data, by = c('hh_id', 'parent_unit_id', 'employment_choice')) %>%
       mutate(
         baseline_agi1 = agi1,
         baseline_agi2 = agi2,
 
-        earnings_delta1 = case_when(
-          is.na(agi2)            ~ earnings_delta,
-          primary_caregiver == 1 ~ earnings_delta,
+        agi_delta1 = case_when(
+          is.na(agi2)            ~ agi_delta,
+          primary_caregiver == 1 ~ agi_delta,
           primary_caregiver == 2 ~ 0
         ),
-        earnings_delta2 = case_when(
+        agi_delta2 = case_when(
           is.na(agi2)            ~ NA_real_,
           primary_caregiver == 1 ~ 0,
-          primary_caregiver == 2 ~ earnings_delta
+          primary_caregiver == 2 ~ agi_delta
         ),
 
-        agi1 = case_when(
-          is.na(agi2)            ~ agi1 + earnings_delta,
-          primary_caregiver == 1 ~ agi1 + earnings_delta,
-          primary_caregiver == 2 ~ agi1
-        ),
-        agi2 = case_when(
-          is.na(agi2)            ~ NA,
-          primary_caregiver == 1 ~ agi2,
-          primary_caregiver == 2 ~ agi2 + earnings_delta
-        )
+        agi1 = agi1 + agi_delta1,
+        agi2 = if_else(is.na(agi2), NA_real_, agi2 + coalesce(agi_delta2, 0)),
+
+        # MAGI (utility, demand policy income) moves by gross change on
+        # caregiver's unit
+        magi1 = magi1 + if_else(is.na(agi2) | primary_caregiver == 1, magi_delta, 0),
+        magi2 = if_else(is.na(magi2), NA_real_, magi2 + if_else(primary_caregiver == 2, magi_delta, 0))
       ) %>%
-      select(-earnings_delta)
+      select(-earnings_delta, -agi_delta, -magi_delta)
   }
 
   # Preserve observed employment choice before RF replacement

@@ -11,7 +11,7 @@ get_nsece_dollar_conversion <- function(nsece_year, base_year, macro_projections
   #
   # Params:
   #   - nsece_year (int): NSECE survey year (e.g. 2024)
-  #   - base_year (int): Model base year, the paired ACS year (e.g. 2023)
+  #   - base_year (int): Model base year, the paired ACS year (e.g. 2019, 2024)
   #   - macro_projections_path (chr): Macro-Projections folder holding
   #       historical.csv and projections.csv
   #

@@ -7,7 +7,7 @@ get_labor_cost_matrix <- function(supply_params) {
   # discount). Unit labor cost = this %*% w. Labor demand and payroll
   # subsidies use L_req alone -- worker hours, as in Stanford white paper
   # sec. 2.2 (multipliers enter price only). M absent (supply files before
-  # 2026-11-23, or --no-stanford-wedges) -> all 1.
+  # 2026-11-23, or --no-stanford-multipliers) -> all 1.
   #
   # Params:
   #   - supply_params (list): Supply parameters w/ L_req (4 x 2) and optional M (4 x 2)

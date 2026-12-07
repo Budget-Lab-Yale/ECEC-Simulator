@@ -677,12 +677,15 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
       hourly_earnings2 = hourly_earnings2 * hourly_wage_growth,
       # AGI: use nominal GDP per capita growth
       agi1 = agi1 * income_growth_factor,
-      agi2 = agi2 * income_growth_factor
+      agi2 = agi2 * income_growth_factor,
+      # MAGI: same growth as AGI
+      across(any_of(c('magi1', 'magi2')), ~ .x * income_growth_factor)
     )
 
-  # Apply nominal GDP per capita growth to tax unit AGI
+  # Apply nominal GDP per capita growth to tax unit AGI, MAGI
   processed_acs$tax_units <- processed_acs$tax_units %>%
-    mutate(agi = agi * income_growth_factor)
+    mutate(agi = agi * income_growth_factor,
+           across(any_of('magi'), ~ .x * income_growth_factor))
 
   return(processed_acs)
 }
@@ -800,6 +803,10 @@ prepare_parent_units <- function(parent_units, children, households, donor_pool,
     calculate_taxes_with_donors(donor_pool, wage_thresholds, tax_max) %>%
     mutate(
       agi          = agi1 + replace_na(agi2, 0),
+      # Utility, demand policy income: MAGI (AGI + pre-tax deductions +
+      # nontaxable interest, pensions, Social Security); ACS files before
+      # 2026-12-04 lack it -> AGI
+      magi         = if ('magi1' %in% names(.)) magi1 + replace_na(magi2, 0) else agi,
       total_tax    = liab_iit + liab_payroll,
       income_tax   = liab_iit,
       oasi_tax_max = tax_max,
@@ -916,7 +923,7 @@ prepare_parent_units <- function(parent_units, children, households, donor_pool,
                   starts_with('child_id.'), starts_with('child_age.'), starts_with('child_weight.'),
                   starts_with('child_tax_unit.')),
       names_from  = employment_choice,
-      values_from = c(agi, hours_pc, total_tax, income_tax, min_parent_earnings, p_employment,
+      values_from = c(agi, magi, hours_pc, total_tax, income_tax, min_parent_earnings, p_employment,
                       agi1, agi2, earnings1, earnings2, liab_iit1, liab_iit2),
       names_sep   = '.'
     )
@@ -1260,7 +1267,8 @@ calculate_taxes_with_donors <- function(choices, donor_pool, wage_thresholds, ta
   #----------------------------------------------------------------------------
   # Calculate tax liabilities using matched donor ETR and EMTR schedules.
   # Computes baseline income tax (ETR * baseline AGI), delta income tax
-  # (EMTR * earnings delta), and payroll taxes from counterfactual earnings.
+  # (EMTR * AGI change, agi_delta1/2 from 1b), and payroll taxes from
+  # counterfactual gross earnings.
   #
   # Params:
   #   - choices (df): parent unit choices with donor_id and earnings columns
@@ -1289,6 +1297,13 @@ calculate_taxes_with_donors <- function(choices, donor_pool, wage_thresholds, ta
   # Look up EMTR for parent 2 at counterfactual earnings (where applicable)
   emtr2 <- lookup_emtr(donor_pool, wage_thresholds, choices$donor_id2, choices$earnings2)
 
+  # Income tax change applies to change in AGI (agi_delta1/2 from 1b: taxable,
+  # W-2 Box 1 wage change). ACS files from before 2026-12-04 carry only gross
+  # earnings_delta1/2 -- used then
+  if (!'agi_delta1' %in% names(choices)) {
+    choices <- choices %>% mutate(agi_delta1 = earnings_delta1, agi_delta2 = earnings_delta2)
+  }
+
   out <- choices %>%
     mutate(
       emtr1 = !!emtr1,
@@ -1298,9 +1313,9 @@ calculate_taxes_with_donors <- function(choices, donor_pool, wage_thresholds, ta
       baseline_liab_iit1 = etr1 * baseline_agi1,
       baseline_liab_iit2 = if_else(!is.na(baseline_agi2), etr2 * baseline_agi2, NA),
 
-      # Delta income tax (EMTR * earnings delta)
-      delta_liab_iit1 = emtr1 * earnings_delta1,
-      delta_liab_iit2 = if_else(!is.na(earnings_delta2), emtr2 * earnings_delta2, NA),
+      # Delta income tax (EMTR * AGI change)
+      delta_liab_iit1 = emtr1 * agi_delta1,
+      delta_liab_iit2 = if_else(!is.na(agi_delta2), emtr2 * agi_delta2, NA),
 
       # Total counterfactual income tax
       liab_iit1 = baseline_liab_iit1 + delta_liab_iit1,

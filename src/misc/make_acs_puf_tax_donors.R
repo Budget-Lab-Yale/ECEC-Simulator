@@ -36,11 +36,19 @@ if (sys.nframe() == 0) {
 args  <- commandArgs(trailingOnly = TRUE)
 stage <- args[1]
 
-A     <- '/nfs/roberts/project/pi_nrs36/agr55/nsece_evidence/acspuf_v7c'   # V7_census build (published files)
-JR    <- '/nfs/roberts/project/pi_nrs36/ji252/repos/Affordability-Index'
-TS    <- '/nfs/roberts/project/pi_nrs36/ji252/repos/budget-lab/Tax-Simulator--pinned'
-AI    <- '/nfs/roberts/project/pi_nrs36/shared/model_data/Affordability-Index/v1/2026113014_income_V7_census/household_tax'
-TD    <- '/nfs/roberts/project/pi_nrs36/agr55/nsece_evidence/acspuf/taxdata_2026111310'   # John's donor vintage: Tax-Data rebuild issue33 run3
+# Machine paths from config/tax_donor_paths.yaml (git-ignored) -- copy
+# config/tax_donor_paths.example.yaml, fill in
+path_file <- 'config/tax_donor_paths.yaml'
+if (!file.exists(path_file)) {
+  stop('Missing ', path_file, ' -- copy config/tax_donor_paths.example.yaml to it and fill in the Bouchet paths, ',
+       'then run from the repo root.')
+}
+P     <- yaml::read_yaml(path_file)
+A     <- P$work_dir             # work + output root for this build
+JR    <- P$affordability_index  # John Iselin's Affordability-Index clone
+TS    <- P$tax_simulator        # John's pinned Tax-Simulator clone (70aafa8)
+AI    <- P$household_tax        # published V7_census household_tax files
+TD    <- P$tax_data             # John's donor vintage: Tax-Data rebuild 2026111310 issue33 run3
 OUT   <- file.path(A, 'out', 'baseline_ex_cdctc', 'static')
 CHUNK_ROWS <- 100000
 BATCH_ROWS <- 50000

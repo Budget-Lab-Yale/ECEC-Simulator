@@ -57,6 +57,48 @@ OASI_TAX_RATE     <- 0.062   # Old-Age and Survivors Insurance rate (6.2%)
 
 
 #------------------------------------------------------------------------------
+# Taxable (W-2 Box 1) wages from gross ACS wages -- John Iselin's
+# Affordability-Index rule (R/03_income/04_harmonize.R wage_box1(), D68), so
+# 1b's AGI in unchosen work choices uses same wage concept as AI AGI:
+#   Box 1 = max(gross / (1 + rate(band of gross)) - premium, 0)
+# rate = pre-tax elective retirement deferrals per dollar of Box 1 wages, by
+# size of wage income, SOI Form W-2 study (AI config/income/wage_box1_<TY>.csv,
+# commit eeaad8f, 2026-11-17). Premium = unit's section 125 health premium
+# tier (crosswalk premium_tier, ACS-year dollars), charged to unit's top-wage
+# filer, capped at WAGE_BOX1_PREMIUM_CAP_SHARE of that filer's wages.
+# ACS 2019 -> TY2019 table; ACS 2024 -> TY2020 table (latest published, as AI).
+# Band edges in table-year dollars, applied to base-year wages as AI does.
+#------------------------------------------------------------------------------
+
+WAGE_BOX1_BAND_LOWER <- c(1, 5000, 10000, 15000, 20000, 25000, 30000, 40000, 50000,
+                          75000, 100000, 200000, 500000, 1e6, 1.5e6, 2e6, 5e6, 1e7)
+
+WAGE_BOX1_RATES <- list(
+  '2019' = c(0.034951, 0.014949, 0.011602, 0.014690, 0.016931, 0.020863, 0.025593, 0.032808, 0.041665,
+             0.053403, 0.062351, 0.049187, 0.025355, 0.014277, 0.009617, 0.005456, 0.002294, 0.000716),
+  '2024' = c(0.033183, 0.013395, 0.013456, 0.014581, 0.018635, 0.020724, 0.027420, 0.033301, 0.042216,
+             0.054257, 0.069225, 0.049391, 0.025816, 0.014463, 0.009593, 0.005523, 0.002382, 0.000667)
+)
+
+WAGE_BOX1_PREMIUM_CAP_SHARE <- 0.25  # AI harmonize_params.csv premium_cap_share
+
+# John Iselin's reference-period scalars (AI D15, config/income/
+# reference_period_scalars_<yr>.csv, Macro-Projections 2026022522): ACS
+# income covers rolling past 12 months, centred ~6 months before calendar
+# year t, so AI scales each line by sqrt(level_t / level_{t-1}) (wages: NIPA
+# wages, salaries, applied to Box 1 wages after Box 1 rule, 04_harmonize.R;
+# self-employment: nominal GDP). Crosswalk AGI, MAGI in those calendar-year
+# dollars -- 1b scales work-choice wage, self-employment changes by same
+# factors. m1204 check: AI acs_wages_box1 = scalar x compute_box1_wages(ACS
+# wages)
+ACS_REF_PERIOD_SCALAR <- list(
+  '2019' = c(wages = 1.0236177063905028, self_employment = 1.0211604028189323),
+  '2024' = c(wages = 1.0275557417961347, self_employment = 1.0263771293661086)
+)
+
+
+
+#------------------------------------------------------------------------------
 # Calibration year: NSECE survey year and the ACS year paired with it
 #
 # The model is calibrated on one NSECE survey and one ACS year. The ACS year
@@ -69,7 +111,7 @@ OASI_TAX_RATE     <- 0.062   # Old-Age and Survivors Insurance rate (6.2%)
 # 2019: the 2019 NSECE with the 2019 ACS (the default).
 # 2024: the 2024 NSECE with the 2024 ACS. 2024 extract (config key ACS-2024)
 #       lacks IPUMS tax-unit (TAXID, ADJGINC) and SPM variables -- not yet
-#       released. 1b reads own tax units from tax_unit_crosswalk_2024.csv
+#       released. 1b reads own tax units from tax_unit_crosswalk_magi_2024.csv
 #       beside ipums_usa.csv (Affordability-Index units, AGI via
 #       src/misc/make_tax_unit_crosswalk.R), stops
 #       w/o it; SPM poverty output off. 2023 ACS deliberately not used as a
@@ -110,7 +152,7 @@ NSECE_2024_OPTIONS <- c('weights', 'supply')
 # Stanford Childcare Model employer labor-cost multipliers (white paper Oct
 # 2026, sec 2.2): cost = multiplier x wage. Centers 1.25 (fringe benefits),
 # home-based helpers 1.1 (payroll tax), home-based owners 0.8 (self-employment
-# discount). On by default, both survey years; --no-stanford-wedges turns off.
+# discount). On by default, both survey years; --no-stanford-multipliers turns off.
 STANFORD_WAGE_MULTIPLIERS <- c(center = 1.25, hb_helper = 1.1, hb_owner = 0.8)
 
 

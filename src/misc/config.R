@@ -37,7 +37,7 @@ parse_args <- function() {
   slurm_year_index        <- NULL  # 1-based index into years vector
   fiscal_npv              <- FALSE # Requires Tax-Simulator data
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
-  disable_stanford_wedges <- FALSE # If TRUE, no Stanford labor-cost multipliers (STANFORD_WAGE_MULTIPLIERS)
+  disable_stanford_multipliers <- FALSE # If TRUE, no Stanford labor-cost multipliers (STANFORD_WAGE_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
   reference_interface     <- NULL  # If set, produce regression delta CSVs vs this prior run
   calib_target1_name      <- 'part_cost'  # First calibration target elasticity
@@ -183,8 +183,8 @@ parse_args <- function() {
     } else if (arg == '--no-price-wedge') {
       disable_price_wedge <- TRUE
       i <- i + 1
-    } else if (arg == '--no-stanford-wedges') {
-      disable_stanford_wedges <- TRUE
+    } else if (arg == '--no-stanford-multipliers') {
+      disable_stanford_multipliers <- TRUE
       i <- i + 1
     } else if (arg == '--no-employment-targeting') {
       disable_employment_targeting <- TRUE
@@ -227,7 +227,7 @@ parse_args <- function() {
     slurm_year_index        = slurm_year_index,
     fiscal_npv              = fiscal_npv,
     disable_price_wedge     = disable_price_wedge,
-    disable_stanford_wedges = disable_stanford_wedges,
+    disable_stanford_multipliers = disable_stanford_multipliers,
     disable_employment_targeting = disable_employment_targeting,
     reference_interface     = reference_interface,
     calib_target1_name      = calib_target1_name,
@@ -306,8 +306,6 @@ print_usage <- function() {
   cat('                              Pass the same value when reusing a run with -N, -A, or -C\n')
   cat('  --nsece-2024-options <list> Optional 2024 NSECE data treatments, comma-separated, or all\n')
   cat('                              (default: none). No effect with --nsece-year 2019.\n')
-  cat('                              hours:   impute work hours for parents whose calendar hours are\n')
-  cat('                                       missing, using their answer to "worked last week"\n')
   cat('                              weights: rake child weights (under 5) to the March 2024 CPS\n')
   cat('                                       mothers\' employment by family type\n')
   cat('                              supply:  drop 2024 posted rates at the 5th/95th percentile caps;\n')
@@ -316,7 +314,7 @@ print_usage <- function() {
   cat('                              Produces regression.csv per common scenario in totals/\n')
   cat('  --no-price-wedge            Disable price wedge heterogeneity (set all wedges to 1.0)\n')
   cat('                              Useful for testing or isolating price heterogeneity effects\n')
-  cat('  --no-stanford-wedges        Drop Stanford labor-cost multipliers (on by default: wage x1.25\n')
+  cat('  --no-stanford-multipliers   Drop Stanford labor-cost multipliers (on by default: wage x1.25\n')
   cat('                              at centers, x1.1 home-based helpers, x0.8 home-based owners)\n')
   cat('  --no-employment-targeting   Disable employment targeting in equilibrium solver\n')
   cat('                              Skips solving for employment-shift deltas\n')
@@ -607,7 +605,7 @@ save_run_metadata <- function() {
     slurm_year_index         = null_or_val(slurm_year_index),
     fiscal_npv               = fiscal_npv,
     disable_price_wedge      = exist_or_default('disable_price_wedge', FALSE),
-    disable_stanford_wedges  = exist_or_default('disable_stanford_wedges', FALSE),
+    disable_stanford_multipliers  = exist_or_default('disable_stanford_multipliers', FALSE),
     calib_target1_name       = exist_or_default('calib_target1_name', 'part_cost'),
     calib_target1_value      = if (exists('calib_target1_value') && !is.null(calib_target1_value)) calib_target1_value else 'default',
     calib_target2_name       = exist_or_default('calib_target2_name', 'hours_income'),

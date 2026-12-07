@@ -276,15 +276,16 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
     earnings_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'earnings_pc_choice')
     emtr_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'emtr')
-    agi_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'agi')
+    magi_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'magi')
     tax_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'total_tax')
 
     # Compute perturbation effects
     delta_earnings <- earnings_matrix * (wage_multiplier - 1)
     delta_total_tax <- compute_delta_tax(delta_earnings, earnings_matrix, emtr_matrix, tax_max)
 
-    # Net income = (agi + delta_earnings) - (tax + delta_tax) - ecec_cost
-    (agi_matrix + delta_earnings) - (tax_matrix + delta_total_tax) - ecec_cost_matrix
+    # Net income = (MAGI + delta_earnings) - (tax + delta_tax) - ecec_cost -- MAGI
+    # wage part gross, so gross earnings change enters it
+    (magi_matrix + delta_earnings) - (tax_matrix + delta_total_tax) - ecec_cost_matrix
   }
 
 
@@ -345,8 +346,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       child1_sector <- catalog$child1_market_sector_id
       child1_hours <- unname(hours_annual[catalog$child1_hours_choice])
 
-      # Wedge vectors by sector (length n_units)
-      # Sector 1 = Unpaid Center (wedge = 1, but price = 0 so cost = 0)
+      # Price wedge vectors by sector (length n_units)
+      # Sector 1 = Unpaid Center (price wedge = 1, but price = 0 so cost = 0)
       # Sector 2 = Low-Priced Center
       # Sector 3 = High-Priced Center
       # Sector 4 = Paid Home-Based
@@ -366,7 +367,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         if (length(cols) == 0) next
 
         wedge <- wedge_by_sector[[as.character(sector_id)]]
-        # cost = wedge x price x hours
+        # cost = price wedge x price x hours
         child1_cost_matrix[, cols] <- tcrossprod(wedge * P_sector, child1_hours[cols])
       }
 
@@ -422,15 +423,15 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     }
 
     net_income_matrix <- {
-      agi_matrix <- build_matrix_by_employment(pu_subset, catalog, 'agi')
+      magi_matrix <- build_matrix_by_employment(pu_subset, catalog, 'magi')
       taxes_matrix <- build_matrix_by_employment(pu_subset, catalog, 'total_tax')
-      agi_matrix - taxes_matrix - ecec_cost_matrix
+      magi_matrix - taxes_matrix - ecec_cost_matrix
     }
 
     Y_matrix <- {
-      agi_matrix_y <- build_matrix_by_employment(pu_subset, catalog, 'agi')
+      magi_matrix_y <- build_matrix_by_employment(pu_subset, catalog, 'magi')
       taxes_matrix_y <- build_matrix_by_employment(pu_subset, catalog, 'total_tax')
-      agi_matrix_y - taxes_matrix_y
+      magi_matrix_y - taxes_matrix_y
     }
 
     net_income_perturbed_matrix <- build_perturbed_net_income(
@@ -440,13 +441,13 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     Y_perturbed_matrix <- {
       earnings_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'earnings_pc_choice')
       emtr_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'emtr')
-      agi_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'agi')
+      magi_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'magi')
       tax_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'total_tax')
 
       delta_earnings_yp <- earnings_matrix_yp * (wage_perturbation - 1)
       delta_total_tax_yp <- compute_delta_tax(delta_earnings_yp, earnings_matrix_yp, emtr_matrix_yp, tax_max)
 
-      (agi_matrix_yp + delta_earnings_yp) - (tax_matrix_yp + delta_total_tax_yp)
+      (magi_matrix_yp + delta_earnings_yp) - (tax_matrix_yp + delta_total_tax_yp)
     }
 
     prob_matrix <- {
@@ -1913,6 +1914,9 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       calculate_taxes_with_donors(donor_pool, wage_thresholds, tax_max_2019) %>%
       mutate(
         agi = agi1 + replace_na(agi2, 0),
+        # Utility income: MAGI (AGI + pre-tax deductions + nontaxable interest,
+        # pensions, Social Security); ACS files before 2026-12-04 lack it -> AGI
+        magi = if ('magi1' %in% names(.)) magi1 + replace_na(magi2, 0) else agi,
         total_tax = liab_iit + liab_payroll,
         # Primary caregiver's EMTR and earnings for wage perturbation
         emtr = if_else(primary_caregiver == 1 | is.na(emtr2), emtr1, emtr2),
@@ -1972,7 +1976,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
                       starts_with('child_id.'), starts_with('child_age.'),
                       starts_with('child_weight.')),
           names_from = employment_choice,
-          values_from = c(agi, total_tax, p_employment, emtr, earnings_pc_choice, hours_pc, weeks_pc),
+          values_from = c(agi, magi, total_tax, p_employment, emtr, earnings_pc_choice, hours_pc, weeks_pc),
           names_sep = '.'
         )
     }
