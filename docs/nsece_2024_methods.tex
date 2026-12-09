@@ -1,0 +1,556 @@
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,topsep=3pt,parsep=0pt}
+\newcommand{\w}[1]{\text{#1}}
+\setlength{\emergencystretch}{3em}
+\pdfinfo{ /Author (Anna Rachwalski) /Title (How the ECEC Model Builds Its Inputs) }
+
+\title{How the ECEC Model Builds Its Inputs}
+\author{Anna Rachwalski}
+\date{Updated December 9, 2026}
+
+\begin{document}
+\maketitle
+
+\section{Motivation}
+
+\begin{itemize}
+  \item The published ECEC model is built on the 2019 National Survey of Early Care and Education (NSECE) and the 2019 American Community Survey (ACS).
+  \item The 2024 NSECE is now available. The 2024 survey changed how it:
+  \begin{itemize}
+    \item records care in a typical week
+    \item classifies some organized activities
+    \item reports censored prices
+    \item treats public school programs whose data come from administrative records.
+  \end{itemize}
+  \item The Census Bureau and IPUMS have not released tax units for the 2024 ACS, so the model needed a different source of tax returns.
+  \item We also found places where the published model measured the same concept differently in the NSECE and the ACS, or dropped observations that it could have kept. We changed those rules for both years, so the 2019 version of the model also differs from the published model.
+\end{itemize}
+
+\section{Source Data Updates}
+
+\subsection{Survey Years and the Base Year}
+
+\begin{itemize}
+  \item The model pairs the 2019 NSECE with the 2019 ACS or the 2024 NSECE with the 2024 ACS.
+  \item The ACS year is the \emph{base year}. Incomes are measured in that year's dollars, and the projections start from it.
+\end{itemize}
+
+\subsection{Harmonizing the 2024 NSECE}
+
+\begin{itemize}
+  \item We \emph{harmonize} the 2024 survey with the 2019 survey so that each variable measures the same thing in both years.
+  \item Where only the code differs, we use the 2019 code. Where the definition differs, we follow the 2024 definition, as the Office of Planning, Research, and Evaluation (OPRE), which sponsors the NSECE, does.
+  \item The 2024 files use the 2019 variable names with the year digit changed from 9 to 4. We rename those variables.
+  \item We recode the 2024 codes for ``skipped'' and ``don't know'' to the 2019 codes.
+  \item In 2019, a center rate code of $-8$ indicates that no family pays. In 2024, it identifies a center whose record comes from administrative data. For 2024, we classify a center as free only if it reports that no family pays.
+  \item The 2024 file lists up to 13 household members and 15 providers, compared with 9 and 14 in 2019. The code now reads any number of either.
+\end{itemize}
+
+\subsection{Tax Units and Income}
+
+\begin{itemize}
+  \item A \emph{tax unit} is the group of people who file one tax return. \emph{Adjusted gross income} (AGI) is the income reported on that return before deductions.
+  \item The published model obtained tax units and AGI from the Census Bureau and IPUMS, which have not released them for 2024.
+  \item Both years now use John Iselin's Affordability-Index files, which construct a tax return for every ACS household by matching it to returns in the Internal Revenue Service's Public Use File (PUF). We use the most recent version (as of 12/9, V10).
+  \item V10 adds two filing rules. A married couple who live together may file two separate returns. A married person whose spouse lives elsewhere may file a joint return with that spouse.
+  \item Each tax unit now takes the filing status of its return in these files (previously ACS marital status). A unit with no return keeps the rule based on marital status.
+  \item The model keeps a married couple who file separately in one tax unit and adds the AGI of their two returns. The couple takes tax rates from joint returns of similar AGI and cannot claim the child and dependent care tax credit (CDCTC), as under the law.
+  \item The files also let a married couple who live together file two unmarried returns, one as single and one as single or head of household (about 6 percent of these couples). The model keeps such a couple in one tax unit, adds the AGI of their two returns, and treats the unit as a joint filer. A single or head-of-household status would match the income of two people to tax returns of one.
+  \item The tax returns that give tax rates no longer include separate returns. No unit in the model is a separate filer, so these returns could only be matched to single parents, who would then lose the earned income tax credit in their tax rates.
+  \item Each model run checks that the tax files still come from his most recent run. The run stops if any of his files has changed since the tax files were built.
+  \item The files contain five \emph{implicates}, five equally likely random draws of each household's return. We use the first, which keeps each family's AGI and tax rates on the same return.
+\end{itemize}
+
+\section{Data Processing Updates}
+
+\subsection{The Primary Caregiver}
+
+\begin{itemize}
+  \item The model's care choices depend on the employment of the child's \emph{primary caregiver}.
+  \item The published model defined the caregiver as the mother in the ACS but as the survey respondent in the NSECE.
+  \item Both surveys now use the same rule:
+\end{itemize}
+\begin{equation*}
+  \w{primary caregiver} = \begin{cases}
+    \w{the mother} & \w{in a mother--father couple} \\
+    \w{the parent who works fewer hours} & \w{in a same-sex couple} \\
+    \w{the only parent} & \w{in a one-parent family}
+  \end{cases}
+\end{equation*}
+
+\subsection{Point-in-Time Employment}
+
+\begin{itemize}
+  \item The published model measured whether a parent works differently in the two surveys:
+  \begin{itemize}
+    \item In the NSECE, a parent worked if the parent had any hours on the survey's calendar for the previous week. That calendar also records school, training, and commuting, so a parent in school counted as working.
+    \item In the ACS, a parent worked if the parent reported usual weekly hours of work in the past 12 months. A parent who worked at any time in the past year counted as working.
+  \end{itemize}
+  \item Both surveys now use one \emph{point-in-time} definition: a parent works if the parent did paid work in the week before the survey.
+  \begin{itemize}
+    \item In the NSECE, the answer comes from question D1a, ``Last week, did you do any work for pay?'' If D1a is missing, we use the calendar as before.
+    \item In the ACS, the answer comes from the variable EMPSTATD: at work in the survey week as a civilian (code 10) or in the armed forces (code 14).
+  \end{itemize}
+  \item A parent who has a job but was absent from it that week does not work under this definition, in both surveys.
+  \item The definition decides only whether a parent works. Hours come from the NSECE calendar and from usual weekly hours in the ACS, because the ACS has no question on hours in the survey week.
+\end{itemize}
+
+\subsection{The Work Line}
+
+\begin{itemize}
+  \item The model gives the caregiver three employment choices: not working, working part time, and working full time.
+  \item The \emph{work line} is the number of weekly hours that separates part-time from full-time work. In the ACS, the line remains at 35 hours.
+  \item Most working caregivers in the ACS report exactly 40 hours, while NSECE responses are more dispersed. A 35-hour line classifies a larger share of NSECE caregivers as part time.
+  \item We lower the NSECE line until its share of part-time caregivers equals the ACS share below 35 hours:
+\end{itemize}
+\begin{equation*}
+  \w{NSECE work line} = \begin{cases} 26 \w{ hours} & \w{in 2019} \\ 28 \w{ hours} & \w{in 2024} \end{cases}
+\end{equation*}
+
+\subsection{The Family Sample}
+
+\begin{itemize}
+  \item The ACS sample now includes families with a parent under age 18, as the NSECE sample does.
+  \item About 4 percent of young children live with no parent, most of them with grandparents. The published model excluded those children.
+  \item Each now receives a caregiver: a grandparent who reports being responsible for the child (the ACS variable GCRESPON) or, if there is none, the head of the household.
+  \item The caregiver's employment is held at its observed value. Only the child's care responds to prices and policy.
+\end{itemize}
+
+\subsection{Unknown Costs}
+
+\begin{itemize}
+  \item When a family did not know or declined to report what it pays for care, the published model treated the care as free.
+  \item The cost is now recorded as missing. The arrangement receives no care type, so the care forest does not train on it.
+\end{itemize}
+
+\subsection{The Price Cut}
+
+\begin{itemize}
+  \item The model divides paid center care into \emph{low-priced} and \emph{high-priced} sectors at a \emph{price cut}. An arrangement is low-priced if its hourly price is below the cut and high-priced otherwise:
+\end{itemize}
+\begin{gather*}
+  \w{hourly price} = \frac{\w{weekly cost}}{\w{weekly hours}} \\
+  \w{price cut} = \w{weighted median hourly price of paid center care for children under 5}
+\end{gather*}
+\begin{itemize}
+  \item The \emph{weighted median} is the price below which half of children fall when each child is counted by its \emph{survey weight}, the number of children in the population that the child represents.
+  \item The published model fixed the cut at \$4.75.
+  \item The cut is now calculated for each year after all other adjustments: \$4.98 in 2019 and \$6.86 in 2024.
+\end{itemize}
+
+\subsection{Implausible Posted Prices}
+
+\begin{itemize}
+  \item We set a center's weekly price for an age group to missing if it is negative or exceeds the \emph{weekly-rate cap} of \$2,000. Prices above the cap are mostly monthly or annual amounts entered as weekly ones.
+  \item In 2019, the published model treated centers that did not know whether families pay as free. Their prices are now missing, as in 2024.
+\end{itemize}
+
+\subsection{The Home-Based Price}
+
+\begin{itemize}
+  \item The published model calculated the home-based price as the average of each family's hourly price. A small number of short arrangements with very high hourly prices raise that average.
+  \item The price is now a \emph{ratio of totals}:
+\end{itemize}
+\begin{equation*}
+  \w{home-based price} = \frac{\w{total paid for home-based care}}{\w{total hours of home-based care}}
+\end{equation*}
+
+\subsection{Administrative-Data Centers}
+
+\begin{itemize}
+  \item About a thousand centers in the 2024 provider survey (483 in 2019) are public school programs whose data come from administrative records rather than interviews.
+  \item Those \emph{administrative-data centers} have no wage or classroom data, and the 2024 file withholds their prices.
+  \item The published model placed the free programs in the free-center sector with no staff and excluded the paying programs.
+  \item Free programs now join the free-center sector with their own staff counts.
+  \item Paying programs are divided between the low-priced and high-priced sectors in the same proportions as interviewed public school programs that charge fees: 72 and 28 percent in 2024, and 85 and 15 percent in 2019.
+  \item Their staff are divided between workers with and without a bachelor's degree (BA) in the proportions observed among interviewed public school staff.
+  \item In 2024, the share of each program's children in full-time care comes from a random forest estimated on interviewed centers. It uses whether the program offers full-day care, part-day care, or both, its enrollment, its funding sources, and local poverty, density, and region.
+\end{itemize}
+
+\subsection{Home-Based Staffing}
+
+\begin{itemize}
+  \item The published model summed home-based providers without their survey weights, so home-based care made up a very small share of the workforce.
+  \item Each provider is now counted by its weight.
+  \item Staff are counted in \emph{full-time equivalents} (FTEs), on the basis of hours rather than number of workers. A helper who works 20 hours a week counts as half of a full-time worker:
+\end{itemize}
+\begin{equation*}
+  \w{FTEs} = \frac{\w{owner's hours} + \w{each helper's hours}}{40}
+\end{equation*}
+\begin{itemize}
+  \item When a provider does not report the owner's hours or the helpers' hours, a weighted regression predicts them from the provider's other answers: enrollment, paid children, number of helpers, staff characteristics, hours of operation, revenue, region, and urban density. The prediction is limited to 0 to 60 hours.
+\end{itemize}
+
+\subsection{Staffing, Labor Costs, and the Residual}
+
+\begin{itemize}
+  \item Each sector $s$ has a staffing requirement $\ell_{s,j}$, the staff-hours of worker type $j$ per child-hour of care. Worker type $j$ is either staff without a BA or staff with one.
+  \item All centers pay the same wage $w_j$ to each worker type.
+  \item A worker costs an employer more than the worker's wage because of benefits and payroll taxes. Following the Stanford Childcare Model, we apply a \emph{labor-cost multiplier} $m_{s,j}$. The labor cost per child-hour in sector $s$ is:
+\end{itemize}
+\begin{equation*}
+  c_s = \sum_j \ell_{s,j} \times m_{s,j} \times w_j
+\end{equation*}
+\begin{itemize}
+  \item The multiplier is 1.25 for centers (benefits), 1.1 for home-based helpers (payroll taxes), and 0.8 for home-based owners (who are self-employed).
+  \item The \emph{residual} $\delta_s$ is the portion of the price that does not pay staff, such as rent and profit. $P_s$ is the sector's base-year price:
+\end{itemize}
+\begin{equation*}
+  \delta_s = P_s - c_s
+\end{equation*}
+\begin{itemize}
+  \item The multipliers raise $c_s$ and lower $\delta_s$ by the same amount, so base-year prices are unchanged.
+  \item The option \texttt{--no-stanford-multipliers} sets every multiplier to 1.
+  \item The starting workforce of each worker type, $L_{0,j}$, sums the staffing requirement times the annual hours of care $H_s$ over sectors:
+\end{itemize}
+\begin{equation*}
+  L_{0,j} = \sum_s \ell_{s,j} \times H_s
+\end{equation*}
+
+\subsection{Other Household Changes}
+
+\begin{itemize}
+  \item A household that did not report its size is assigned the number of people listed in it.
+  \item Families with the same income now share the average income rank of their group rather than the lowest.
+\end{itemize}
+
+\section{Updates to Imputation}
+
+\subsection{The Care Forest}
+
+\begin{itemize}
+  \item The model assigns care to ACS families with a \emph{care forest} estimated on NSECE families. A care forest is a \emph{random forest}: it grows many decision trees, each of which splits the sample into small groups (\emph{leaves}) of similar families, and averages their predictions.
+  \item For a family with characteristics $x$, the probability of care class $k$ is the average, over the $B$ trees, of the share of NSECE families in the same leaf as $x$ that chose class $k$:
+\end{itemize}
+\begin{equation*}
+  \hat{p}_k(x) = \frac{1}{B} \sum_{b=1}^{B} \frac{\w{NSECE families in leaf } \lambda_b(x) \w{ with class } k}{\w{NSECE families in leaf } \lambda_b(x)}
+\end{equation*}
+\begin{itemize}
+  \item $\lambda_b(x)$ is the leaf of tree $b$ that contains $x$. A care class combines the type of care with the caregiver's employment choice.
+  \item The model estimates four forests, one for each combination of one or two children with one or two parents.
+  \item Each forest has $B = 500$ trees and is grown on 50,000 records drawn with replacement from NSECE families in proportion to their survey weights. Each split tries every characteristic, and a group of fewer than 10 records is not split further. These are the settings of the published model.
+  \item The characteristics $x$ are the children's ages and sexes, the family's income percentile, household size, region, the caregiver's employment choice, the parents' ages, the parent's sex in one-parent families, and whether a two-child family has three or more children.
+  \item Two changes affect the forest:
+  \begin{itemize}
+    \item It uses the ages of the caregiver and the caregiver's partner (a change made by John Ricco), rather than the ages of ``parent 1'' and ``parent 2,'' who are different people in the two surveys.
+    \item It includes an indicator for whether a grandparent lives in the household.
+  \end{itemize}
+  \item Children who live with no parent are not assigned care by a forest. Their care is drawn from the care of NSECE children who also live with no parent, depending on whether the caregiver works.
+  \item Two such children in the same household often share the same care. We assign them the same care at the \emph{sibling tie rate}, the rate at which siblings in the NSECE share the same arrangement.
+\end{itemize}
+
+\subsection{Parents' Sex}
+
+\begin{itemize}
+  \item The caregiver rule requires knowing which parent is the mother, but the public NSECE file reports only the respondent's sex.
+  \item For other parents, we infer sex from whether the child's mother lives in the household and from the number of mothers and fathers the household reports:
+  \begin{itemize}
+    \item If the child's mother does not live in the household, the parent is the father.
+    \item If the child's mother lives in the household and the child has one parent, that parent is the mother.
+    \item In two-parent couples in which neither parent answered the survey, a random forest predicts which parent is the mother.
+  \end{itemize}
+  \item The forest is estimated on couples whose sexes are known, with each couple entered in both orders. It uses the parents' ages and age gap, which parent works more hours, each parent's hours, whether each worked last week, each parent's wage, household income, and region.
+  \item The more likely parent is assigned as the mother.
+  \item The published model dropped those families. They are now included.
+\end{itemize}
+
+\subsection{Missing Work Hours}
+
+\begin{itemize}
+  \item In 2024, when either parent's weekly calendar is incomplete, the survey sets both parents' hours to missing. The published model treated those parents as not working.
+  \item A parent who did no paid work in the previous week now receives 0 hours.
+  \item A parent who worked and has a 2024 adult calendar receives the hours recorded on that calendar. Each gap in it is filled with the parent's usual work pattern at that time of day.
+  \item Any other parent who worked receives the hours predicted by a random forest estimated on parents who worked and reported hours. It uses earner rank (first or second earner), the child's hours of care, household income and its quintile, the parent's wage, age, and sex, the child's age, the number of parents, poverty status, region, and urban density.
+  \item The forest has 500 trees. A group of fewer than 10 parents is not split further.
+\end{itemize}
+
+\subsection{Hours of Care in a Usual Week}
+
+\begin{itemize}
+  \item In 2019, nearly every family completed a calendar for the week before the interview. In 2024, most families interviewed in June or later described a typical week instead. We keep each child's care as the family reported it in both years.
+  \item In both surveys, a regular provider who gave no care in the calendar week (or a typical-week provider with no hours listed) shows 0 hours. The published model counted such a child as receiving no care.
+  \item Those arrangements now receive hours by \emph{predictive mean matching}.
+  \item A regression forest predicts each arrangement's weekly hours from the type of care, the payment, the child's age and other care, the parents' work hours, poverty status, region, and other characteristics. The prediction for arrangement $i$ is:
+\end{itemize}
+\begin{equation*}
+  \hat{h}_i = \frac{1}{|O_i|} \sum_{b \in O_i} \w{mean reported hours in leaf } \lambda_b(x_i)
+\end{equation*}
+\begin{itemize}
+  \item $O_i$ is the set of trees grown without arrangement $i$. Each prediction is \emph{out of bag}, so the forest cannot reproduce an answer it has already seen.
+  \item The forest has 500 trees. A group of fewer than 10 arrangements is not split further.
+  \item The arrangement takes the reported hours of one of the 5 arrangements with reported hours whose predictions are closest to its own, chosen at random (seed 1124):
+\end{itemize}
+\begin{equation*}
+  h_i = h_d, \qquad d \w{ drawn from the 5 donors with the smallest } |\hat{h}_d - \hat{h}_i|
+\end{equation*}
+\begin{itemize}
+  \item Because each arrangement receives hours that another family actually reported, the distribution of hours keeps the spread observed in the data.
+\end{itemize}
+
+\subsection{Recoding 2019 Care Types}
+
+\begin{itemize}
+  \item The 2024 survey added a question, C17, that moved some arrangements from type 5 (``other organized activity'') to type 4 (``center'').
+  \item The 2019 survey has no such question. The \emph{C17 recode} reclassifies some 2019 children to match the 2024 coding.
+  \item OPRE reports that the new coding raises center use by 7.2 percent among children under age 3 and by 8.7 percent among children ages 3 to 5.
+  \item Part of that increase comes from Head Start and public prekindergarten, which the 2019 survey already classifies as center care. We reduce the increases accordingly:
+\end{itemize}
+\begin{equation*}
+  \w{factor} = 1 + \w{OPRE increase} \times \frac{\w{2024 increase excluding Head Start and pre-K}}{\w{total 2024 increase}} = \begin{cases} 1.058 & \w{under age 3} \\ 1.082 & \w{ages 3 to 5} \end{cases}
+\end{equation*}
+\begin{itemize}
+  \item A child is eligible to move if the child has a type 5 arrangement and no center arrangement.
+  \item \emph{Logit calibration} assigns each eligible child a probability of moving:
+\end{itemize}
+\begin{equation*}
+  p = \frac{1}{1 + e^{-(a + b_1 z_1 + \cdots + b_k z_k)}}
+\end{equation*}
+\begin{itemize}
+  \item The $z$ variables are the child's weekly hours group, whether the family pays for care, and household income.
+  \item We solve for $a$ and the $b$ coefficients so that:
+  \begin{itemize}
+    \item the expected number of children moved equals $(\w{factor} - 1) \times \w{children in center care}$
+    \item the moved children match, on average in each $z$, the 2024 children whom C17 reclassified.
+  \end{itemize}
+  \item A \emph{priority draw} then selects the children. Each child receives a random number $u$ between 0 and 1 (seed 76). Children are ordered by $-\ln(u)/p$, so a child with a higher probability tends to come earlier.
+  \item We take children in that order until center use rises by exactly the factor.
+  \item The selected children's type 5 arrangements become type 4 and are priced like any other center arrangement.
+\end{itemize}
+
+\subsection{Censored Prices}
+
+\begin{itemize}
+  \item To protect respondents' privacy, the survey \emph{censors} the lowest 5 percent and the highest 5 percent of posted prices.
+  \item The 2019 file deletes those prices. The 2024 file replaces each one with the \emph{cutoff}, the value at which the censored range begins.
+  \item The published model dropped censored prices, which understated the variation in prices.
+  \item Each censored price now receives the average price of centers beyond the cutoff.
+  \item We calculate that average from a \emph{lognormal} distribution, which assumes that the logarithms of prices follow a normal (bell-shaped) distribution with mean $\mu$ and standard deviation $\sigma$. That distribution fits the reported prices closely.
+  \item The average price above a high cutoff $c_H$ and below a low cutoff $c_L$ is:
+\end{itemize}
+\begin{align*}
+  \w{average above } c_H &= e^{\mu + \sigma^2/2}\, \frac{1 - \Phi(z_H - \sigma)}{1 - \Phi(z_H)} \\
+  \w{average below } c_L &= e^{\mu + \sigma^2/2}\, \frac{\Phi(z_L - \sigma)}{\Phi(z_L)}
+\end{align*}
+\begin{itemize}
+  \item $z = (\ln c - \mu)/\sigma$, and $\Phi$ is the share of a standard normal distribution below a given value.
+  \item In 2024, the cutoffs are known. We use a \emph{Tobit} model, which finds the $\mu$ and $\sigma$ that best account for both the reported prices and the number of prices beyond each cutoff.
+  \item In 2019, the cutoffs are not known, and the file does not indicate whether a censored price was low or high:
+  \begin{itemize}
+    \item A logit model estimated on the 2024 censored prices predicts which side each 2019 price was on. It uses the center's characteristics, region, urban density, the price's age group, and the center's prices for other age groups.
+    \item Each tail's share of the censored prices is the weighted sum of the logit model's probabilities for that side.
+    \item We fit the distribution to the reported prices with those tail shares, and set the cutoffs where the distribution places them.
+  \end{itemize}
+\end{itemize}
+
+\subsection{Staffing at Administrative-Data Centers}
+
+\begin{itemize}
+  \item In 2024, the survey estimated most staff counts at administrative-data centers itself, often by applying a uniform 0.11 staff per child.
+  \item We \emph{refit} those counts with a random forest that predicts the logarithm of staff per child from the programs with reported counts. It uses enrollment, funding sources, and local poverty and density.
+  \item Larger programs require fewer staff per child, which the uniform rate did not capture.
+  \item The forest has 500 trees (seed 1117). Each split tries half of the predictors, and a group of fewer than 5 programs is not split further.
+  \item Because the forest predicts in logarithms, converting its predictions back to staff counts would understate staffing on average. A \emph{smearing} factor $S$ corrects that bias:
+\end{itemize}
+\begin{equation*}
+  \w{staff}_i = \w{children}_i \times e^{\hat{y}_i} \times S, \qquad S = \frac{\sum_r \omega_r\, e^{y_r - \hat{y}_r}}{\sum_r \omega_r}
+\end{equation*}
+\begin{itemize}
+  \item $\hat{y}_i$ is the predicted log staff per child for program $i$.
+  \item $y_r$ is the reported log staff per child for a program $r$ with a reported count, $\hat{y}_r$ is its out-of-bag prediction, and $\omega_r$ is its survey weight.
+\end{itemize}
+
+\subsection{Center Enrollment, Full-Time Shares, and Price Classes}
+
+\begin{itemize}
+  \item The provider survey reports each center's enrollment, its share of children in full-time care, and its price for each age group. Some of those items are missing.
+  \item In 2024, 55 interviewed centers report no enrollment for any age and no total. Their total enrollment of children under 6 is predicted by a weighted regression of its logarithm on the center's funding sources, region, local poverty and density, sponsor, and whether it is a public school program, with a smearing factor as for staffing. The predicted total is split across age groups in the weighted age shares of responding centers with the same sponsor, or of all responding centers if fewer than 30 share the sponsor. Centers that report a total keep 0 for the ages they left blank, because the ages they did report already add to that total.
+  \item In 2024, when a center does not report the full-time share for an age, a weighted regression predicts it from whether the center is a public school program or for profit, its Head Start and prekindergarten funding, region, urban density, its enrollment at that age, and its full-time shares at other ages.
+  \item When a center enrolls children of an age but reports no price for it, the published model dropped those children from every sector. Those children are 15 percent of enrolled children in 2019 and 13 percent in 2024. They are now placed in the low-priced and high-priced sectors in the proportions of the center's other priced ages. If the center has no other priced age, a random forest predicts the proportions from the center's characteristics.
+\end{itemize}
+
+\section{Updates to Tax-Simulator Linkage}
+
+\subsection{Modified AGI}
+
+\begin{itemize}
+  \item AGI excludes some resources that a family has but does not pay tax on, such as retirement contributions deducted from a paycheck.
+  \item The family's utility and the policies' income tests now use \emph{modified AGI} (MAGI):
+\end{itemize}
+\begin{align*}
+  \w{MAGI} = \w{AGI} &+ \w{pre-tax retirement and health payments} \\
+  &+ \w{tax-exempt interest, pensions, and Social Security}
+\end{align*}
+\begin{itemize}
+  \item The child care tax credit and the tax match continue to use AGI, because the law defines them in terms of AGI.
+  \item The policies' income tests divide a family's MAGI by a median income, so the median is now on MAGI too. The tax donors carry AGI only, so the model converts their median with the ACS tax units of the same size:
+\end{itemize}
+\begin{equation*}
+  \w{median} = \w{median donor AGI} \times \frac{\w{median MAGI of ACS tax units}}{\w{median AGI of ACS tax units}}
+\end{equation*}
+\begin{itemize}
+  \item Each median is weighted and taken over four-person filing units. On the full sample, the ratio is 1.11 in both years (1.108 in 2019 and 1.108 in 2024).
+\end{itemize}
+
+\subsection{Income Under Other Employment Choices}
+
+\begin{itemize}
+  \item The data show a family's income only under the employment choice the caregiver made. For each other choice $c$, the model adds to the family's observed income the change that the caregiver's earnings would cause:
+\end{itemize}
+\begin{equation*}
+  \w{MAGI}_c = \w{observed MAGI} + \Delta\w{MAGI}_c, \qquad \w{AGI}_c = \w{observed AGI} + \Delta\w{AGI}_c
+\end{equation*}
+\begin{itemize}
+  \item The caregiver's earnings under choice $c$ equal the caregiver's hourly pay multiplied by predicted weekly hours $\hat{h}_c$ and weeks $\hat{n}_c$:
+\end{itemize}
+\begin{equation*}
+  E_c = \w{hourly pay} \times \hat{h}_c \times \hat{n}_c
+\end{equation*}
+\begin{itemize}
+  \item For part-time and full-time work, random forests estimated on primary caregivers of parent units who chose $c$ predict the hours and weeks, one forest for each. They use the caregiver's age, sex, education, marital status, race, ethnicity, and wage, the partner's hours and earnings, the number and ages of the children, household income and size, and region. A predictor that is missing for a family takes the weighted median (or most common value) of the estimation sample. Weekly hours are at least 0, and weeks are between 0 and 52. Each forest has 1,000 trees, each split tries every predictor, and a group of fewer than 5 caregivers is not split further.
+  \item For the choice the caregiver made, $\hat{h}_c$ and $\hat{n}_c$ are the caregiver's own reported hours and weeks.
+\end{itemize}
+\begin{itemize}
+  \item Earnings are split into wages $W_c$ and self-employment income $S_c$ in the same proportions as the caregiver's observed earnings.
+  \item MAGI includes pre-tax retirement and health payments, so it changes by the full change in earnings:
+\end{itemize}
+\begin{equation*}
+  \Delta\w{MAGI}_c = s_W \times \Delta W_c + s_E \times \Delta S_c
+\end{equation*}
+\begin{itemize}
+  \item The \emph{reference-period scalars} $s_W$ and $s_E$ convert ACS income to the calendar year that John Iselin's returns describe. ACS income covers the 12 months before the interview and therefore lags the calendar year by about six months. The scalars equal 1.0236 for wages and 1.0212 for self-employment income in 2019, and 1.0276 and 1.0264 in 2024.
+  \item AGI excludes those payments, so it changes by the change in \emph{Box 1 wages}, the taxable wages reported in Box 1 of Form W-2. Box 1 wages are calculated with John Iselin's \emph{Box 1 rule}:
+\end{itemize}
+\begin{equation*}
+  \w{Box 1 wages} = \max\!\left(\frac{\w{wages}}{1 + \w{deferral rate}} - \w{health premium},\ 0\right)
+\end{equation*}
+\begin{itemize}
+  \item The \emph{deferral rate} is pre-tax retirement saving per dollar of Box 1 wages, by wage range, from the Internal Revenue Service's Statistics of Income (SOI) study of Forms W-2.
+  \item The \emph{health premium} is the tax unit's pre-tax health insurance payment, assigned to the unit's highest earner and capped at 25 percent of that person's wages.
+  \item The change in AGI is:
+\end{itemize}
+\begin{equation*}
+  \Delta\w{AGI}_c = k \times s_W \times \Delta\w{Box 1 wages}_c + s_E \times \Delta S_c, \qquad k = \frac{\w{wages in John Iselin's AGI}}{\w{Box 1 wages from the ACS}}
+\end{equation*}
+\begin{itemize}
+  \item The ratio $k$ makes the change consistent with the wages on the family's return in John Iselin's files.
+  \item Both changes equal 0 under the choice the caregiver made and for a caregiver who is not on a filed return.
+  \item The published model changed AGI by the full change in earnings, which overstated the increase in AGI when a parent works more.
+\end{itemize}
+
+\subsection{Tax Donors and Taxes}
+
+\begin{itemize}
+  \item Each family's tax rates come from a \emph{tax donor}, a tax return assigned to the family.
+  \item The donor is now the family's own return from John Iselin's files, run through Tax-Simulator with the child care credit turned off, because the model calculates that credit itself.
+  \item A family's taxes are:
+\end{itemize}
+\begin{gather*}
+  \w{income tax} = \w{average tax rate} \times \w{AGI} + \w{EMTR} \times \Delta\w{AGI} \\
+  \w{payroll tax} = 7.65\% \times \w{earnings, with the Social Security portion capped}
+\end{gather*}
+\begin{itemize}
+  \item The \emph{effective marginal tax rate} (EMTR) is the tax on an additional dollar of income.
+\end{itemize}
+
+\section{Updates to Calibration and Simulation}
+
+\subsection{Calibration}
+
+\begin{itemize}
+  \item Each family chooses among options $c$, each a combination of the caregiver's employment and the children's care. Option $c$ has \emph{utility} $V_c + \alpha_c$, where $V_c$ is the value of the family's income net of taxes and care costs and $\alpha_c$ is a preference term. The family chooses $c$ with probability:
+\end{itemize}
+\begin{equation*}
+  \Pr(c) = \frac{e^{V_c + \alpha_c}}{\sum_{c'} e^{V_{c'} + \alpha_{c'}}}
+\end{equation*}
+\begin{itemize}
+  \item \emph{Calibration} sets the preference terms so that each family's probabilities reproduce its observed and forest-predicted choices. $\hat{p}_k$ is the care forest's probability of the care class in option $c$:
+\end{itemize}
+\begin{equation*}
+  \alpha_c = \ln p_{0,c} - V_c, \qquad p_{0,c} = \w{employment probability} \times \hat{p}_k
+\end{equation*}
+\begin{itemize}
+  \item The employment probability comes from a random forest estimated on ACS caregivers, with the settings of the published model.
+  \item Calibration also sets the parameters of $V$ so that the model matches the targeted \emph{elasticities}, the percentage change in a choice that results from a 1 percent change in the cost of care or in income.
+  \item Income in $V$ is now MAGI rather than AGI.
+  \item When calibration simulates a 1 percent wage increase, AGI and MAGI change by the rules for other employment choices, expressed as two shares:
+\end{itemize}
+\begin{equation*}
+  \Delta\w{AGI} = \w{AGI wage share} \times \Delta E, \qquad \Delta\w{MAGI} = \w{MAGI wage share} \times \Delta E
+\end{equation*}
+\begin{itemize}
+  \item Income tax applies only to the change in AGI.
+\end{itemize}
+
+\subsection{Wages in Simulation}
+
+\begin{itemize}
+  \item In each simulation year, families' choices determine the hours of care $Q_s$ demanded in each sector, and those hours determine the labor demanded of each worker type:
+\end{itemize}
+\begin{equation*}
+  L_j = \sum_s \ell_{s,j} \times Q_s
+\end{equation*}
+\begin{itemize}
+  \item The wage of each worker type rises with the labor demanded relative to the starting workforce:
+\end{itemize}
+\begin{equation*}
+  w_j = w_{0,j} \times g_t \times \left(\frac{L_j}{L_{0,j}}\right)^{1/e_j}
+\end{equation*}
+\begin{itemize}
+  \item $w_{0,j}$ is the base-year wage, and $g_t$ is the projected growth of nominal wages through year $t$.
+  \item $e_j$ is the elasticity of labor supply: 4 for staff without a BA and 2 for staff with one. A larger $e_j$ means that more workers enter the field for a given wage increase, so the wage rises less.
+  \item Prices are in equilibrium when each sector's price covers its labor cost plus its residual, grown with the consumer price index (CPI):
+\end{itemize}
+\begin{equation*}
+  P_s - c_s(w) = \delta_s \times \w{CPI growth}
+\end{equation*}
+\begin{itemize}
+  \item That structure is unchanged from the published model.
+\end{itemize}
+
+\subsection{Income Growth}
+
+\begin{itemize}
+  \item In each projection year, earnings and the income differences between employment choices grow with wages.
+  \item A family's AGI and MAGI grow with gross domestic product (GDP) per person.
+  \item The AGI and MAGI of ACS tax units, which set the ratio of MAGI to AGI for the median income, grow with wages. Household income grows with the CPI.
+  \item The published model held AGI at base-year values, so a family in 2030 faced 2030 tax brackets with 2024 income.
+\end{itemize}
+
+\subsection{Other Simulation Changes}
+
+\begin{itemize}
+  \item Wage subsidies specified in dollars grow with wages from the year their dollars are stated in. A dollar subsidy must state that year, and the model stops if it does not.
+  \item The poverty measure uses the change in parents' earnings rather than the change in AGI.
+  \item Each family's \emph{price wedge} is drawn from a quantile regression forest trained on NSECE prices. Training that forest now uses its own seed (the model's base seed plus 6). A small change elsewhere in the model no longer changes the forest and, with it, every family's price.
+\end{itemize}
+
+\section{Results}
+
+% Tables in tables/ are generated from the run outputs (update.sh, make_memo_tables.R) -- do not edit by hand.
+The published model is the model on main (commit 62763a2) with the 2019 NSECE and the 2019 ACS. The current code is this branch with the V10 tax inputs. Every run uses a 10 percent ACS sample, seed 76, and the Stanford labor-cost multipliers. Costs are totals for 2026 to 2035.
+
+\begin{table}[htbp]
+\centering
+\caption{Published model and current code, by survey year}
+\input{tables/tab_results.tex}
+\end{table}
+
+Table~2 shows the effect of each group of changes. Each processing row is the current code on 2019 data minus a run of the same code with only that group set back to the published method. A positive number means the change raised the cost or the employment effect. The rows do not add to the combined effect, because the changes interact. The tax-unit run uses the Census tax units, which have no MAGI and no taxable-wage detail. In that run, AGI and MAGI under other work choices move by the full change in gross earnings, as in the published model, so the row also includes part of the effects in the MAGI row and the work-choice income row. The 2024 data update is the current code on 2024 data minus the current code on 2019 data.
+
+\begin{table}[htbp]
+\centering
+\caption{Effect of each change}
+\input{tables/tab_sections.tex}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Children by type of care, 2030 (thousands)}
+\input{tables/tab_care.tex}
+\end{table}
+
+\end{document}

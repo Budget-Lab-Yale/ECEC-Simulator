@@ -197,22 +197,42 @@ prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_par
 
   # Median income thresholds
   # -- Inlined: compute_median_income_by_family_size() ---
+  # Demand-policy income tests divide unit MAGI by this median, so median is
+  # on MAGI too (Anna, 2026-12-08, was AGI median). Donor pool has AGI only --
+  # median AGI of 4-person filers in this year's donors x ratio of median MAGI
+  # to median AGI of 4-person filer units in aged ACS tax units (same units as
+  # donors, crosswalk MAGI). Tax units w/o n_persons, filer (processed before
+  # 2026-12-08) -> ratio 1, AGI median as before.
+  weighted_median <- function(x, w) {
+    mask <- !is.na(x) & !is.na(w)
+    x <- x[mask]
+    w <- w[mask]
+    ord <- order(x)
+    cw <- cumsum(w[ord]) / sum(w[ord])
+    x[ord][which(cw >= 0.5)[1]]
+  }
   median_income_lookup <- {
     adjustment_factors <- c('1' = 0.52, '2' = 0.68, '3' = 0.84, '4' = 1.00, '5' = 1.16)
 
     four_person_filers <- donor_pool %>%
       filter(filer == 1, n_persons == 4)
+    baseline_median <- weighted_median(four_person_filers$agi, four_person_filers$weight)
 
-    mask <- !is.na(four_person_filers$agi) & !is.na(four_person_filers$weight)
-    x <- four_person_filers$agi[mask]
-    w <- four_person_filers$weight[mask]
-    ord <- order(x)
-    x <- x[ord]
-    w <- w[ord]
-    cw <- cumsum(w) / sum(w)
-    baseline_median <- x[which(cw >= 0.5)[1]]
+    tu <- aged_hh$tax_units
+    magi_ratio <- 1
+    if (all(c('n_persons', 'filer', 'magi') %in% names(tu))) {
+      tu4 <- tu %>% filter(filer == 1, n_persons == 4)
+      magi_ratio <- weighted_median(tu4$magi, tu4$tax_unit_weight) /
+        weighted_median(tu4$agi, tu4$tax_unit_weight)
+      if (!is.finite(magi_ratio) || magi_ratio <= 0) {
+        stop('MAGI/AGI median ratio for 4-person filer tax units is ', magi_ratio,
+             ' -- check tax_units magi, agi, n_persons, filer from 1b.')
+      }
+    }
+    cat(sprintf('  Median income: 4-person filer donor AGI $%s x MAGI/AGI ratio %.4f\n',
+                format(round(baseline_median), big.mark = ','), magi_ratio))
 
-    baseline_median * adjustment_factors
+    baseline_median * magi_ratio * adjustment_factors
   }
 
   cat('  Median income thresholds (by family size):\n')

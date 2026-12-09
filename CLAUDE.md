@@ -82,7 +82,6 @@ config/
 ├── demand/                   # Calibrated demand parameters (timestamped)
 └── supply/                   # Calibrated supply parameters (timestamped)
 
-tests/                        # testthat test suite
 cache/                        # Cached donor pools & ETRs
 docs/                         # Documentation & memos
 ```
@@ -130,9 +129,9 @@ Policies are pluggable R functions. See existing files for full signatures:
 
 ## Testing
 
-- Unit tests in `tests/` directory (testthat framework)
-- Run all tests: `Rscript tests/run_tests.R`
-- Diagnostic scripts prefixed with `analyze_`, `compare_`, `debug_`
+- This branch has no unit test suite. The `tests/` folder exists only on the old `state-inputs` branch.
+- Check a code change with the 1% test below. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
+- After the run, check the logs for errors, solver convergence, and the tax-input check.
 
 
 ## Common Tasks
@@ -162,4 +161,3 @@ This runs the full policy_bc_smoke runscript with 1% of the ACS sample for fast 
 ### Debugging Equilibrium Issues
 - Check `models/equilibrium/` output for solver diagnostics
 - Verify convergence: both optimizer code=0 AND residual gap < threshold
-- Use `tests/` scripts for isolated component testing

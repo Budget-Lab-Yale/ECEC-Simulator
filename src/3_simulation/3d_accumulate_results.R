@@ -590,6 +590,29 @@ select_earnings_for_employment_choice <- function(df, stub) {
 }
 
 
+select_parent_earnings <- function(df) {
+
+  #----------------------------------------------------------------------------
+  # Parents' combined gross earnings in each row's chosen work -- same
+  # selection, zero floor as compute_employer_payroll_tax(). Results w/o
+  # earnings1.{none,pt,ft} (older runs) fall back to unit AGI w/ warning.
+  #
+  # Params:
+  #   - df (df): Parent unit results with employment_choice, earnings1/2.*
+  #
+  # Returns: (num vec) earnings1 + earnings2, one per row
+  #----------------------------------------------------------------------------
+
+  if (!all(paste0('earnings1.', c('none', 'pt', 'ft')) %in% names(df))) {
+    warning('  earnings1.* not found in parent unit results; falling back to AGI for poverty earnings.')
+    return(df$agi)
+  }
+  e1 <- pmax(0, coalesce(select_earnings_for_employment_choice(df, 'earnings1'), 0))
+  e2 <- pmax(0, coalesce(select_earnings_for_employment_choice(df, 'earnings2'), 0))
+  e1 + e2
+}
+
+
 compute_employer_payroll_tax <- function(df) {
 
   #----------------------------------------------------------------------------
@@ -1811,14 +1834,17 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
           !paste0('gross_ecec_cost.', 1) %in% names(mechanical_pu)) {
         tibble()
       } else {
+        # Earnings = parents' gross earnings in chosen work (Anna, 2026-12-07,
+        # was unit AGI -- AGI moves by taxable wages only, misses pre-tax
+        # deductions)
         pov_baseline_net_ecec <- baseline_pu$gross_ecec_cost - baseline_pu$subsidy - baseline_pu$cdctc
-        pov_baseline_earnings <- baseline_pu$agi
+        pov_baseline_earnings <- select_parent_earnings(baseline_pu)
         pov_baseline_taxes <- baseline_pu$taxes
         # transfer column absent in results from runs predating the transfer channel
         pov_baseline_transfer <- if ('transfer' %in% names(baseline_pu)) baseline_pu$transfer else 0
 
         pov_policy_net_ecec <- policy_pu$gross_ecec_cost - policy_pu$subsidy - policy_pu$cdctc
-        pov_policy_earnings <- policy_pu$agi
+        pov_policy_earnings <- select_parent_earnings(policy_pu)
         pov_policy_taxes <- policy_pu$taxes
         pov_policy_transfer <- if ('transfer' %in% names(policy_pu)) policy_pu$transfer else 0
 

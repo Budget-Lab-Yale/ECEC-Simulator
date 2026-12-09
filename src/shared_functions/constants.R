@@ -111,7 +111,7 @@ ACS_REF_PERIOD_SCALAR <- list(
 # 2019: the 2019 NSECE with the 2019 ACS (the default).
 # 2024: the 2024 NSECE with the 2024 ACS. 2024 extract (config key ACS-2024)
 #       lacks IPUMS tax-unit (TAXID, ADJGINC) and SPM variables -- not yet
-#       released. 1b reads own tax units from tax_unit_crosswalk_magi_2024.csv
+#       released. 1b reads own tax units from tax_unit_crosswalk_v10_2024.csv
 #       beside ipums_usa.csv (Affordability-Index units, AGI via
 #       src/misc/make_tax_unit_crosswalk.R), stops
 #       w/o it; SPM poverty output off. 2023 ACS deliberately not used as a
@@ -320,3 +320,39 @@ MTR_COLS <- c(
   'mtr_wages_p96', 'mtr_wages_p97', 'mtr_wages_p98', 'mtr_wages_p99',
   'mtr_wages_p99.9', 'mtr_wages_p99.99', 'mtr_wages_p100'
 )
+
+
+
+#------------------------------------------------------------------------------
+# Hours, weeks under work choices not made (1b fill_cf_hours_weeks()) --
+# regression forests per work state (pt, ft), target (hours, weeks)
+#------------------------------------------------------------------------------
+
+CF_HOURS_RF_NUM_TREES     <- 1000L  # Trees per forest -- 2026-12-08 settings test: 1000 trees, mtry all, min node 5 cut annual-hours MAE 17-27% (seeds 77-80 confirmed)
+CF_HOURS_RF_MIN_NODE_SIZE <- 5L     # ranger min.node.size
+
+
+
+#------------------------------------------------------------------------------
+# NSECE fills (1a) -- forests for parent sex, parent work hours, unpriced
+# center cells, admin center full-time share
+#------------------------------------------------------------------------------
+
+NSECE_FILL_RF_NUM_TREES     <- 500L   # Trees per forest
+NSECE_FILL_RF_MIN_NODE_SIZE <- 10L    # ranger min.node.size
+
+
+
+#------------------------------------------------------------------------------
+# Forest settings chosen by 2026-12-08 settings test (crosswalk doc "Forest
+# settings"; seeds 77-80 confirmed). mtry 'sqrt' = floor(sqrt(n predictors)),
+# 'half' = ceiling(n / 2)
+#------------------------------------------------------------------------------
+
+# Care, employment forests (1b) keep published settings -- tuned settings
+# reverted 2026-12-09 (Anna: keep settings of forests in published model)
+
+# Admin staff forest (1a, 2024): 500 trees, mtry half, min node 5 -- total-staff
+# bias +18% -> +15% (weak pass, Anna adopted 2026-12-09)
+ADMIN_STAFF_RF_NUM_TREES     <- 500L
+ADMIN_STAFF_RF_MIN_NODE_SIZE <- 5L

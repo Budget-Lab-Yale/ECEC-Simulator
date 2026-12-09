@@ -12,7 +12,7 @@ The 2024 household sample is smaller (6,403 households against 8,576). Fieldwork
 
 ## Decision 1: whether to reweight the 2024 household sample
 
-Status: decided (Anna, 7 December). The model uses the published survey weights in both years. The `weights` option and its factor file were removed from the code (crosswalk Open item 4).
+Status: decided (Anna, 7 December). The model uses the published survey weights in both years. The `weights` option and its factor file were removed from the code (crosswalk Open item 4 at commit `dfe4bd6`).
 
 The 2024 survey reports far more maternal employment than outside sources. Among children under 5 living with a parent, the share whose mother (or the one parent) worked last week was:
 
@@ -35,7 +35,7 @@ Reweighting each year's child weights to match the CPS or ACS on mothers' employ
 | Any paid care | +4.2 | +0.1 to +1.3 |
 | High-price center care | +3.3 | +2.2 to +2.5 |
 
-The options are: use the survey weights as published, reweight to the CPS on employment only, reweight to the ACS on employment only, reweight on employment and demographics (with or without income), or reweight on demographics only. Under the rules of 29 October, `weights` cuts the fall in Parent Only from 5.6 to 3.1 points with CPS targets and to 4.8 with ACS targets, and it changes no supply parameter except the 2024 home-based residual (crosswalk Open item 4).
+The options are: use the survey weights as published, reweight to the CPS on employment only, reweight to the ACS on employment only, reweight on employment and demographics (with or without income), or reweight on demographics only. Under the rules of 29 October, `weights` cuts the fall in Parent Only from 5.6 to 3.1 points with CPS targets and to 4.8 with ACS targets, and it changes no supply parameter except the 2024 home-based residual (crosswalk Open item 4 at commit `dfe4bd6`).
 
 Points for the decision (17 November). The repo holds 2024 factors only, so the option treats the two years differently, while the two surveys miss the benchmarks in opposite directions. The care-choice forest trains on a weighted resample (`sample_n(..., weight = model_weight)` in `1b`), so the option reaches the forest, but the forest already conditions on the caregiver's employment. Its effect on model outputs is not measured. That needs a 2024 run, which needs a tax-unit crosswalk.
 
@@ -58,7 +58,7 @@ The options, rerun on current code on 17 November (cluster `nsece_evidence/cal11
 | d, care of similar calendar children | 54.5% / 47.8% | −6.7 |
 | e, count usual providers in every household | 49.5% / 44.1% | −5.3 |
 
-In 2024, calendar households show 49.0% Parent Only care and typical-week households 42.4%. Only option e moves 2019 materially (−4.9 points). With children who have no care category in the denominator, Parent Only is 50.91% in 2019 and 45.31% in 2024 under the rules of 29 October (crosswalk Open item 4). The review's own figures for options a to e were 52.6%, 52.5%, 52.6%, 52.7%, and 47.9% in 2019 and 45.9%, 47.1%, 45.4%, 46.9%, and 43.0% in 2024.
+In 2024, calendar households show 49.0% Parent Only care and typical-week households 42.4%. Only option e moves 2019 materially (−4.9 points). With children who have no care category in the denominator, Parent Only is 50.91% in 2019 and 45.31% in 2024 under the rules of 29 October (crosswalk Open item 4 at commit `dfe4bd6`). The review's own figures for options a to e were 52.6%, 52.5%, 52.6%, 52.7%, and 47.9% in 2019 and 45.9%, 47.1%, 45.4%, 46.9%, and 43.0% in 2024.
 
 For option d, rules were tested on calendar children reweighted to look like typical-week children (10 folds, repeated 20 times; 5,792 children in 2019 and 2,983 in 2024, unweighted). A random forest on the review's five traits with child weights misses the 8 care shares by 0.5 points (2019) and 1.4 points (2024), against 1.8 and 3.1 for the review's single-draw donor rule and 1.8 for a cell average in 2024.
 

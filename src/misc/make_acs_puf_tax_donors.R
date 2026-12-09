@@ -6,7 +6,8 @@
 # Each ACS tax unit's return in John Iselin's income build (implicate 1) =
 # Tax-Data rebuild record (donor_id) w/ unit's signature (filing status,
 # dependents, ages) written over it. For year Y: same donor_id's Tax-Data
-# lines for Y, same signature, through John's pinned Tax-Simulator (70aafa8),
+# lines for Y, same signature, through John's pinned Tax-Simulator (pin in his
+# config/income/tax_simulator_pin.csv -- 41ab251 for V9_census, V10_census, 70aafa8 V7),
 # baseline law w/ CDCTC off (ECEC computes CDCTC itself). MTR schedule over
 # wage percentiles = Tax-Simulator mtr-all-type (9c107ff) calc_mtrs_all(),
 # pr = F -- same as old donors (Tax-Simulator 202512180813 baseline_ex_cdctc).
@@ -17,14 +18,24 @@
 # Years: 2019 from 2019 ACS units; 2024-2055 from 2024 ACS units (same units,
 # signatures, weights every year; Tax-Data ages incomes).
 #
-# Returns: published V7_census household_tax files (implicate 1); signatures
-# from John's data/interim/weights_census tree (same run). Bouchet only.
+# Returns, signatures: snapshot of one Affordability-Index income run, same
+# layout make_tax_unit_crosswalk.R reads -- <income_dir>/<base>/files/
+# B_m1_<base>_federal.parquet (implicate 1), <income_dir>/<base>/contrib/
+# signatures_<base>.parquet. Copied from John's data/interim/weights_census/
+# income/<base> (V10_census since 2026-12-09, V9_census 2026-12-07, V7_census = published
+# household_tax files) -- his folders get overwritten on promote. Bouchet only.
 # Stages:
 #   prep  <Y> <base>            overlay, chunk, percentile grid
 #   calc  <Y> <base> <chunk>    taxes + 32 MTR passes for one chunk (array)
 #   merge <Y> <base>            bind chunks -> detail/<Y>.csv
 #   check <base>                round trip vs John's liab_iit_net (default law;
 #                               exact on 20k rows, 2019 + 2024, 2026-12-01)
+#   record <run> [donor_dir]    source_run.csv in donor_dir (default: this
+#                               build's out folder) -- size, mtime, md5 of
+#                               John's live files for each base year; stops
+#                               unless snapshot = live. main.R
+#                               check_tax_inputs_current() compares live
+#                               files to it every run
 # Run w/ module R/4.4.1-foss-2022b, R_LIBS_USER=~/R/libs,
 # GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'.
 # ~5 s per 20k records per pass; 100k-row chunks ~15 min.
@@ -46,9 +57,9 @@ if (!file.exists(path_file)) {
 P     <- yaml::read_yaml(path_file)
 A     <- P$work_dir             # work + output root for this build
 JR    <- P$affordability_index  # John Iselin's Affordability-Index clone
-TS    <- P$tax_simulator        # John's pinned Tax-Simulator clone (70aafa8)
-AI    <- P$household_tax        # published V7_census household_tax files
-TD    <- P$tax_data             # John's donor vintage: Tax-Data rebuild 2026111310 issue33 run3
+TS    <- P$tax_simulator        # John's pinned Tax-Simulator clone, at income run's pin
+AI    <- P$income_dir           # income run snapshot: <base>/files, <base>/contrib
+TD    <- P$tax_data             # income run's donor vintage (V7, V9, V10: Tax-Data rebuild 2026111310 issue33 run3)
 OUT   <- file.path(A, 'out', 'baseline_ex_cdctc', 'static')
 CHUNK_ROWS <- 100000
 BATCH_ROWS <- 50000
@@ -101,7 +112,7 @@ cdctc_off <- function(sim) {
 
 build_records <- function(year, base, rows) {
   # Overlay each row's signature on its donor's year-Y Tax-Data lines
-  sigs <- read_parquet(file.path(JR, 'data/interim/weights_census/income', base, 'contrib', sprintf('signatures_%d.parquet', base)))
+  sigs <- read_parquet(file.path(AI, base, 'contrib', sprintf('signatures_%d.parquet', base)))
   # file columns that are also Tax-Data columns -- rename / drop before join
   rows <- rows %>% rename(f_mars = mars, f_n_dep = n_dep) %>% select(-any_of('filer'))
   k <- rows %>% left_join(sigs %>% select(-sig_key) %>% rename_with(~ paste0('sig_', .x), all_of(.SIG_COLS)), by = 'sig_id')
@@ -122,7 +133,12 @@ build_records <- function(year, base, rows) {
   miss <- setdiff(unique(k$donor_id), donors$id)
   cat('donors: ', n_distinct(k$donor_id), ' needed, ', length(miss), ' absent from ', basename(dpath),
       ', ', sum(na_r), ' zero weight\n', sep = '')
-  if (length(miss) > 0) k <- k %>% filter(!donor_id %in% miss)
+  # Dropping these would lose their households' weight -- stop instead (0 in
+  # every year 2019-2055 of V7_census build, 2026-12-01)
+  if (length(miss) > 0) {
+    stop(length(miss), ' donor(s) absent from ', dpath, ' (e.g. ', paste(head(miss, 5), collapse = ', '), ')\n',
+         'Point tax_data in config/tax_donor_paths.yaml at the income run\'s Tax-Data vintage.')
+  }
 
   k <- k %>% left_join(donors %>% rename(donor_weight = weight), by = c('donor_id' = 'id'))
   fs_diff <- sum(k$filing_status != k$sig_mars)
@@ -137,11 +153,10 @@ build_records <- function(year, base, rows) {
 
 
 read_returns <- function(base) {
-  # Published V7_census household_tax file, implicate 1 (md5 = John's
-  # data/interim/weights_census/income/<yr>/files copy; its signatures there)
+  # Income run snapshot, implicate 1 (crosswalk uses same implicate)
   cols <- c('hh_id', 'tu_id', 'part', 'mars', 'donor_id', 'sig_id', 'hhwt',
             'is_dependent_return', 'n_dep', 'filer', 'liab_iit_net', 'agi')
-  r <- read_parquet(file.path(AI, base, sprintf('B_m1_%d_federal.parquet', base)), col_select = all_of(cols))
+  r <- read_parquet(file.path(AI, base, 'files', sprintf('B_m1_%d_federal.parquet', base)), col_select = all_of(cols))
   cat('rows', nrow(r), '| weighted hh', round(sum(distinct(r, hh_id, hhwt)$hhwt) / 1e6, 2), 'mil\n')
   r
 }
@@ -261,6 +276,36 @@ if (stage == 'check') {
   cat('rows', nrow(cmp), '| AGI |diff| > 1:', sum(abs(cmp$agi - cmp$ref_agi) > 1, na.rm = TRUE),
       '| liab |diff| > 1:', sum(abs(cmp$liab - cmp$ref_liab) > 1, na.rm = TRUE), '| NA ref:', sum(is.na(cmp$ref_liab)), '\n')
   print(summary(cmp$liab - cmp$ref_liab))
+}
+
+
+
+if (stage == 'record') {
+  # Fingerprint of John's live production run -- snapshot must still equal it
+  run     <- args[2]
+  rec_dir <- if (length(args) >= 3) args[3] else dirname(OUT)
+  if (is.na(run)) stop('Usage: Rscript src/misc/make_acs_puf_tax_donors.R record <run, e.g. V10_census> [donor_dir]')
+  if (is.null(P$live_income_dir)) stop('Add live_income_dir (John\'s data/interim/weights_census/income) to ', path_file)
+  rec <- bind_rows(lapply(c(2019L, 2024L), function(y) {
+    fed <- basename(list.files(file.path(AI, y, 'files'), pattern = sprintf('_m1_%d_federal[.]parquet$', y)))
+    if (length(fed) != 1) stop('need one implicate 1 federal file in ', file.path(AI, y, 'files'))
+    rel <- c(sprintf('tax_units_%d.parquet', y), file.path('files', fed),
+             file.path('contrib', sprintf('signatures_%d.parquet', y)),
+             file.path('contrib', sprintf('donor_pool_%d.parquet', y)))
+    live <- file.path(P$live_income_dir, y, rel)
+    snap <- file.path(AI, y, rel)
+    if (!all(file.exists(live))) stop('missing live files: ', paste(live[!file.exists(live)], collapse = ', '))
+    md5_live <- unname(tools::md5sum(live))
+    if (any(md5_live != unname(tools::md5sum(snap)))) {
+      stop('snapshot differs from John\'s live run (rebuild from his newest run first): ',
+           paste(rel[md5_live != unname(tools::md5sum(snap))], collapse = ', '))
+    }
+    info <- file.info(live)
+    tibble(run = run, year = y, file = rel, live_path = live, size = info$size,
+           mtime = as.numeric(info$mtime), md5 = md5_live)
+  }))
+  write.csv(rec, file.path(rec_dir, 'source_run.csv'), row.names = FALSE)
+  cat('Wrote', file.path(rec_dir, 'source_run.csv'), ':', nrow(rec), 'files of run', run, '\n')
 }
 
 }  # sys.nframe() == 0

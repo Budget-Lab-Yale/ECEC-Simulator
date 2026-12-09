@@ -45,8 +45,10 @@ prepare_donor_pool <- function(tax_sim_output_path, year) {
     fread() %>%
     tibble()
 
-  # Filter to non-dependents
-  tax_data <- tax_data %>% filter(dep_status == 0)
+  # Filter to non-dependents. Drop married-filing-separately returns (3): ACS
+  # units never separate (separate couple = one unit, matched to joint donors),
+  # so they'd only land in single/HoH cells -- no EITC, wrong rates there
+  tax_data <- tax_data %>% filter(dep_status == 0, filing_status != 3)
 
   # Compute percentile thresholds from the data
   pct_thresholds <- compute_agi_percentile_thresholds(tax_data$agi, tax_data$weight)

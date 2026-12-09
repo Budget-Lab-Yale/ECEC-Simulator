@@ -642,8 +642,10 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
 
   #----------------------------------------------------------------------------
   # Apply economic growth factors to microdata income and earnings fields.
-  # Uses hourly wage growth for earnings variables and GDP per capita growth
-  # for AGI and household income.
+  # Hourly wage growth: earnings, work-choice changes in AGI, MAGI, tax-unit
+  # AGI, MAGI. GDP per capita growth: parent-unit observed AGI, MAGI. CPI
+  # growth: household income. Factors per 2019->2024 aging backtest (Anna,
+  # 2026-12-08; crosswalk doc "Aging backtest").
   #
   # Params:
   #   - processed_acs (list): processed ACS microdata tables
@@ -662,10 +664,12 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
   # Calculate growth factors
   hourly_wage_growth <- get_hourly_wage_growth_factor(macro_projections, acs_base_year, target_year)
   income_growth_factor <- get_gdp_per_capita_growth_factor(macro_projections, acs_base_year, target_year)
+  cpi_growth_factor <- get_cpi_growth_factor(macro_projections, acs_base_year, target_year)
 
-  # Apply nominal GDP per capita growth to household total income
+  # Household total income: CPI growth -- backtest error 0.021 vs 0.033 GDP per
+  # capita (realized 2019->2024 median 1.255, CPI 1.227, GDP per capita 1.317)
   processed_acs$households <- processed_acs$households %>%
-    mutate(income = income * income_growth_factor)
+    mutate(income = income * cpi_growth_factor)
 
   # Apply hourly wage growth to earnings, GDP per capita growth to AGI
   processed_acs$parent_units <- processed_acs$parent_units %>%
@@ -679,13 +683,41 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
       agi1 = agi1 * income_growth_factor,
       agi2 = agi2 * income_growth_factor,
       # MAGI: same growth as AGI
-      across(any_of(c('magi1', 'magi2')), ~ .x * income_growth_factor)
+      across(any_of(c('magi1', 'magi2')), ~ .x * income_growth_factor),
+      # Observed AGI -- donor match vs that year's pct_thresholds, average-rate
+      # tax (etr x baseline_agi): same growth as agi1/2 (Anna, 2026-12-08, was
+      # left in base-year dollars, so units drifted to lower donor percentiles
+      # and lower tax each projection year)
+      across(any_of(c('baseline_agi1', 'baseline_agi2')), ~ .x * income_growth_factor)
     )
 
-  # Apply nominal GDP per capita growth to tax unit AGI, MAGI
+  # Work-choice changes in AGI, MAGI -- earnings changes, so hourly wage growth
+  # like earnings (Anna, 2026-12-08). agi1 above grew (baseline + delta) by GDP
+  # per capita -- swap delta's share to wage growth: agi1_t = baseline_0 x g +
+  # delta_0 x w. Aged agi_delta1/2 also feed income tax change (emtr x delta)
+  pu_cols <- names(processed_acs$parent_units)
+  wage_minus_income <- hourly_wage_growth - income_growth_factor
+  if (all(c('agi_delta1', 'agi_delta2') %in% pu_cols)) {
+    processed_acs$parent_units <- processed_acs$parent_units %>%
+      mutate(agi1 = agi1 + agi_delta1 * wage_minus_income,
+             agi2 = agi2 + coalesce(agi_delta2, 0) * wage_minus_income,
+             agi_delta1 = agi_delta1 * hourly_wage_growth,
+             agi_delta2 = agi_delta2 * hourly_wage_growth)
+  }
+  if (all(c('magi_delta1', 'magi_delta2') %in% pu_cols)) {
+    processed_acs$parent_units <- processed_acs$parent_units %>%
+      mutate(magi1 = magi1 + magi_delta1 * wage_minus_income,
+             magi2 = magi2 + coalesce(magi_delta2, 0) * wage_minus_income,
+             magi_delta1 = magi_delta1 * hourly_wage_growth,
+             magi_delta2 = magi_delta2 * hourly_wage_growth)
+  }
+
+  # Tax-unit AGI, MAGI: hourly wage growth -- backtest error 0.020 vs 0.023 GDP
+  # per capita (marginal, difference interval -0.0063 to +0.0002). Same factor
+  # on both -- MAGI/AGI median ratio unchanged
   processed_acs$tax_units <- processed_acs$tax_units %>%
-    mutate(agi = agi * income_growth_factor,
-           across(any_of('magi'), ~ .x * income_growth_factor))
+    mutate(agi = agi * hourly_wage_growth,
+           across(any_of('magi'), ~ .x * hourly_wage_growth))
 
   return(processed_acs)
 }
@@ -996,7 +1028,8 @@ match_tax_donors <- function(choices, donor_pool, pct_thresholds, seed = NULL) {
     distinct(hh_id, tax_unit_id1, baseline_agi1, filing_status1, n_dep_u13_1) %>%
     mutate(
       pct_bin1 = get_agi_pct_bin(baseline_agi1, pct_thresholds),
-      joint1 = as.integer(filing_status1 == 2),
+      # Separate filers (3) -- one unit, both spouses' AGI summed -- match joint donors
+      joint1 = as.integer(filing_status1 %in% c(2, 3)),
       has_dep1 = as.integer(n_dep_u13_1 > 0)
     )
 
@@ -1028,7 +1061,7 @@ match_tax_donors <- function(choices, donor_pool, pct_thresholds, seed = NULL) {
       distinct(hh_id, tax_unit_id2, baseline_agi2, filing_status2, n_dep_u13_2) %>%
       mutate(
         pct_bin2 = get_agi_pct_bin(baseline_agi2, pct_thresholds),
-        joint2 = as.integer(filing_status2 == 2),
+        joint2 = as.integer(filing_status2 %in% c(2, 3)),
         has_dep2 = as.integer(n_dep_u13_2 > 0)
       )
 
@@ -1298,8 +1331,9 @@ calculate_taxes_with_donors <- function(choices, donor_pool, wage_thresholds, ta
   emtr2 <- lookup_emtr(donor_pool, wage_thresholds, choices$donor_id2, choices$earnings2)
 
   # Income tax change applies to change in AGI (agi_delta1/2 from 1b: taxable,
-  # W-2 Box 1 wage change). ACS files from before 2026-12-04 carry only gross
-  # earnings_delta1/2 -- used then
+  # W-2 Box 1 wage change, aged by hourly wages in age_economics()). ACS files
+  # from before 2026-12-04 (reused via -C) carry only gross earnings_delta1/2,
+  # unaged -- used then
   if (!'agi_delta1' %in% names(choices)) {
     choices <- choices %>% mutate(agi_delta1 = earnings_delta1, agi_delta2 = earnings_delta2)
   }

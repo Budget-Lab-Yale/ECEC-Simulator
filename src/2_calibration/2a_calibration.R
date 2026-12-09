@@ -141,14 +141,16 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
 
 
-  compute_delta_tax <- function(delta_earnings, baseline_earnings, emtr_matrix, tax_max) {
+  compute_delta_tax <- function(delta_earnings, delta_agi, baseline_earnings, emtr_matrix, tax_max) {
 
     #--------------------------------------------------------------------------
     # Computes total tax change (IIT + payroll) from earnings perturbation
-    # using EMTR approach, with OASI capped at tax_max.
+    # using EMTR approach, with OASI capped at tax_max. Income tax on change
+    # in AGI, payroll on gross earnings change -- as simulation (3b).
     #
     # Params:
-    #   - delta_earnings (matrix): change in earnings (n_units x n_choices)
+    #   - delta_earnings (matrix): change in gross earnings (n_units x n_choices)
+    #   - delta_agi (matrix): change in AGI (n_units x n_choices)
     #   - baseline_earnings (matrix): original earnings (n_units x n_choices)
     #   - emtr_matrix (matrix): effective marginal tax rates (n_units x n_choices)
     #   - tax_max (dbl): OASI taxable earnings cap (Social Security wage base)
@@ -156,7 +158,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     # Returns: (matrix) total tax change (n_units x n_choices)
     #--------------------------------------------------------------------------
 
-    delta_liab_iit <- emtr_matrix * delta_earnings
+    delta_liab_iit <- emtr_matrix * delta_agi
     delta_liab_medicare <- MEDICARE_TAX_RATE * delta_earnings
     oasi_headroom <- pmax(0, tax_max - baseline_earnings)
     delta_liab_oasi <- OASI_TAX_RATE * pmin(delta_earnings, oasi_headroom)
@@ -255,14 +257,54 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
 
 
+  build_perturbed_income <- function(parent_units_wide, catalog, wage_multiplier, tax_max) {
+
+    #--------------------------------------------------------------------------
+    # Builds after-tax income (MAGI - tax) under perturbed caregiver wages.
+    # MAGI, AGI move by earnings change times magi_wage_share, agi_wage_share
+    # (1b: Box 1 rule, k, reference-period scalars, non-filer rule -- same as
+    # simulation's agi_delta, magi_delta). Processed ACS w/o shares (before
+    # 2026-12-08) -> 1, i.e. gross change in both, as published model.
+    #
+    # Params:
+    #   - parent_units_wide (df): wide-format parent unit data
+    #   - catalog (df): choice catalog
+    #   - wage_multiplier (dbl): wage perturbation factor (e.g., 1.01)
+    #   - tax_max (dbl): OASI taxable earnings cap
+    #
+    # Returns: (matrix) perturbed MAGI - tax (n_units x n_choices)
+    #--------------------------------------------------------------------------
+
+    earnings_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'earnings_pc_choice')
+    emtr_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'emtr')
+    magi_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'magi')
+    tax_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'total_tax')
+
+    has_shares <- 'agi_wage_share.none' %in% names(parent_units_wide)
+    if (has_shares && abs(wage_multiplier - 1.01) > 1e-9) {
+      stop('agi_wage_share, magi_wage_share from 1b assume a 1% wage rise, got wage_multiplier ', wage_multiplier,
+           '. Change the 1.01 in 1b agi_wage_share to match.')
+    }
+    agi_share  <- if (has_shares) build_matrix_by_employment(parent_units_wide, catalog, 'agi_wage_share') else 1
+    magi_share <- if (has_shares) build_matrix_by_employment(parent_units_wide, catalog, 'magi_wage_share') else 1
+
+    # Compute perturbation effects
+    delta_earnings <- earnings_matrix * (wage_multiplier - 1)
+    delta_total_tax <- compute_delta_tax(delta_earnings, delta_earnings * agi_share, earnings_matrix, emtr_matrix, tax_max)
+
+    (magi_matrix + delta_earnings * magi_share) - (tax_matrix + delta_total_tax)
+  }
+
+
+
   build_perturbed_net_income <- function(parent_units_wide, catalog,
                                           ecec_cost_matrix, wage_multiplier,
                                           tax_max) {
 
     #--------------------------------------------------------------------------
     # Builds net_income matrix under perturbed wages for elasticity
-    # calculation. ECEC costs are fixed; only AGI and taxes change with
-    # wage perturbation.
+    # calculation. ECEC costs are fixed -- only MAGI and taxes change with
+    # wage perturbation (build_perturbed_income()).
     #
     # Params:
     #   - parent_units_wide (df): wide-format parent unit data
@@ -274,18 +316,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     # Returns: (matrix) perturbed net income (n_units x n_choices)
     #--------------------------------------------------------------------------
 
-    earnings_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'earnings_pc_choice')
-    emtr_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'emtr')
-    magi_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'magi')
-    tax_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'total_tax')
-
-    # Compute perturbation effects
-    delta_earnings <- earnings_matrix * (wage_multiplier - 1)
-    delta_total_tax <- compute_delta_tax(delta_earnings, earnings_matrix, emtr_matrix, tax_max)
-
-    # Net income = (MAGI + delta_earnings) - (tax + delta_tax) - ecec_cost -- MAGI
-    # wage part gross, so gross earnings change enters it
-    (magi_matrix + delta_earnings) - (tax_matrix + delta_total_tax) - ecec_cost_matrix
+    build_perturbed_income(parent_units_wide, catalog, wage_multiplier, tax_max) - ecec_cost_matrix
   }
 
 
@@ -438,17 +469,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       pu_subset, catalog, ecec_cost_matrix, wage_perturbation, tax_max
     )
 
-    Y_perturbed_matrix <- {
-      earnings_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'earnings_pc_choice')
-      emtr_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'emtr')
-      magi_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'magi')
-      tax_matrix_yp <- build_matrix_by_employment(pu_subset, catalog, 'total_tax')
-
-      delta_earnings_yp <- earnings_matrix_yp * (wage_perturbation - 1)
-      delta_total_tax_yp <- compute_delta_tax(delta_earnings_yp, earnings_matrix_yp, emtr_matrix_yp, tax_max)
-
-      (magi_matrix_yp + delta_earnings_yp) - (tax_matrix_yp + delta_total_tax_yp)
-    }
+    Y_perturbed_matrix <- build_perturbed_income(pu_subset, catalog, wage_perturbation, tax_max)
 
     prob_matrix <- {
       n_choices_prob <- nrow(catalog)
@@ -1976,7 +1997,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
                       starts_with('child_id.'), starts_with('child_age.'),
                       starts_with('child_weight.')),
           names_from = employment_choice,
-          values_from = c(agi, magi, total_tax, p_employment, emtr, earnings_pc_choice, hours_pc, weeks_pc),
+          values_from = c(agi, magi, total_tax, p_employment, emtr, earnings_pc_choice, hours_pc, weeks_pc,
+                          any_of(c('agi_wage_share', 'magi_wage_share'))),
           names_sep = '.'
         )
     }

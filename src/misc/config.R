@@ -39,6 +39,7 @@ parse_args <- function() {
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
   disable_stanford_multipliers <- FALSE # If TRUE, no Stanford labor-cost multipliers (STANFORD_WAGE_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
+  allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
   reference_interface     <- NULL  # If set, produce regression delta CSVs vs this prior run
   calib_target1_name      <- 'part_cost'  # First calibration target elasticity
   calib_target1_value     <- NULL         # Value (NULL = use default from constants.R)
@@ -172,6 +173,9 @@ parse_args <- function() {
     } else if (arg == '--no-stanford-multipliers') {
       disable_stanford_multipliers <- TRUE
       i <- i + 1
+    } else if (arg == '--allow-old-tax-inputs') {
+      allow_old_tax_inputs <- TRUE
+      i <- i + 1
     } else if (arg == '--no-employment-targeting') {
       disable_employment_targeting <- TRUE
       i <- i + 1
@@ -215,6 +219,7 @@ parse_args <- function() {
     disable_price_wedge     = disable_price_wedge,
     disable_stanford_multipliers = disable_stanford_multipliers,
     disable_employment_targeting = disable_employment_targeting,
+    allow_old_tax_inputs    = allow_old_tax_inputs,
     reference_interface     = reference_interface,
     calib_target1_name      = calib_target1_name,
     calib_target1_value     = calib_target1_value,
@@ -297,6 +302,8 @@ print_usage <- function() {
   cat('                              at centers, x1.1 home-based helpers, x0.8 home-based owners)\n')
   cat('  --no-employment-targeting   Disable employment targeting in equilibrium solver\n')
   cat('                              Skips solving for employment-shift deltas\n')
+  cat('  --allow-old-tax-inputs      Run with tax donors and crosswalks older than John Iselin\'s\n')
+  cat('                              newest income run (warns instead of stopping)\n')
   cat('  --help, -h                  Show this help message\n')
   cat('\n')
   cat('Examples:\n')
@@ -487,6 +494,15 @@ get_scenario_info <- function(scenario_id) {
         covered_sectors = es_config$covered_sectors
       )
     } else {
+      # Dollar subsidy must name its dollar year -- 3b, 3c, slurm.R grow it by
+      # hourly wages from base_year to each simulation year. Old silent default
+      # (2019) misreads a subsidy written in 2024 dollars on 2024 data
+      # (Anna, 2026-12-08)
+      if (is.null(es_config$base_year) || !is.numeric(es_config$base_year) ||
+          length(es_config$base_year) != 1) {
+        stop('Employer subsidy ', es_config_path, ' is a dollar subsidy with no base_year. ',
+             'Add base_year: <year> (the year its dollar amounts are in), for example base_year: 2024.')
+      }
       scenario_info$employer_subsidy_config <- list(
         enabled         = TRUE,
         type            = 'dollar',
@@ -581,6 +597,7 @@ save_run_metadata <- function() {
     fiscal_npv               = fiscal_npv,
     disable_price_wedge      = exist_or_default('disable_price_wedge', FALSE),
     disable_stanford_multipliers  = exist_or_default('disable_stanford_multipliers', FALSE),
+    allow_old_tax_inputs     = exist_or_default('allow_old_tax_inputs', FALSE),
     calib_target1_name       = exist_or_default('calib_target1_name', 'part_cost'),
     calib_target1_value      = if (exists('calib_target1_value') && !is.null(calib_target1_value)) calib_target1_value else 'default',
     calib_target2_name       = exist_or_default('calib_target2_name', 'hours_income'),

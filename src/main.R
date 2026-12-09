@@ -58,6 +58,7 @@ if (interactive()) {
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
   fiscal_npv               <- F  # Requires Tax-Simulator data
+  allow_old_tax_inputs     <- F  # TRUE: run even if John Iselin promoted newer income run
   disable_price_wedge      <- F  # Set to TRUE to disable price heterogeneity
   disable_stanford_multipliers  <- F  # Set to TRUE to drop Stanford labor-cost multipliers
   disable_employment_targeting <- F  # Set to TRUE to skip employment targeting
@@ -96,6 +97,15 @@ walk(
                         '4_output/report_figures_child_ubi.R',
                         '4_output/report_figures_thresh85.R')) source(file.path('./src/', .x))
 )
+
+# Tax donors, crosswalks must come from John Iselin's newest production income
+# run -- stop if he promoted a newer one. Once per run (not per SLURM year job)
+if (is.null(slurm_phase) || slurm_phase == 'setup') {
+  check_tax_inputs_current(
+    donor_dir = file.path(default_paths$roots$input, default_paths$dependencies$`Tax-Simulator`),
+    allow_old = isTRUE(allow_old_tax_inputs)
+  )
+}
 
 
 #------------------------------------------------------------------------------

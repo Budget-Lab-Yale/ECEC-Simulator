@@ -47,7 +47,7 @@ do_cdctc_policy <- function(parent_units_df, catalog, P, n_children,
   #   - parent_units_df (tibble): Parent unit data with:
   #       - min_parent_earnings.* cols (for married couples)
   #       - tax_unit_id1, tax_unit_id2 (tax unit identifiers)
-  #       - filing_status1, filing_status2 (1=Single/HoH, 2=MFJ)
+  #       - filing_status1, filing_status2 (1=Single, 2=MFJ, 3=MFS -- no credit, 4=HoH)
   #       - child_tax_unit.1, child_tax_unit.2 (which TU claims each child)
   #   - catalog (tibble): Choice catalog from get_choice_catalog()
   #   - P (dbl[4]): Price vector for 4 market sectors
@@ -269,6 +269,10 @@ do_cdctc_policy <- function(parent_units_df, catalog, P, n_children,
   )
 
   tu2_cdctc <- sweep(tu2_cdctc, 1, as.numeric(is_cohabiting), `*`)
+
+  # Married filing separately (filing_status 3) can't claim -- IRC 21(e)(2)
+  tu1_cdctc <- sweep(tu1_cdctc, 1, as.numeric(!(parent_units_df$filing_status1 %in% 3)), `*`)
+  tu2_cdctc <- sweep(tu2_cdctc, 1, as.numeric(!(parent_units_df$filing_status2 %in% 3)), `*`)
 
   #---------------------------
   # Combine and return

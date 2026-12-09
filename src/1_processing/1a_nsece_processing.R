@@ -385,15 +385,18 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         #   - parent who is respondent: respondent's sex
         #   - child has no mother (MOMSCH 9): parents w/o known sex fathers
         #   - child has mother, one parent: that parent mother
-        #   - child has mother, two parents, neither respondent: mother drawn
-        #     at random w/ the mother share of similar known couples -- cell
-        #     = age gap band x which parent has most work hours
-        #     (WST_PARCH_HI); known couples = respondent father + MOMSCH
-        #     mother, or respondent mother + household father, each counted
-        #     in both orientations. Picking most likely parent per cell is
-        #     right for 81% of known couples (younger parent 72%, fewer hours
-        #     75-76%); draw keeps each cell's mother mix (Anna, 2026-11-23).
-        #     Other parent opposite sex unless household counts no fathers
+        #   - child has mother, two parents, neither respondent: mother =
+        #     more likely parent under probability forest (fill1208 t2_sex.R
+        #     forest_hard; Anna, 2026-12-08; replaces cell-share draw of
+        #     2026-11-23) -- p > 0.5 parent 1, < 0.5 parent 2, exactly 0.5
+        #     seeded coin flip. Fit on known couples (respondent father +
+        #     MOMSCH mother, or respondent mother + household father; one row
+        #     per couple, both orientations, no case weights), y = parent 1
+        #     mother; 14 inputs (couple_sex_x()): age gap, which parent has
+        #     most work hours (WST_PARCH_HI), reported hours, D1a worked, log
+        #     hourly pay (each parent + differences), ages, log income,
+        #     region. Other parent opposite sex unless household counts no
+        #     fathers
         #   - respondent father, child has mother: other parent mother
         #   - MOMSCH unknown, or respondent mother: household counts --
         #     parent w/o known sex father only if household has fathers, no
@@ -446,35 +449,57 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           n_fathers = if_else(n_fathers < 0, NA, n_fathers),
           has_mom   = case_when(momsch %in% 1:7 ~ 1L, momsch %in% 9 ~ 0L, TRUE ~ NA_integer_),
           resp_known = !is.na(male1),
-          # cell of a two-parent couple, from parent 1's side
-          gap_band = cut(p_age1 - p_age2, c(-Inf, -6, -3, -1, 0, 2, 5, Inf)),
-          hi_side  = case_when(hi_mem %in% hhm_id1 ~ 'p1', hi_mem %in% hhm_id2 ~ 'p2', TRUE ~ 'unknown'),
+          # row-wise match -- %in% would test against whole column
+          hi_side  = case_when(hi_mem == hhm_id1 ~ 'p1', hi_mem == hhm_id2 ~ 'p2', TRUE ~ 'unknown'),
           male1 = case_when(
             resp_known                                                ~ male1,
             has_mom %in% 0L                                           ~ 1L,
             has_mom %in% 1L & is.na(hhm_id2)                          ~ 0L,
-            has_mom %in% 1L                                           ~ NA_integer_,  # drawn below
+            has_mom %in% 1L                                           ~ NA_integer_,  # forest below
             n_fathers >= 1 & n_mothers %in% 0                         ~ 1L,
             TRUE                                                      ~ 0L
           )
         ) %>%
         {
-          # Mother share of known couples by cell, both orientations
+          # Raw reported hours, D1a, hourly pay per member -- labor-supply
+          # block below builds them later, so built here too
+          wp  <- parent_work_pay_raw(nsece_hh)
+          hhv <- nsece_hh %>%
+            transmute(hh_id = HH9_METH_CASEID, sx_w = HH9_METH_WEIGHT, sx_inc = HH9_ECON_INCOME_ANNUAL,
+                      sx_reg = HH9_REGION)
+          add_x <- function(d) {
+            d %>%
+              left_join(hhv, by = 'hh_id') %>%
+              left_join(wp %>% rename(hhm_id1 = hhm_id, h1 = h, wk1 = wk, pay1 = pay), by = c('hh_id', 'hhm_id1')) %>%
+              left_join(wp %>% rename(hhm_id2 = hhm_id, h2 = h, wk2 = wk, pay2 = pay), by = c('hh_id', 'hhm_id2'))
+          }
+          hi_num <- function(s) case_when(s == 'p1' ~ 1, s == 'p2' ~ -1, TRUE ~ 0)
+
+          # Known couples, one row per couple (first child), both orientations
           known <- filter(., !is.na(hhm_id2), resp_known, p_age1 > 0, p_age2 > 0,
                           (male1 %in% 1L & has_mom %in% 1L) | (male1 %in% 0L & n_fathers %in% 1:99)) %>%
-            transmute(gap = p_age1 - p_age2, hi_side, mom_p1 = male1 == 0L)
-          both <- bind_rows(known, known %>% mutate(gap = -gap, mom_p1 = !mom_p1,
-                                                    hi_side = recode(hi_side, p1 = 'p2', p2 = 'p1'))) %>%
-            mutate(gap_band = cut(gap, c(-Inf, -6, -3, -1, 0, 2, 5, Inf)))
-          cell <- both %>% group_by(gap_band, hi_side) %>% summarise(p_mom1 = mean(mom_p1), .groups = 'drop')
-          out <- left_join(., cell, by = c('gap_band', 'hi_side')) %>%
-            mutate(p_mom1 = coalesce(p_mom1, 0.5),
-                   u      = withr::with_seed(random_seed_base + 1123, runif(n())),
-                   male1  = if_else(is.na(male1), as.integer(u >= p_mom1), male1)) %>%
-            select(-u) %>%
-            select(-p_mom1)
-          cat('  Parent sex: mother drawn from similar known couples for', sum(is.na(.$male1)), 'children (',
-              nrow(known), 'known couples)\n')
+            distinct(hh_id, hhm_id1, hhm_id2, .keep_all = TRUE) %>%
+            add_x() %>%
+            filter(!is.na(sx_w), sx_w > 0)
+          x_tr <- bind_rows(
+            with(known, couple_sex_x(p_age1, p_age2,  hi_num(hi_side), h1, h2, wk1, wk2, pay1, pay2, sx_inc, sx_reg)),
+            with(known, couple_sex_x(p_age2, p_age1, -hi_num(hi_side), h2, h1, wk2, wk1, pay2, pay1, sx_inc, sx_reg))
+          )
+          y_tr <- c(as.numeric(known$male1 == 0L), as.numeric(known$male1 != 0L))
+
+          out  <- .
+          draw <- which(is.na(out$male1))
+          if (length(draw) > 0) {
+            new   <- add_x(out[draw, ])
+            x_new <- with(new, couple_sex_x(p_age1, p_age2, hi_num(hi_side), h1, h2, wk1, wk2, pay1, pay2, sx_inc, sx_reg))
+            p     <- fill_forest_predict(x_tr, y_tr, x_new, seed = random_seed_base + 1208, probability = TRUE)
+            u     <- withr::with_seed(random_seed_base + 1209, runif(length(draw)))
+            mom1  <- p > 0.5 | (p == 0.5 & u < 0.5)
+            out$male1[draw] <- if_else(mom1, 0L, 1L)
+            cat('  Parent sex: mother assigned by forest for', length(draw), 'children (', nrow(known),
+                'known couples x 2 orientations) | parent 1 mother', round(mean(mom1), 3),
+                '| mean P(parent 1 mother)', round(mean(p), 3), '| coin flips', sum(p == 0.5), '\n')
+          }
           out
         } %>%
         mutate(
@@ -495,7 +520,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           .
         } %>%
         select(-n_mothers, -n_fathers, -momsch, -has_mom, -resp_known, -p_age1, -p_age2,
-               -hi_mem, -gap_band, -hi_side)
+               -hi_mem, -hi_side)
 
       pu <- {
         labor_hi_cols     <- grep('^HH9_WST_PARCH_HI_[1-9]$',    names(nsece_hh), value = T)
@@ -537,7 +562,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         # for pay?": 1 = yes, 2 = no, 3 = DK/refused) instead:
         #   - did not work for pay (school or training only): zero hours
         #   - worked but no calendar hours (about 6% of lower-ranked earners, WST_..._LO, with
-        #     a child under 5): donor hours (missing-hours fill below)
+        #     a child under 5): forest hours (missing-hours fill below)
         #   - D1a missing or DK/refused: calendar hours as before
         work_cols <- grep('^HH9_D1A_WORK_[0-9]+$', names(nsece_hh), value = T)
 
@@ -553,7 +578,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           mutate(hhm_id = as.integer(hhm_id)) %>%
           filter(worked %in% c(1L, 2L))
 
-        # Parent wages (also a donor-cell trait below)
+        # Parent wages (also a work-hours forest input below)
         wage_cols  <- grep('^HH9_D3D_WAGE_TC_[0-9]+$', names(nsece_hh), value = T)
         unit_cols  <- grep('^HH9_D3D_UNIT_[0-9]+$',    names(nsece_hh), value = T)
 
@@ -604,18 +629,15 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         #      coded work / school / training x 15 min; a missing block takes
         #      own work share at same time of day on observed days). Reproduces
         #      NORC's hours for all 3,857 complete calendars.
-        #   2. Everyone else: donor hours from parents who worked last week w/
-        #      positive hours, same cell of earner rank, child's weekly
-        #      non-parental care hours (0 / 1-19 / 20-34 / 35+), household
-        #      income quintile, hourly wage band, region, urban density; keys
-        #      dropped from the end until >= 5 donors (draw_donor_hours()).
-        # Why these cells: filled parents' children mostly have no non-parental
-        # care (54-81% vs 33% of donors); earner-rank or rank x wage draws
-        # reversed the full-time gap between children in 35+ hours of care and
-        # none (true +7.5 / +10.8 points 2019 / 2024, drawn -5.9 / -2.6) and
-        # halved the income gap. These cells keep both; care type, parent
-        # count, child age, questionnaire version add nothing (masked test,
-        # scratch 2026-11-06).
+        #   2. Everyone else: regression forest mean (fill1208 t1_hours.R
+        #      forest_mean; Anna, 2026-12-08; replaces 6-key donor-cell draw
+        #      of 2026-11-06). Fit on parents who worked last week w/ positive
+        #      hours, household weights; 14 inputs, NA -> -9: earner rank,
+        #      focal child's weekly non-parental care band (0 / 1-19 / 20-34 /
+        #      35+), household income quintile, hourly wage band, log pay (+
+        #      missing flag), log income, parent age, focal child age in
+        #      months, sex, parents in unit, poverty ratio, region, urban
+        #      density. Prediction = forest mean, no clamp.
         hh_traits <- nsece_hh %>%
           transmute(hh_id = HH9_METH_CASEID, hh_weight = HH9_METH_WEIGHT, income = HH9_ECON_INCOME_ANNUAL,
                     region = if_else(HH9_REGION > 0, as.integer(HH9_REGION), 0L),
@@ -654,12 +676,54 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           mutate(incq = if_else(is.na(income) | income <= 0, 'q0',
                                 paste0('q', findInterval(income, cuts, left.open = TRUE) + 1))) %>%
           select(hh_id, hhm_id, earner, care, incq, band, region, urban)
-        cell_keys <- c('earner', 'care', 'incq', 'band', 'region', 'urban')
+
+        # Forest inputs per parent: parent_traits cells as codes + parent age,
+        # focal child age, sex, parents in unit, log pay, log income, poverty
+        unit_x <- bind_rows(
+          pu %>% transmute(hh_id, child_id, hhm_id = hhm_id1, n_parents, male = male1),
+          pu %>% filter(!is.na(hhm_id2)) %>% transmute(hh_id, child_id, hhm_id = hhm_id2, n_parents, male = male2)
+        ) %>%
+          left_join(children %>% select(hh_id, child_id, age_months), by = c('hh_id', 'child_id')) %>%
+          arrange(hh_id, hhm_id, age_months) %>%
+          distinct(hh_id, hhm_id, .keep_all = TRUE) %>%
+          select(-child_id)
+        age_x <- nsece_hh %>%
+          select(hh_id = HH9_METH_CASEID, matches('^HH9_HHM_AGE_[0-9]+$')) %>%
+          pivot_longer(-hh_id, names_to = 'hhm_id', names_prefix = 'HH9_HHM_AGE_',
+                       names_transform = as.integer, values_to = 'p_age') %>%
+          mutate(p_age = suppressWarnings(as.numeric(p_age)))
+        hours_vars <- c('care_n', 'incq_n', 'earner_n', 'band_n', 'lpay', 'pay_na', 'linc', 'p_age', 'age_months',
+                        'male', 'n_parents', 'pov', 'region', 'urban')
+        hours_x <- parent_traits %>%
+          left_join(unit_x, by = c('hh_id', 'hhm_id')) %>%
+          left_join(age_x, by = c('hh_id', 'hhm_id')) %>%
+          left_join(wages %>% select(hh_id, hhm_id, pay), by = c('hh_id', 'hhm_id')) %>%
+          left_join(nsece_hh %>% transmute(hh_id = HH9_METH_CASEID, w = HH9_METH_WEIGHT, inc = HH9_ECON_INCOME_ANNUAL,
+                                           pov = HH9_POV_RATIO_TC), by = 'hh_id') %>%
+          transmute(
+            hh_id, hhm_id, w,
+            care_n     = as.numeric(care) - 1,
+            incq_n     = as.numeric(sub('q', '', incq)),
+            earner_n   = as.numeric(earner == 'primary'),
+            band_n     = as.numeric(match(band, c('none', '<15', '15-25', '25-40', '40+'))),
+            lpay       = if_else(is.na(pay), 0, log(pmax(pay, 1e-9))),
+            pay_na     = as.numeric(is.na(pay)),
+            linc       = if_else(is.na(inc) | inc <= 0, 0, log(pmax(inc, 1e-9))),
+            p_age      = if_else(is.na(p_age) | p_age < 0, -9, p_age),
+            age_months = coalesce(as.numeric(age_months), -9),
+            male       = coalesce(as.numeric(male), -9),
+            n_parents  = coalesce(as.numeric(n_parents), -9),
+            pov        = if_else(is.na(pov) | pov < 0, -9, as.numeric(pov)),
+            region     = as.numeric(region),
+            urban      = as.numeric(urban)
+          ) %>%
+          mutate(across(all_of(hours_vars), ~ coalesce(.x, -9)))
 
         donors <- parent_hours %>%
           filter(worked %in% 1L, hours > 0) %>%
           select(hh_id, hhm_id, hours) %>%
-          inner_join(parent_traits, by = c('hh_id', 'hhm_id'))
+          inner_join(hours_x, by = c('hh_id', 'hhm_id')) %>%
+          filter(!is.na(w), w > 0)
 
         # Recipients: zero calendar hours (record kept) and no record at all
         no_record <- parent_traits %>%
@@ -674,38 +738,43 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         use_cal <- no_record$worked %in% 1L & !is.na(no_record$cal_hours) & no_record$cal_hours > 0
         need <- bind_rows(
           parent_hours %>% filter(worked %in% 1L, hours == 0) %>% select(hh_id, hhm_id) %>%
-            inner_join(parent_traits, by = c('hh_id', 'hhm_id')),
-          no_record %>% filter(worked %in% 1L, !use_cal) %>% select(hh_id, hhm_id, all_of(cell_keys))
-        )
-        drawn <- withr::with_seed(random_seed_base + 7, draw_donor_hours(need, donors, cell_keys))
-        need$donor_hours <- as.numeric(drawn)
+            semi_join(parent_traits, by = c('hh_id', 'hhm_id')),
+          no_record %>% filter(worked %in% 1L, !use_cal) %>% select(hh_id, hhm_id)
+        ) %>%
+          left_join(hours_x %>% select(-w), by = c('hh_id', 'hhm_id'))
+        need$fill_hours <- if (nrow(need) > 0) {
+          fill_forest_predict(donors[, hours_vars], donors$hours, need[, hours_vars],
+                              seed = random_seed_base + 1210, w_train = donors$w)
+        } else {
+          numeric(0)
+        }
 
         parent_hours <- parent_hours %>%
-          left_join(need %>% select(hh_id, hhm_id, donor_hours), by = c('hh_id', 'hhm_id')) %>%
+          left_join(need %>% select(hh_id, hhm_id, fill_hours), by = c('hh_id', 'hhm_id')) %>%
           mutate(hours_adj = case_when(
             worked %in% 2L              ~ 0,
-            worked %in% 1L & hours == 0 ~ donor_hours,
+            worked %in% 1L & hours == 0 ~ fill_hours,
             TRUE                        ~ hours
           ))
         missing_hours <- no_record %>%
-          left_join(need %>% select(hh_id, hhm_id, donor_hours), by = c('hh_id', 'hhm_id')) %>%
+          left_join(need %>% select(hh_id, hhm_id, fill_hours), by = c('hh_id', 'hhm_id')) %>%
           mutate(hours_fill = case_when(
             worked %in% 2L                    ~ 0,
-            worked %in% 1L & cal_hours %in% 0 ~ donor_hours,
+            worked %in% 1L & cal_hours %in% 0 ~ fill_hours,
             worked %in% 1L & !is.na(cal_hours) ~ cal_hours,
-            worked %in% 1L                    ~ donor_hours
+            worked %in% 1L                    ~ fill_hours
           ))
 
-        cat('NSECE parents: worked last week but zero calendar hours (donor hours):',
+        cat('NSECE parents: worked last week but zero calendar hours (forest hours):',
             sum(parent_hours$worked %in% 1L & parent_hours$hours == 0),
             '| did not work but positive calendar hours (set to zero):',
             sum(parent_hours$worked %in% 2L & parent_hours$hours > 0), '\n')
         cat('  No hours record: worked last week', sum(no_record$worked %in% 1L), '(own calendar:', sum(use_cal),
-            '| donor:', sum(no_record$worked %in% 1L & !use_cal), ') | did not work, zero hours:',
+            '| forest:', sum(no_record$worked %in% 1L & !use_cal), ') | did not work, zero hours:',
             sum(no_record$worked %in% 2L), '\n')
-        cat('  Donor cells (', paste(cell_keys, collapse = ' x '), '), recipients by keys dropped: ',
-            paste(names(table(attr(drawn, 'dropped'))), table(attr(drawn, 'dropped')), sep = ':', collapse = ' '),
-            '\n', sep = '')
+        cat('  Missing work hours, forest mean: filled', nrow(need), 'parents | mean filled',
+            round(mean(need$fill_hours), 1), 'h (fit on', nrow(donors), 'parents, weighted mean',
+            round(weighted.mean(donors$hours, donors$w), 1), 'h)\n')
 
         parent_labor_supply <- parent_labor_supply %>%
           left_join(
@@ -729,7 +798,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           )
 
         # Child row w/out hours: parent's own hours from another child's record
-        # (records are per child), else no-record fill -- own calendar, donor,
+        # (records are per child), else no-record fill -- own calendar, forest,
         # or zero (above)
         parent_fill <- bind_rows(
           parent_hours %>% select(hh_id, hhm_id, h = hours_adj),
@@ -1190,10 +1259,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
   # Home-based staff hours for FTE staffing (Anna, 2026-11-23; as Stanford
   # white paper sec. 3.3). Owner = weekly hours open (Mon-Fri HRSOPEN, cap
   # 60). Hours per helper = midpoints of STAFF_PRCNT_UNDER10HRS / OVER30HRS
-  # buckets (5, 20, 40 h). NA where not reported -- filled w/ weighted means
-  # of listed providers in home_inputs. Listed providers: owner ~49 h, helper
-  # ~24 h (2024); staff per child vs headcount -4% no BA, -2% BA (2024),
-  # -6%, -1% (2019) (archive npcg1123 hbfte.R)
+  # buckets (5, 20, 40 h). NA where not reported -- filled for listed
+  # providers by regression (fill_hb_hours(); Anna, 2026-12-08; was weighted
+  # means), same values in home_inputs and Stanford mix. Listed providers:
+  # owner ~49 h, helper ~24 h (2024); staff per child vs headcount -4% no BA,
+  # -2% BA (2024), -6%, -1% (2019) (archive npcg1123 hbfte.R)
   hb_hours <- {
     open_cols <- grep('^HB9_HRSOPEN_R_(MON|TUE|TUES|WED|THU|THURS|FRI)$', names(nsece_hb), value = TRUE)
     oh <- as.matrix(as.data.frame(lapply(nsece_hb[open_cols], as.numeric)))
@@ -1207,6 +1277,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
                            (u10 * 5 + (100 - u10 - o30) * 20 + o30 * 40) / 100, NA_real_)
     )
   }
+  hb_hours <- fill_hb_hours(nsece_hb, hb_hours)
 
   # Administrative-data centers (CB9_METH_DATA_SOURCE = 2: public-school
   # programs built from administrative records, 483 in 2019, 1,141 in 2024)
@@ -1364,8 +1435,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           )
         )
 
-      # Then do classification and return
-      processed_nsece_cb %>%
+      # Then do classification
+      classified <- processed_nsece_cb %>%
         left_join(medians, by = 'age_bin') %>%
         mutate(
           ecec_choice = case_when(
@@ -1376,6 +1447,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           ),
           .after = age_bin
         )
+
+      # Cells w/ children but no price (not free) -> split Low / High
+      # (fill_unpriced_center_cells(); Anna, 2026-12-08; were left out of
+      # every sector). cell_share = share of cell in row (1 unless split)
+      fill_unpriced_center_cells(classified, nsece_cb, seed = random_seed_base + 1211)
     }
 
     processed_classrooms <- {
@@ -1508,8 +1584,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         ) %>%
         left_join(
           processed_centers %>%
-            select(id, age_bin, ecec_choice),
-          by = c('id', 'age_bin')
+            select(id, age_bin, ecec_choice, cell_share),
+          by = c('id', 'age_bin'),
+          # split unpriced cells: two rows (Low, High) per id x age_bin --
+          # each worker joins both, cell_share weights sum to 1
+          relationship = 'many-to-many'
         ) %>%
         filter(
           role %in% 1:2,
@@ -1519,9 +1598,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           !is.na(ft)
         ) %>%
         group_by(ecec_choice, age_bin) %>%
+        # cell_share -- split unpriced cells' workers go Low / High w/ children
         summarise(
-          ba       = sum(college        * ft * worker_weight),
-          no_ba    = sum((college == 0) * ft * worker_weight),
+          ba       = sum(college        * ft * worker_weight * cell_share),
+          no_ba    = sum((college == 0) * ft * worker_weight * cell_share),
           .groups = 'drop'
         )
 
@@ -1616,19 +1696,29 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         fte_by_age  <- fte_by_age + enrl * (s + 0.5 * (1 - s))
         head_by_age <- head_by_age + enrl
       }
+      # Full-time share where only total known: 2024 forest on offering,
+      # size, center_cov items (predict_admin_ft_share(); Anna, 2026-12-08);
+      # 2019 offering rule 1 / 0 / 0.5 (by-age counts cover nearly all)
       full <- col('CB9_ADMIN_FULLTIME_CARE')
       part <- col('CB9_ADMIN_PARTTIME_CARE')
-      s    <- case_when(
-        full %in% 1 & part %in% 2 ~ 1,
-        full %in% 2 & part %in% 1 ~ 0,
-        TRUE                      ~ 0.5
-      )
+      s    <- if (nsece_year == 2024) {
+        predict_admin_ft_share(nsece_cb, nsece_cb_admin, seed = random_seed_base + 1212)
+      } else {
+        case_when(
+          full %in% 1 & part %in% 2 ~ 1,
+          full %in% 2 & part %in% 1 ~ 0,
+          TRUE                      ~ 0.5
+        )
+      }
       total <- col('CB9_ENRL_0TO5')
       fte   <- case_when(
         fte_by_age > 0               ~ fte_by_age,
         !is.na(total) & total > 0    ~ total * (s + 0.5 * (1 - s)),
         TRUE                         ~ 0
       )
+      use_s <- !(fte_by_age > 0) & !is.na(total) & total > 0
+      cat('  Administrative-data full-time share used for', sum(use_s), 'centers (total only) | mean',
+          if (any(use_s)) round(mean(s[use_s]), 3) else 'none', '\n')
 
       staff <- col('CB9_STAFF_TYPE_TOTAL_NUM')
       w     <- nsece_cb_admin$CB9_METH_WEIGHT
@@ -1654,7 +1744,9 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         y        <- log(staff[fit_rows] / kids[fit_rows])
         fit      <- ranger(
           y = y, x = as.data.frame(fit_df[fit_rows, ]), case.weights = w[fit_rows],
-          num.trees = 300, min.node.size = 10, seed = 1117, num.threads = 1
+          # 500 trees, mtry half, min node 5 -- 2026-12-08 settings test
+          num.trees = ADMIN_STAFF_RF_NUM_TREES, min.node.size = ADMIN_STAFF_RF_MIN_NODE_SIZE,
+          mtry = ceiling(ncol(fit_df) / 2), seed = 1117, num.threads = 1
         )
         oob      <- !is.na(fit$predictions)
         smear    <- weighted.mean(exp(y[oob] - fit$predictions[oob]), w[fit_rows][oob])
@@ -1780,17 +1872,14 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         filter(listed_source == 2) %>%
 
         # FTE staff (hb_hours above): (owner hours + helpers x hours per
-        # helper) / 40, split by BA. Unreported hours -> weighted mean.
+        # helper) / 40, split by BA. Unreported hours filled in hb_hours
+        # (fill_hb_hours()).
         left_join(hb_hours, by = 'hb_id') %>%
         mutate(
           n_helpers  = if_else(n_helpers == -2, 0, n_helpers),
           pct_ba     = pmax(helpers_pct_college, 0) / 100,
           own_ba     = as.integer(resp_college >= 6),
-          own_hrs    = coalesce(own_hrs, weighted.mean(own_hrs, hb_weight, na.rm = TRUE)),
-          helper_hrs = if_else(n_helpers > 0,
-                               coalesce(helper_hrs, weighted.mean(helper_hrs[n_helpers > 0],
-                                                                  (hb_weight * n_helpers)[n_helpers > 0], na.rm = TRUE)),
-                               0),
+          helper_hrs = if_else(n_helpers > 0, helper_hrs, 0),
           n_ba       = (own_ba * own_hrs + n_helpers * pct_ba * helper_hrs) / 40,
           n_no_ba    = ((1 - own_ba) * own_hrs + n_helpers * (1 - pct_ba) * helper_hrs) / 40
         ) %>%
@@ -1841,13 +1930,9 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
                own_ba    = as.numeric(HB9_CAREER_EDUC >= 6),
                w         = HB9_METH_WEIGHT,
                hb_id     = HB9_METH_CASEID) %>%
-        # Mix by hours, as staffing is FTE (hb_hours, same fills)
+        # Mix by hours, as staffing is FTE (hb_hours, same fills as home_inputs)
         left_join(hb_hours, by = 'hb_id') %>%
-        mutate(own_hrs    = coalesce(own_hrs, weighted.mean(own_hrs, w, na.rm = TRUE)),
-               helper_hrs = if_else(n_helpers > 0,
-                                    coalesce(helper_hrs, weighted.mean(helper_hrs[n_helpers > 0],
-                                                                       (w * n_helpers)[n_helpers > 0], na.rm = TRUE)),
-                                    0)) %>%
+        mutate(helper_hrs = if_else(n_helpers > 0, helper_hrs, 0)) %>%
         summarise(owner_no_ba  = sum(w * (1 - own_ba) * own_hrs),
                   owner_ba     = sum(w * own_ba * own_hrs),
                   helper_no_ba = sum(w * n_helpers * (1 - pct_ba) * helper_hrs),
@@ -2590,9 +2675,15 @@ harmonize_nsece_2024_centers <- function(nsece_cb) {
   #    are here (enrollment by age -8 -> 0 below); run_nsece_processing()
   #    sets them aside, adds free ones to Unpaid Center-Based, paying ones to
   #    Low/High, from total 0-5 enrollment and total staff count.
-  # 4. Enrollment by age unknown (-1, 1-2% of centers per age): set to 0, so
-  #    the center does not count at that age. Full-time share unknown (-4):
-  #    set to the enrollment-weighted mean share for that age.
+  # 4. Enrollment unknown at every age (all six -1, 55 interviewed centers):
+  #    children 0-5 from regression, split across ages
+  #    (fill_center_enrollment_nonresponse(); Anna, 2026-12-08). Enrollment
+  #    unknown at some ages only (-1, 1-2% of centers per age): set to 0, so
+  #    the center does not count at that age. Full-time share unknown (-4)
+  #    at age w/ children: regression per age (fill_center_ft_share(); Anna,
+  #    2026-12-08; was enrollment-weighted mean share for that age).
+  #    Flags FILL_ENRL_CENTER, FILL_FT_<age> mark filled values -- kept out
+  #    of admin full-time share forest's training (predict_admin_ft_share()).
   #
   # Params:
   #   - nsece_cb (df): 2024 center file with 2019-style names
@@ -2604,26 +2695,21 @@ harmonize_nsece_2024_centers <- function(nsece_cb) {
   rate_ages <- c('INF', '2YR', '3YR', '4YR')
   is_admin  <- nsece_cb$CB9_METH_DATA_SOURCE %in% 2
 
-  # Enrollment and full-time share by age
-  for (age in ages) {
-    enrl_col <- paste0('CB9_ENRL_', age)
-    ft_col   <- paste0('CB9_ENRL_FT_', age)
+  # Whole-center enrollment nonresponse -- before -1 -> 0 below
+  nsece_cb <- fill_center_enrollment_nonresponse(nsece_cb, ages)
 
-    enrl <- as.numeric(nsece_cb[[enrl_col]])
-    ft   <- as.numeric(nsece_cb[[ft_col]])
+  # Enrollment (-1 -> 0) and full-time share by age
+  E  <- sapply(ages, function(age) {
+    enrl <- as.numeric(nsece_cb[[paste0('CB9_ENRL_', age)]])
+    if_else(enrl < 0, 0, enrl)
+  })
+  FT <- sapply(ages, function(age) as.numeric(nsece_cb[[paste0('CB9_ENRL_FT_', age)]]))
+  ft_fill <- fill_center_ft_share(nsece_cb, E, FT, is_admin, nsece_cb$FILL_ENRL_CENTER)
 
-    enrl <- if_else(enrl < 0, 0, enrl)
-
-    reported <- !is_admin & enrl > 0 & ft >= 0
-    mean_ft  <- weighted.mean(ft[reported], (nsece_cb$CB9_METH_WEIGHT * enrl)[reported])
-    ft <- case_when(
-      ft == -4 & enrl > 0 ~ mean_ft,
-      ft == -4            ~ -2,
-      TRUE                ~ ft
-    )
-
-    nsece_cb[[enrl_col]] <- enrl
-    nsece_cb[[ft_col]]   <- ft
+  for (j in seq_along(ages)) {
+    nsece_cb[[paste0('CB9_ENRL_', ages[j])]]    <- E[, j]
+    nsece_cb[[paste0('CB9_ENRL_FT_', ages[j])]] <- ft_fill$ft[, j]
+    nsece_cb[[paste0('FILL_FT_', ages[j])]]     <- ft_fill$filled[, j]
   }
 
   # Free status and posted rates
@@ -2790,9 +2876,10 @@ fill_censored_rates <- function(nsece_cb, nsece_year, nsece_root) {
   #
   # 2024: censored (Tobit) lognormal MLE w/ known caps; side + cut from cap.
   # 2019: censored share known (-2 count), side not. Lognormal from QQ fit of
-  #   body w/ half of censored share in each tail; cuts = fitted quantiles at
-  #   those shares. Side from logit fit on 2024 censored cells (traits,
-  #   region, urban density, other-age position): w/out density, 88% of 2024
+  #   body w/ each tail's share = center-weighted sum of side-model
+  #   probabilities; cuts = fitted quantiles at those shares. Side from logit
+  #   fit on 2024 censored cells (traits, region, urban density, rate age,
+  #   other-age position): w/out density, 88% of 2024
   #   sides right in 5-fold CV vs 70% always-low (scratch test 2026-11-06;
   #   crosswalk item 4); in-sample 87.9% w/ density.
   # Low-tail mean < every age-bin median, high-tail mean > it in both years,
@@ -2898,46 +2985,646 @@ fill_censored_rates <- function(nsece_cb, nsece_year, nsece_root) {
 
 
 
-draw_donor_hours <- function(recipients, donors, keys, min_donors = 5) {
+fill_forest_predict <- function(x_train, y_train, x_new, seed, w_train = NULL, probability = FALSE) {
 
   #----------------------------------------------------------------------------
-  # One donor draw per recipient from donors in the same cell of keys; keys
-  # dropped from the end until the cell has >= min_donors. Uses the global
-  # RNG stream -- caller sets the seed.
+  # Fits one NSECE fill forest (ranger; NSECE_FILL_RF_NUM_TREES trees, leaf
+  # NSECE_FILL_RF_MIN_NODE_SIZE) and predicts rows to fill. Factor columns of
+  # x_new take training levels; level unseen in training (or NA) -> most
+  # common training level.
   #
   # Params:
-  #   - recipients (df): one row per parent to fill, w/ keys
-  #   - donors (df): parents w/ hours and keys
-  #   - keys (chr): cell variables, most important first
-  #   - min_donors (int): smallest usable cell
+  #   - x_train (df): training predictors
+  #   - y_train (num): training outcome (0/1 when probability = TRUE)
+  #   - x_new (df): predictors of rows to fill, same columns
+  #   - seed (int): ranger seed
+  #   - w_train (num): case weights, NULL for none
+  #   - probability (lgl): probability forest -- returns P(y = 1)
   #
-  # Returns: (num) donor hours per recipient; attr 'dropped' = keys dropped
+  # Returns: (num) prediction per row of x_new
   #----------------------------------------------------------------------------
 
-  out     <- rep(NA_real_, nrow(recipients))
-  dropped <- rep(NA_integer_, nrow(recipients))
-  todo    <- seq_len(nrow(recipients))
-  for (L in length(keys):1) {
-    rk    <- do.call(paste, c(lapply(keys[1:L], function(k) recipients[[k]]), sep = '|'))
-    dk    <- do.call(paste, c(lapply(keys[1:L], function(k) donors[[k]]), sep = '|'))
-    pools <- split(donors$hours, dk)
-    size  <- unname(lengths(pools)[rk[todo]])
-    ok    <- todo[!is.na(size) & size >= min_donors]
-    for (g in unique(rk[ok])) {
-      i <- ok[rk[ok] == g]
-      p <- pools[[g]]
-      out[i] <- p[sample.int(length(p), length(i), replace = TRUE)]   # index: sample() on length-1 draws 1:x
+  x_train <- as.data.frame(x_train)
+  x_new   <- as.data.frame(x_new)[, names(x_train), drop = FALSE]
+  for (v in names(x_train)) {
+    if (is.factor(x_train[[v]])) {
+      lv  <- levels(x_train[[v]])
+      top <- names(which.max(table(x_train[[v]])))
+      nv  <- as.character(x_new[[v]])
+      nv[is.na(nv) | !(nv %in% lv)] <- top
+      x_new[[v]] <- factor(nv, levels = lv)
     }
-    dropped[ok] <- length(keys) - L
-    todo <- setdiff(todo, ok)
-    if (!length(todo)) break
   }
-  if (length(todo)) {
-    out[todo]     <- donors$hours[sample.int(nrow(donors), length(todo), replace = TRUE)]
-    dropped[todo] <- length(keys)
+  y   <- if (probability) factor(as.numeric(y_train), levels = c(0, 1)) else as.numeric(y_train)
+  fit <- ranger(
+    x = x_train, y = y, case.weights = w_train, probability = probability,
+    num.trees = NSECE_FILL_RF_NUM_TREES, min.node.size = NSECE_FILL_RF_MIN_NODE_SIZE,
+    seed = seed, num.threads = 1
+  )
+  pred <- predict(fit, x_new, num.threads = 1)$predictions
+  if (probability) as.numeric(pred[, '1']) else as.numeric(pred)
+}
+
+
+
+fill_reg_x <- function(d, cols, cat_cols = character(0)) {
+
+  #----------------------------------------------------------------------------
+  # Design matrix for NSECE fill regressions (fill1208 tests, lib.R reg_x).
+  # cat_cols -> dummies, NA / negative -> 0, lowest level dropped. Other
+  # columns numeric, NA / negative reserve codes -> 0 plus <col>_na flag.
+  #
+  # Params:
+  #   - d (df): data, one row per record
+  #   - cols (chr): predictor columns (absent ones skipped)
+  #   - cat_cols (chr): subset of cols read as categories
+  #
+  # Returns: (df) numeric design columns, one row per row of d
+  #----------------------------------------------------------------------------
+
+  out <- list()
+  for (cn in intersect(cols, names(d))) {
+    v <- as.numeric(d[[cn]])
+    if (cn %in% cat_cols) {
+      v[is.na(v) | v < 0] <- 0
+      for (lv in sort(unique(v))[-1]) out[[paste0(cn, '_', lv)]] <- as.numeric(v == lv)
+      next
+    }
+    bad <- is.na(v) | v < 0
+    if (any(bad)) {
+      out[[paste0(cn, '_na')]] <- as.numeric(bad)
+      v[bad] <- 0
+    }
+    out[[cn]] <- v
   }
-  attr(out, 'dropped') <- dropped
-  out
+  as.data.frame(out)
+}
+
+
+
+fill_reg_predict <- function(x_train, y_train, w_train, x_new) {
+
+  #----------------------------------------------------------------------------
+  # Weighted least squares fit + prediction for NSECE fills (fill1208 tests,
+  # lib.R reg_fit_pred). Columns constant in training dropped; NA
+  # (aliased) coefficients -> 0.
+  #
+  # Params:
+  #   - x_train (df): fill_reg_x() design, training rows
+  #   - y_train (num): outcome
+  #   - w_train (num): weights
+  #   - x_new (df): fill_reg_x() design, rows to fill, same columns
+  #
+  # Returns: (num) linear prediction per row of x_new, unclamped
+  #----------------------------------------------------------------------------
+
+  keep    <- vapply(x_train, function(v) length(unique(v)) > 1, logical(1))
+  x_train <- x_train[, keep, drop = FALSE]
+  x_new   <- x_new[, names(x_train), drop = FALSE]
+  fit     <- lm(y ~ ., data = cbind(y = y_train, x_train), weights = w_train)
+  b       <- coef(fit)
+  b[is.na(b)] <- 0
+  as.numeric(cbind(1, as.matrix(x_new)) %*% b)
+}
+
+
+
+nsece_center_cov <- function(cb) {
+
+  #----------------------------------------------------------------------------
+  # Center-level covariates admin records carry too (fill1208 tests, cov.R
+  # center_cov): children 0-5 (total, else sum by age), funding items, community
+  # poverty / urban density, region.
+  #
+  # Params:
+  #   - cb (df): center file rows, 2019-style names
+  #
+  # Returns: (tibble) id, cw, kids, lk, region, fed, state, mix, pk, poverty,
+  #   urban (factors), fampay, pub (numeric codes)
+  #----------------------------------------------------------------------------
+
+  col  <- function(x) if (x %in% names(cb)) as.numeric(cb[[x]]) else rep(NA_real_, nrow(cb))
+  ages <- c('INF', '1YR', '2YR', '3YR', '4YR', '5YR')
+  head_by_age <- Reduce(`+`, lapply(ages, function(g) {
+    e <- col(paste0('CB9_ENRL_', g))
+    if_else(!is.na(e) & e > 0, e, 0)
+  }))
+  total <- col('CB9_ENRL_0TO5')
+  kids  <- if_else(!is.na(total) & total >= 0, total, head_by_age)
+  # Missing -> own level; codes outside levels -> base level
+  cat_f <- function(x) factor(if_else(is.na(x), -99, x))
+  lvl   <- function(x, levels) factor(if_else(x %in% levels, x, levels[1]), levels = levels)
+  tibble(
+    id      = cb$CB9_METH_CASEID,
+    cw      = as.numeric(cb$CB9_METH_WEIGHT),
+    kids    = kids,
+    lk      = log(pmax(kids, 1)),
+    region  = cat_f(col('CB9_REGION')),
+    fed     = lvl(col('CB9_RVNU_GOVT_FEDERAL'), c(2, 1)),
+    state   = lvl(col('CB9_RVNU_GOVT_STATE'), c(2, 1)),
+    mix     = lvl(col('CB9_RVNU_CENTER_FUND_COMBO'), c(2, 4, 6, 8, 7)),
+    pk      = lvl(col('CB9_RVNU_PK_STATE_LOC'), c(3, 1, 2, -1)),
+    poverty = cat_f(col('CB9_COMM_POVERTY_DENSITY')),
+    urban   = cat_f(col('CB9_COMM_URBAN_DENSITY')),
+    fampay  = col('CB9_B1_3_FAMPAY'),
+    pub     = col('CB9_METH_PUBSCHFLAG')
+  )
+}
+
+
+
+parent_work_pay_raw <- function(nsece_hh) {
+
+  #----------------------------------------------------------------------------
+  # Per household member: reported calendar work hours (WST_HRS_TOT, first
+  # child record, as parent_hours in run_nsece_processing()), D1a worked last
+  # week (1 yes / 2 no), hourly pay (D3D wage / unit). Same rules as parent
+  # labor-supply block -- built separately, parent-sex fill runs before it.
+  #
+  # Params:
+  #   - nsece_hh (df): household file, 2019-style names
+  #
+  # Returns: (tibble) hh_id, hhm_id, h (NA = no record), wk (NA = not 1/2),
+  #   pay ($/hr, NA = none)
+  #----------------------------------------------------------------------------
+
+  hi_cols     <- grep('^HH9_WST_PARCH_HI_[1-9]$',    names(nsece_hh), value = TRUE)
+  lo_cols     <- grep('^HH9_WST_PARCH_LO_[1-9]$',    names(nsece_hh), value = TRUE)
+  hrs_hi_cols <- grep('^HH9_WST_HRS_TOT_PHI_[1-9]$', names(nsece_hh), value = TRUE)
+  hrs_lo_cols <- grep('^HH9_WST_HRS_TOT_PLO_[1-9]$', names(nsece_hh), value = TRUE)
+  work_cols   <- grep('^HH9_D1A_WORK_[0-9]+$',       names(nsece_hh), value = TRUE)
+  wage_cols   <- grep('^HH9_D3D_WAGE_TC_[0-9]+$',    names(nsece_hh), value = TRUE)
+  unit_cols   <- grep('^HH9_D3D_UNIT_[0-9]+$',       names(nsece_hh), value = TRUE)
+
+  hours <- nsece_hh %>%
+    select(hh_id = HH9_METH_CASEID, all_of(hi_cols), all_of(lo_cols), all_of(hrs_hi_cols), all_of(hrs_lo_cols)) %>%
+    pivot_longer(-hh_id) %>%
+    mutate(
+      variable = if_else(grepl('WST_HRS_TOT_P', name), 'hours', 'hhm_id'),
+      earner   = if_else(grepl('HI', name), 'primary', 'secondary'),
+      child_id = as.integer(str_sub(name, start = -1))
+    ) %>%
+    select(-name) %>%
+    pivot_wider(names_from = variable) %>%
+    filter(hhm_id > 0, hours >= 0) %>%
+    group_by(hh_id, hhm_id) %>%
+    summarise(h = first(hours), .groups = 'drop') %>%
+    mutate(hhm_id = as.integer(hhm_id))
+
+  worked <- nsece_hh %>%
+    select(hh_id = HH9_METH_CASEID, all_of(work_cols)) %>%
+    mutate(across(all_of(work_cols), as.integer)) %>%
+    pivot_longer(-hh_id, names_to = 'hhm_id', names_prefix = 'HH9_D1A_WORK_', values_to = 'wk') %>%
+    mutate(hhm_id = as.integer(hhm_id)) %>%
+    filter(wk %in% c(1L, 2L))
+
+  pay <- nsece_hh %>%
+    select(hh_id = HH9_METH_CASEID, all_of(wage_cols), all_of(unit_cols)) %>%
+    pivot_longer(-hh_id, names_to = c('name', 'hhm_id'), names_pattern = 'HH9_D3D_(WAGE_TC|UNIT)_([0-9]+)$') %>%
+    mutate(hhm_id = as.integer(hhm_id)) %>%
+    pivot_wider() %>%
+    transmute(
+      hh_id, hhm_id,
+      pay      = if_else(is.na(WAGE_TC) | WAGE_TC < 0, NA, WAGE_TC),
+      pay_unit = if_else(is.na(UNIT) | UNIT %in% c(7, 8), NA, UNIT)
+    ) %>%
+    mutate(pay = case_when(
+      pay == 0      ~ NA,
+      pay_unit == 1 ~ pay,
+      pay_unit == 2 ~ pay / 8,
+      pay_unit == 3 ~ pay / 40,
+      pay_unit == 4 ~ pay / 80,
+      pay_unit == 5 ~ pay / (2080 / 12),
+      pay_unit == 6 ~ pay / 2080,
+      TRUE          ~ NA
+    )) %>%
+    select(hh_id, hhm_id, pay)
+
+  hours %>%
+    full_join(worked, by = c('hh_id', 'hhm_id')) %>%
+    full_join(pay, by = c('hh_id', 'hhm_id'))
+}
+
+
+
+couple_sex_x <- function(age1, age2, hi, h1, h2, wk1, wk2, pay1, pay2, income, region) {
+
+  #----------------------------------------------------------------------------
+  # Parent-sex forest inputs for one couple orientation (fill1208 t2_sex.R
+  # fnum, 14 columns). NA -> -9; missing pay -> 0 log pay; income -> log1p,
+  # NA 0.
+  #
+  # Params:
+  #   - age1, age2 (dbl): parent ages (negative = missing)
+  #   - hi (dbl): +1 parent 1 most work hours (WST_PARCH_HI), -1 parent 2, 0 unknown
+  #   - h1, h2 (dbl): reported calendar work hours
+  #   - wk1, wk2 (int): D1a worked last week (1 / 2)
+  #   - pay1, pay2 (dbl): hourly pay
+  #   - income (dbl): household annual income
+  #   - region (int): census region
+  #
+  # Returns: (tibble) gap, hi, h1, h2, hdiff, wk1, wk2, lpay1, lpay2, ldiff,
+  #   age1, age2, linc, region
+  #----------------------------------------------------------------------------
+
+  na9   <- function(v) if_else(is.na(v), -9, as.numeric(v))
+  age1  <- if_else(!is.na(age1) & age1 >= 0, as.numeric(age1), NA_real_)
+  age2  <- if_else(!is.na(age2) & age2 >= 0, as.numeric(age2), NA_real_)
+  h1    <- na9(h1)
+  h2    <- na9(h2)
+  lpay1 <- if_else(is.na(pay1), 0, log(pmax(pay1, 1e-9)))
+  lpay2 <- if_else(is.na(pay2), 0, log(pmax(pay2, 1e-9)))
+  tibble(
+    gap    = na9(age1 - age2),
+    hi     = as.numeric(hi),
+    h1     = h1,
+    h2     = h2,
+    hdiff  = h1 - h2,
+    wk1    = na9(wk1),
+    wk2    = na9(wk2),
+    lpay1  = lpay1,
+    lpay2  = lpay2,
+    ldiff  = lpay1 - lpay2,
+    age1   = na9(age1),
+    age2   = na9(age2),
+    linc   = coalesce(log1p(pmax(as.numeric(income), 0)), 0),
+    region = na9(region)
+  )
+}
+
+
+
+fill_hb_hours <- function(nsece_hb, hb_hours) {
+
+  #----------------------------------------------------------------------------
+  # Home-based owner, helper weekly hours unreported -> weighted least squares
+  # prediction (fill1208 t_hb.R reg_full; Anna, 2026-12-08; replaces
+  # weighted means of listed providers). Sample = listed providers w/ same
+  # filters as home_inputs. 26 HB9_ predictors through fill_reg_x() (region,
+  # urban density as dummies); helper model adds owner's own reported hours.
+  # Owner weights = provider weight; helper = provider weight x helpers.
+  # Predictions clamped to [0, 60].
+  #
+  # Params:
+  #   - nsece_hb (df): home-based provider file
+  #   - hb_hours (tibble): hb_id, own_hrs, helper_hrs (NA = not reported)
+  #
+  # Returns: (tibble) hb_hours w/ own_hrs, helper_hrs filled for listed
+  #   sample (helper only where helpers > 0)
+  #----------------------------------------------------------------------------
+
+  x_cols <- c('HB9_ENRL_TOTAL', 'HB9_ENRL_PAID_NUMCH', 'HB9_ENRL_SAMEHH', 'HB9_ENRL_HOMELESS', 'HB9_PRGM_PAID',
+              'HB9_PRGM_SPONSOR_L', 'HB9_REGION', 'HB9_COMM_URBAN_DENSITY', 'HB9_COMM_POVERTY_DENSITY', 'HB9_H2_NUMHELP',
+              'HB9_STAFF_PRCNT_OUTSIDE', 'HB9_STAFF_PRCNT_PAID', 'HB9_STAFF_PRCNT_UNDER30YRS', 'HB9_STAFF_PRCNT_OVER60YRS',
+              'HB9_STAFF_EDUC_PRCNT_4YR', 'HB9_CAREER_EDUC', 'HB9_TOTAL_EVENING_TC', 'HB9_TOTAL_NONSTD_TC',
+              'HB9_TOTAL_OVERNIGHT_TC', 'HB9_TOTAL_WEEKEND_TC', 'HB9_RVNU_WEEKLY', 'HB9_RVNU_GOVT_NUMCH_CCSUBS',
+              'HB9_CHAR_PAST_UNPAIDREL', 'HB9_CHAR_PAST_PAIDREL', 'HB9_CHAR_PAST_PAIDNOREL', 'HB9_CHAR_PAST_LICENSED')
+  cat_cols <- c('HB9_REGION', 'HB9_COMM_URBAN_DENSITY')
+
+  s <- nsece_hb %>%
+    filter(HB9_METH_SAMPLE_SOURCE == 2, HB9_ENRL_TOTAL >= 0, HB9_CAREER_EDUC > 0, HB9_H2_NUMHELP > -4,
+           HB9_STAFF_EDUC_PRCNT_4YR != -1, HB9_STAFF_EDUC_PRCNT_4YR != -3) %>%
+    mutate(hb_id     = HB9_METH_CASEID,
+           w         = as.numeric(HB9_METH_WEIGHT),
+           n_helpers = if_else(HB9_H2_NUMHELP == -2, 0, as.numeric(HB9_H2_NUMHELP))) %>%
+    inner_join(hb_hours, by = 'hb_id')
+
+  # Owner
+  own_fill <- s$own_hrs
+  tr <- !is.na(s$own_hrs)
+  te <- is.na(s$own_hrs)
+  if (any(te)) {
+    x <- fill_reg_x(s, x_cols, cat_cols)
+    own_fill[te] <- pmin(pmax(fill_reg_predict(x[tr, , drop = FALSE], s$own_hrs[tr], s$w[tr], x[te, , drop = FALSE]), 0), 60)
+  }
+
+  # Helper -- adds owner's own reported hours (NA -> 0 + flag)
+  helper_fill <- s$helper_hrs
+  trh <- s$n_helpers > 0 & !is.na(s$helper_hrs)
+  teh <- s$n_helpers > 0 & is.na(s$helper_hrs)
+  if (any(teh)) {
+    x <- fill_reg_x(s, c(x_cols, 'own_hrs'), cat_cols)
+    helper_fill[teh] <- pmin(pmax(fill_reg_predict(x[trh, , drop = FALSE], s$helper_hrs[trh], (s$w * s$n_helpers)[trh],
+                                                   x[teh, , drop = FALSE]), 0), 60)
+  }
+
+  cat('  Home-based hours fill (listed providers, regression): owner', sum(te), 'of', nrow(s),
+      '(mean filled', round(mean(own_fill[te]), 1), 'h vs reported', round(weighted.mean(s$own_hrs[tr], s$w[tr]), 1),
+      ') | helper', sum(teh), 'of', sum(s$n_helpers > 0), '(mean filled', round(mean(helper_fill[teh]), 1), 'h vs reported',
+      round(weighted.mean(s$helper_hrs[trh], (s$w * s$n_helpers)[trh]), 1), ')\n')
+
+  hb_hours %>%
+    left_join(tibble(hb_id = s$hb_id, own_fill = own_fill, helper_fill = helper_fill), by = 'hb_id') %>%
+    mutate(own_hrs    = coalesce(own_hrs, own_fill),
+           helper_hrs = coalesce(helper_hrs, helper_fill)) %>%
+    select(-own_fill, -helper_fill)
+}
+
+
+
+fill_center_enrollment_nonresponse <- function(nsece_cb, ages) {
+
+  #----------------------------------------------------------------------------
+  # 2024 interviewed centers w/ all six age enrollment items -1 (55 centers):
+  # children 0-5 from weighted least squares of log(max(total 0-5, 1)) on
+  # region, funding items, poverty / urban density, auspice, public-school
+  # flag; Duan smearing (center weights). Fit on interviewed centers w/ known
+  # total (fill1208 f6c.R regression_items; Anna, 2026-12-08). Total split
+  # across six ages by center-weighted mean age shares of responding
+  # interviewed centers, same auspice (all responding if < 30 in auspice).
+  # Records w/ some ages -1 untouched (those ages -> 0 by caller).
+  #
+  # Params:
+  #   - nsece_cb (df): 2024 center file, 2019-style names, raw enrollment codes
+  #   - ages (chr): enrollment age suffixes (INF ... 5YR)
+  #
+  # Returns: (df) nsece_cb w/ CB9_ENRL_<age>, CB9_ENRL_0TO5 filled for those
+  #   centers, FILL_ENRL_CENTER flag (lgl)
+  #----------------------------------------------------------------------------
+
+  col <- function(x) if (x %in% names(nsece_cb)) as.numeric(nsece_cb[[x]]) else rep(NA_real_, nrow(nsece_cb))
+  E   <- sapply(ages, function(a) col(paste0('CB9_ENRL_', a)))
+  ds1 <- nsece_cb$CB9_METH_DATA_SOURCE %in% 1
+  all_neg <- ds1 & rowSums(E == -1, na.rm = TRUE) == length(ages)
+  nsece_cb$FILL_ENRL_CENTER <- all_neg
+  if (!any(all_neg)) return(nsece_cb)
+
+  aus <- col('CB9_PRGM_AUSPICE_EXP')
+  pub <- col('CB9_METH_PUBSCHFLAG')
+  tot <- col('CB9_ENRL_0TO5')
+  cv  <- nsece_center_cov(nsece_cb) %>%
+    mutate(auspice = factor(if_else(is.na(aus) | aus < 0, -99, aus)),
+           pubf    = factor(if_else(is.na(pub), -99, pub)),
+           lt      = log(pmax(tot, 1)))
+  fvars <- c('region', 'fed', 'state', 'mix', 'pk', 'poverty', 'urban', 'auspice', 'pubf')
+
+  train <- ds1 & !all_neg & !is.na(tot) & tot >= 0 & !is.na(cv$cw) & cv$cw > 0
+  d_tr  <- droplevels(cv[train, ])
+  fit   <- lm(lt ~ region + fed + state + mix + pk + poverty + urban + auspice + pubf, data = d_tr, weights = cw)
+  smear <- weighted.mean(exp(residuals(fit)), weights(fit))
+
+  # Level unseen in training -> base level
+  d_new <- cv[all_neg, ]
+  for (v in fvars) {
+    lv <- levels(d_tr[[v]])
+    nv <- as.character(d_new[[v]])
+    d_new[[v]] <- factor(if_else(nv %in% lv, nv, lv[1]), levels = lv)
+  }
+  total_hat <- pmax(exp(suppressWarnings(predict(fit, newdata = d_new))) * smear, 0)
+
+  # Age shares: responding interviewed centers (all six ages >= 0, some children)
+  resp  <- ds1 & !all_neg & rowSums(!is.na(E) & E >= 0) == length(ages) & rowSums(pmax(E, 0), na.rm = TRUE) > 0 &
+    !is.na(cv$cw)
+  sh    <- E[resp, , drop = FALSE] / rowSums(E[resp, , drop = FALSE])
+  ws    <- cv$cw[resp]
+  aus_r <- as.character(cv$auspice[resp])
+  overall <- colSums(sh * ws) / sum(ws)
+  shares  <- t(vapply(as.character(cv$auspice[all_neg]), function(a) {
+    k <- aus_r == a
+    if (sum(k) >= 30) colSums(sh[k, , drop = FALSE] * ws[k]) / sum(ws[k]) else overall
+  }, numeric(length(ages))))
+
+  for (j in seq_along(ages)) {
+    enrl_col <- paste0('CB9_ENRL_', ages[j])
+    v <- as.numeric(nsece_cb[[enrl_col]])
+    v[all_neg] <- total_hat * shares[, j]
+    nsece_cb[[enrl_col]] <- v
+  }
+  v <- as.numeric(nsece_cb$CB9_ENRL_0TO5)
+  v[all_neg] <- total_hat
+  nsece_cb$CB9_ENRL_0TO5 <- v
+
+  cat('  Center enrollment, whole-center nonresponse (all six ages -1): filled', sum(all_neg),
+      'centers | mean children 0-5', round(mean(total_hat), 1), '(fit on', sum(train), 'centers, weighted mean',
+      round(weighted.mean(tot[train], cv$cw[train]), 1), ')\n')
+  nsece_cb
+}
+
+
+
+fill_center_ft_share <- function(nsece_cb, E, FT, is_admin, filled_center) {
+
+  #----------------------------------------------------------------------------
+  # 2024 center full-time share unknown (-4; also any negative share of
+  # whole-center enrollment fills) where age has children: per age, weighted
+  # least squares (fill1208 t_ft.R reg_traits_othft; Anna, 2026-12-08). Fit
+  # on interviewed centers w/ children, known share at that age; weights =
+  # center weight x enrollment. Inputs: public-school flag, for-profit, Head
+  # Start / public pre-K funded children, region, urban density (dummies),
+  # log(enrollment + 1), unweighted mean known share of center's other ages
+  # (0 + flag if none). Clamped [0, 100]. Age w/ < 60 fit rows keeps
+  # enrollment-weighted mean share (old rule). -4 w/o children -> -2.
+  #
+  # Params:
+  #   - nsece_cb (df): 2024 center file, 2019-style names
+  #   - E (mat): enrollment by age (rows = centers, cols = ages), >= 0
+  #   - FT (mat): raw full-time share by age (percent; negative = code)
+  #   - is_admin (lgl): administrative-data center
+  #   - filled_center (lgl): whole-center enrollment fill
+  #
+  # Returns: (list) ft (mat, filled shares), filled (lgl mat, cells filled)
+  #----------------------------------------------------------------------------
+
+  ages   <- colnames(E)
+  w_c    <- as.numeric(nsece_cb$CB9_METH_WEIGHT)
+  x_cols <- intersect(c('CB9_METH_PUBSCHFLAG', 'CB9_A8_PROFIT_R2', 'CB9_REGION', 'CB9_COMM_URBAN_DENSITY',
+                        'CB9_F15_CHILD_FUND_HS_IND', 'CB9_F16_CHILD_FUND_PK_IND'), names(nsece_cb))
+  cat_cols <- c('CB9_REGION', 'CB9_COMM_URBAN_DENSITY')
+  known  <- !is.na(FT) & FT >= 0 & !is.na(E) & E > 0
+  ft_out <- FT
+  filled <- matrix(FALSE, nrow(FT), ncol(FT), dimnames = dimnames(FT))
+  n_reg  <- 0
+  n_mean <- 0
+
+  for (j in seq_along(ages)) {
+    has_kids <- !is.na(E[, j]) & E[, j] > 0
+    recip    <- which(has_kids & !is.na(FT[, j]) & (FT[, j] == -4 | (filled_center & FT[, j] < 0)))
+    train    <- which(!is_admin & !filled_center & known[, j])
+    w_j      <- w_c * E[, j]
+    pred     <- rep(weighted.mean(FT[train, j], w_j[train]), length(recip))
+    if (length(recip) > 0 && length(train) >= 60) {
+      # Other ages' known shares, unweighted mean
+      oth  <- FT[, -j, drop = FALSE]
+      oth[!known[, -j, drop = FALSE]] <- NA
+      othm <- rowMeans(oth, na.rm = TRUE)
+      rows <- c(train, recip)
+      d    <- as.data.frame(nsece_cb)[rows, x_cols, drop = FALSE]
+      d$log_enr <- log(E[rows, j] + 1)
+      x <- fill_reg_x(d, c(x_cols, 'log_enr'), cat_cols)
+      x$othm    <- if_else(is.na(othm[rows]), 0, othm[rows])
+      x$othm_na <- as.numeric(is.na(othm[rows]))
+      itr  <- seq_along(train)
+      ite  <- length(train) + seq_along(recip)
+      pred <- pmin(pmax(fill_reg_predict(x[itr, , drop = FALSE], FT[train, j], w_j[train], x[ite, , drop = FALSE]), 0), 100)
+      n_reg <- n_reg + length(recip)
+    } else {
+      n_mean <- n_mean + length(recip)
+    }
+    ft_out[recip, j] <- pred
+    filled[recip, j] <- TRUE
+    ft_out[!filled[, j] & FT[, j] %in% -4, j] <- -2
+  }
+
+  cat('  Center full-time share unknown, by age: filled', sum(filled), 'center-age cells (regression', n_reg,
+      '| weighted mean, < 60 fit rows', n_mean, ') | mean filled share',
+      if (any(filled)) round(mean(ft_out[filled]), 1) else NA, '%\n')
+  list(ft = ft_out, filled = filled)
+}
+
+
+
+fill_unpriced_center_cells <- function(centers, nsece_cb, seed) {
+
+  #----------------------------------------------------------------------------
+  # Interviewed center age cells w/ children but no price (missing posted
+  # rate; not free) -> split between Low-, High-Priced Center-Based by Low
+  # share (fill1208 f5.R; Anna, 2026-12-08; old rule left them out of every
+  # sector). Low share = FTE-weighted Low share of center's other priced
+  # Low / High cells; none -> probability-style regression forest (Low = 1
+  # vs High among priced paying cells, weights = center weight x FTE) on age
+  # bin, log children, center_cov items, family-pay, public-school,
+  # for-profit, auspice, chain codes. Clamped [0, 1]. Each filled cell
+  # becomes two rows (Low, High), enrollment, FTE scaled by cell_share.
+  #
+  # Params:
+  #   - centers (tibble): processed_centers -- id, center_weight, age_bin,
+  #       ecec_choice, enrollment, enrollment_fte, price
+  #   - nsece_cb (df): interviewed center file (covariates)
+  #   - seed (int): forest seed
+  #
+  # Returns: (tibble) centers w/ filled cells split, cell_share column (1 for
+  #   cells not split)
+  #----------------------------------------------------------------------------
+
+  low   <- 'Low-Priced Center-Based'
+  high  <- 'High-Priced Center-Based'
+  centers$cell_share <- 1
+  recip <- !is.na(centers$enrollment) & centers$enrollment > 0 & is.na(centers$ecec_choice)
+  if (!any(recip)) {
+    cat('  Center cells w/ children, no price: none\n')
+    return(centers)
+  }
+
+  priced <- centers %>%
+    filter(ecec_choice %in% c(low, high)) %>%
+    mutate(y = as.numeric(ecec_choice == low), w = center_weight * enrollment_fte)
+
+  # Step 1: center's other priced Low / High cells
+  other <- priced %>%
+    group_by(id) %>%
+    summarise(other_low = sum(w * y) / sum(w), .groups = 'drop') %>%
+    filter(is.finite(other_low))
+
+  # Step 2: forest
+  col <- function(x) if (x %in% names(nsece_cb)) as.numeric(nsece_cb[[x]]) else rep(NA_real_, nrow(nsece_cb))
+  cat_f <- function(x) factor(if_else(is.na(x), -99, x))
+  cv <- nsece_center_cov(nsece_cb) %>%
+    mutate(fampay_f = cat_f(fampay),
+           pub_f    = cat_f(pub),
+           profit   = cat_f(col('CB9_A8_PROFIT_R2')),
+           auspice  = cat_f(col('CB9_PRGM_AUSPICE_EXP')),
+           chain    = cat_f(col('CB9_A9_CHAIN_R'))) %>%
+    select(-cw, -kids, -fampay, -pub)
+  xs <- c('age', 'lk', 'fed', 'state', 'mix', 'pk', 'poverty', 'urban', 'region', 'fampay_f', 'pub_f', 'profit',
+          'auspice', 'chain')
+  tr <- priced %>%
+    inner_join(cv, by = 'id') %>%
+    filter(!is.na(w), w > 0) %>%
+    mutate(age = factor(age_bin))
+  xs <- xs[vapply(xs, function(v) length(unique(tr[[v]])) > 1, logical(1))]
+
+  new <- centers[recip, ] %>%
+    left_join(other, by = 'id') %>%
+    left_join(cv, by = 'id') %>%
+    mutate(age = factor(age_bin))
+  low_share <- new$other_low
+  use_rf    <- is.na(low_share)
+  if (any(use_rf)) {
+    low_share[use_rf] <- pmin(pmax(
+      fill_forest_predict(tr[, xs], tr$y, new[use_rf, xs], seed = seed, w_train = tr$w), 0), 1)
+  }
+
+  filled <- centers[recip, ] %>% mutate(low_share = low_share)
+  cat('  Center cells w/ children, no price: split Low / High for', sum(recip), 'cells (', sum(!use_rf),
+      'from center\'s other priced cells,', sum(use_rf), 'forest ) | mean Low share', round(mean(low_share), 3),
+      '| weighted children', round(sum(filled$center_weight * filled$enrollment)), '\n')
+
+  bind_rows(
+    centers[!recip, ],
+    filled %>% mutate(ecec_choice = low,  cell_share = low_share),
+    filled %>% mutate(ecec_choice = high, cell_share = 1 - low_share)
+  ) %>%
+    select(-low_share) %>%
+    filter(cell_share > 0) %>%
+    mutate(enrollment     = enrollment * cell_share,
+           enrollment_fte = enrollment_fte * cell_share) %>%
+    arrange(id, age_bin)
+}
+
+
+
+predict_admin_ft_share <- function(nsece_cb, nsece_cb_admin, seed) {
+
+  #----------------------------------------------------------------------------
+  # 2024 administrative-data centers: full-time share of children 0-5
+  # (fill1208 f1.R forest; Anna, 2026-12-08; replaces 1 / 0 / 0.5 from
+  # ADMIN_FULLTIME_CARE / PARTTIME_CARE alone). Regression forest of
+  # child-weighted full-time share on offering (full only / part only /
+  # both or other), log children, 7 center_cov items. Fit on interviewed
+  # centers w/ children, known shares (no filled cells); weights = center
+  # weight x children. Interviewed centers lack ADMIN_ items -- offering
+  # from schedule: full day = mean open hours on open weekdays >= 6, part
+  # day = drop-in care offered. Clamped [0, 1].
+  #
+  # Params:
+  #   - nsece_cb (df): interviewed center file (harmonized, FILL_ flags)
+  #   - nsece_cb_admin (df): administrative-data center file
+  #   - seed (int): forest seed
+  #
+  # Returns: (num) full-time share per row of nsece_cb_admin
+  #----------------------------------------------------------------------------
+
+  ages <- c('INF', '1YR', '2YR', '3YR', '4YR', '5YR')
+  col  <- function(d, x) if (x %in% names(d)) as.numeric(d[[x]]) else rep(NA_real_, nrow(d))
+  cbi  <- nsece_cb %>% filter(CB9_METH_DATA_SOURCE %in% 1)
+
+  # Child-weighted known full-time share
+  E  <- sapply(ages, function(a) col(cbi, paste0('CB9_ENRL_', a)))
+  FT <- sapply(ages, function(a) col(cbi, paste0('CB9_ENRL_FT_', a)))
+  filled_ft <- sapply(ages, function(a) col(cbi, paste0('FILL_FT_', a)) %in% 1)
+  ok <- !is.na(FT) & FT >= 0 & !is.na(E) & E > 0 & !filled_ft
+  ok[col(cbi, 'FILL_ENRL_CENTER') %in% 1, ] <- FALSE
+  e_ok <- ifelse(ok, E, 0)
+  den  <- rowSums(e_ok)
+  ft   <- if_else(den > 0, rowSums(e_ok * ifelse(ok, FT, 0)) / 100 / pmax(den, 1e-9), NA_real_)
+
+  # Offering proxy, interviewed
+  hrs <- sapply(c('MON', 'TUE', 'WED', 'THU', 'FRI'), function(d) col(cbi, paste0('CB9_SCHDL_TOTHRS_', d)))
+  hrs[!is.na(hrs) & hrs <= 0] <- NA
+  mh       <- rowMeans(hrs, na.rm = TRUE)
+  full_day <- !is.na(mh) & mh >= 6
+  dropin   <- col(cbi, 'CB9_A14_DROPIN') %in% 1
+  off_i    <- case_when(full_day & !dropin  ~ 'full_only',
+                        !full_day & !dropin ~ 'part_only',
+                        TRUE                ~ 'both_or_else')
+
+  # Offering, admin
+  full  <- col(nsece_cb_admin, 'CB9_ADMIN_FULLTIME_CARE')
+  part  <- col(nsece_cb_admin, 'CB9_ADMIN_PARTTIME_CARE')
+  off_a <- case_when(full %in% 1 & part %in% 2 ~ 'full_only',
+                     full %in% 2 & part %in% 1 ~ 'part_only',
+                     TRUE                      ~ 'both_or_else')
+
+  xs   <- c('off_f', 'lk', 'fed', 'state', 'mix', 'pk', 'poverty', 'urban', 'region')
+  cv_i <- nsece_center_cov(cbi) %>% mutate(off_f = factor(off_i), y = ft)
+  cv_a <- nsece_center_cov(nsece_cb_admin) %>% mutate(off_f = factor(off_a))
+  tr   <- cv_i %>% filter(!is.na(y), kids > 0, !is.na(cw), cw > 0)
+
+  s <- pmin(pmax(fill_forest_predict(tr[, xs], tr$y, cv_a[, xs], seed = seed, w_train = tr$cw * tr$kids), 0), 1)
+  cat('  Administrative-data full-time share (forest): fit on', nrow(tr), 'interviewed centers (weighted mean',
+      round(weighted.mean(tr$y, tr$cw * tr$kids), 3), ') | admin mean', round(mean(s), 3), 'by offering:',
+      paste(names(tapply(s, off_a, mean)), round(tapply(s, off_a, mean), 3), sep = ' ', collapse = ', '), '\n')
+  s
 }
 
 
