@@ -1225,8 +1225,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         ),
         n_dep_u13 = pmin(3, sum(AGE <= 12)),
         # Family size, filer flag as donor pool's (prepare_donor_pool():
-        # 1 + spouse + children < 18 capped at 3, filer = unit files) -- for
-        # MAGI version of policy median income (prepare_year_context())
+        # 1 + spouse + children < 18 capped at 3, filer = unit files) -- built
+        # for MAGI policy median (removed 2026-12-10), kept for checks
         n_u18          = sum(AGE < 18),
         filer          = as.integer(any(coalesce(filer, 0L) == 1L)),
         # MAGI, wage parts of crosswalk AGI (unit-level, same on every member)

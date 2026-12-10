@@ -184,17 +184,9 @@ Brown, Gibbs, Mahoney and Ninan's model is already estimated on the 2024 NSECE. 
 
 ## Base year → 2024: ACS
 
-The 2024 NSECE is ready to use. The gap is on the ACS side. Current state: Open item 3.
-
-- On Bouchet, `ACS: '/raw_data/ACS/v1/2023'` in `config/default_paths.yaml` holds a 2019 IPUMS extract (`YEAR = 2019`). The lab's shared 2024 extracts (`raw_data/ACS/acs_common_v2/us2024a`, `us2024c`, fixed-width + DDI, not the `ipums_usa.csv` the code reads) have every person variable `1b` uses except `TAXID`, `ADJGINC`, `SPMFAMUNIT`, `SPMTHRESH`, `SPMTOTRES`, `SPMCHXPNS`, `SPMWKXPNS`, and `SPMCAPXPNS`. The same shared extracts carry all eight for 2009–2019 and 2021–2023.
-- IPUMS takes them from Census's ACS SPM research file, released separately from the ACS microdata. A direct IPUMS API request for them on `us2024a` was rejected ("not available in any of the samples currently selected"). Census's ACS SPM research-file page lists 2009–2019 and 2021–2023 (page dated April 2025), with no 2024 file. IPUMS said in December 2025 that it expected the 2024 SPM variables in the first half of 2026. As of 2026-10-27 they are not out and there is no date. ([Census ACS SPM research files](https://www.census.gov/data/datasets/time-series/demo/supplemental-poverty-measure/acs-research-files.html), [IPUMS forum](https://forum.ipums.org/t/spm-variables-in-2024-acs/6898))
-- Each variable feeds a different step.
-  - `TAXID`: the tax units that the Tax-Simulator donor match and taxes are computed on. (`main` also replaces it with a corrected Census crosswalk built from `raw_data/Census-ACS-SPM/v1/2019`, which exists only for 2019.)
-  - `ADJGINC`: baseline AGI and the AGI percentile used in the donor match.
-  - `SPM*`: only the SPM poverty-impact output. `1b` already skips that output when the variables are absent. It stays off until Census publishes the 2024 SPM file.
-- `Budget-Lab-Yale/Affordability-Index` (private repo) builds ACS tax units (`R/02_income/02_tax_units.R`, pointer method with qualifying-child and qualifying-relative rules) from the IPUMS household pointers (`SPLOC`, `MOMLOC`, `POPLOC`), with `TAXID` only as a benchmark, so it does not need the missing 2024 `TAXID`. Tax-Simulator cannot do this step: it computes tax on its own PUF-based tax units and has no ACS input.
-  - `1b` reads `tax_unit_crosswalk_<year>.csv` beside `ipums_usa.csv` (columns `serialno`, `sporder`, `tax_unit`, `agi`, where `tax_unit` is a numeric id unique across households and `agi` is the unit's AGI on every member). It then needs no `TAXID` or `ADJGINC` in the ACS file. Each unit counts as one legacy fragment, so `reconstruct_tax_unit_agi()` returns the unit AGI unchanged. Without the file, a 2024 run stops at the missing `TAXID` and `ADJGINC`, and the message names the file path.
-  - Units and AGI come from the Affordability-Index full income chain (John Iselin's runs). `src/misc/make_tax_unit_crosswalk.R` converts them to the `1b` crosswalk (Open item 3).
+- The 2024 IPUMS ACS has every person variable `1b` uses except `TAXID`, `ADJGINC`, and the SPM variables (`SPMFAMUNIT`, `SPMTHRESH`, `SPMTOTRES`, `SPMCHXPNS`, `SPMWKXPNS`, `SPMCAPXPNS`).
+- Tax units and AGI come from the Affordability-Index crosswalk in both years (`tax_unit_crosswalk_v10_<year>.csv`, Open item 3), so `1b` needs no `TAXID` or `ADJGINC`. `Budget-Lab-Yale/Affordability-Index` builds the units from the IPUMS household pointers (`SPLOC`, `MOMLOC`, `POPLOC`) with qualifying-child and qualifying-relative rules (`R/02_income/02_tax_units.R`). `1b` stops if the crosswalk is missing.
+- The SPM variables feed only the SPM poverty-impact output, and `1b` skips that output when they are absent. IPUMS takes them from Census's ACS SPM research file, which has no 2024 file as of 2026-10-27. ([Census ACS SPM research files](https://www.census.gov/data/datasets/time-series/demo/supplemental-poverty-measure/acs-research-files.html), [IPUMS forum](https://forum.ipums.org/t/spm-variables-in-2024-acs/6898))
 
 ## Decisions and findings
 
@@ -464,7 +456,7 @@ The settings test favored larger nodes for the care forests (square-root predict
 
 The model ages its base-year ACS to each projection year. Aging the processed 2019 ACS to 2024 with the model's own functions (`age_demographics`, `age_economics`, `age_spm_units`, and the employment-rate targets) and comparing it with the processed 2024 ACS (2026-12-08, full ACS sample, Bouchet scratch `fill1208/AG/`):
 
-- Growth factors: parent earnings and hourly earnings, and the work-choice changes in AGI and MAGI, grow with hourly wages. Parent-unit AGI and MAGI grow with GDP per capita. Tax-unit AGI and MAGI grow with hourly wages, and household income with the CPI.
+- Growth factors: parent earnings and hourly earnings, and the work-choice changes in AGI and MAGI, grow with hourly wages. Parent-unit AGI and MAGI grow with GDP per capita. Tax-unit AGI and MAGI grow with hourly wages. Household income is not aged (Harris Eppsteiner, 2026-12-10), because no step after aging uses it. The backtest below compared it with the CPI.
 - Realized 2019 to 2024 growth: median hourly earnings of working parents 1.300 (assumed 1.294). Median parent-unit AGI 1.368 (assumed GDP per capita 1.317). Median tax-unit AGI 1.301. Median household income 1.255 (assumed CPI 1.227).
 - Weighted counts, aged 2019 against real 2024: children under 5 −0.3% (−1.3% to +0.8%), parent units with a child under 5 +8.2%, married parents +1.3%. Real parent units with a child under 5 fell 4.9% from 2019 to 2024, while the aged weights grow them 2.9%.
 - Employment rates (8 sex-by-age groups): mean absolute rate difference 0.0059 (0.0038 to 0.0103).
@@ -478,19 +470,21 @@ The 2019 and 2024 tax crosswalks come from different John Iselin runs, and the 2
 
 ### Policy median check
 
-The demand-policy income tests divide a family's MAGI by the model's median income for a family of four, scaled by family size. The median is the donor median AGI times the ACS ratio of MAGI to AGI. The check compares it with the published figures that the programs use (2026-12-08, full ACS sample, tax donors `2026120715_acs_puf_v9`, Bouchet scratch `fill1208/MED/`). The MAGI/AGI ratio of four-person filers is 1.108 in 2019 and 1.108 in 2024 (1.108 for 2024 aged to 2026). The weighted median MAGI for four-person filers is $89,975 in 2019, $119,357 in 2024, and $129,226 in 2026.
+The demand-policy income tests divide a family's AGI by the model's median income for a family of four, scaled by family size. The median is the weighted median AGI of four-person filers over all returns in that year's tax file, including married-filing-separately returns, as in the published model (Harris Eppsteiner, 2026-12-10: the policies the model represents test AGI, a legal concept).
+
+The check compares the median with the published figures that the programs use (2026-12-10, V10 tax donors `2026120911_acs_puf_v10`, Bouchet scratch `md1210/med.out`). The weighted median AGI of four-person filers is $79,415 in 2019, $105,658 in 2024, and $114,274 in 2026. The 2026 value matches the log of the 1% test runs. Dropping married-filing-separately returns would raise each median by about 1 percent ($80,495, $107,026, and $115,449).
 
 | Year | Published median | Model gap |
 |---|---|---|
-| 2019 | HHS FFY2020, US, $86,363 | +4.2% |
-| 2019 | Census B19119, 2019, $99,048 | -9.2% |
-| 2024 | HHS FFY2024, US, $104,888 | +13.8% |
-| 2024 | HHS FFY2025, US, $114,425 | +4.3% |
-| 2024 | Census B19119, 2024, $125,454 | -4.9% |
-| 2026 | HHS FFY2026, US, $119,584 | +8.1% |
-| 2026 | Census B19119, 2025, $131,352 | -1.6% |
+| 2019 | HHS FFY2020, US, $86,363 | -8.0% |
+| 2019 | Census B19119, 2019, $99,048 | -19.8% |
+| 2024 | HHS FFY2024, US, $104,888 | +0.7% |
+| 2024 | HHS FFY2025, US, $114,425 | -7.7% |
+| 2024 | Census B19119, 2024, $125,454 | -15.8% |
+| 2026 | HHS FFY2026, US, $119,584 | -4.4% |
+| 2026 | Census B19119, 2025, $131,352 | -13.0% |
 
-The median is within 10 percent of Census in every year. 2024 is 13.8% above HHS FFY2024. That table uses 2017-2021 ACS income in 2021 dollars, so it lags 2024 income. The gap against FFY2025 is 4.3%. HHS publishes no US figure for FFY2019, so the 2019 HHS comparison uses FFY2020.
+The AGI median is below every published figure except HHS FFY2024, which uses 2017-2021 ACS income in 2021 dollars and so lags 2024 income. Census B19119 is the money income of four-person families, which includes income that AGI leaves out. HHS publishes no US figure for FFY2019, so the 2019 HHS comparison uses FFY2020.
 
 ### NSECE and ACS overlap check
 
@@ -523,7 +517,7 @@ The open items are:
    - The wage relative to baseline under a policy is (L_policy / L_baseline)^(1/e), which does not involve `L_0` directly. But `L_0` sets the baseline wage and prices, and with them the labor share of each price and the prices families face, so policy results depend on it.
 2. Sector-specific wages for the center labor cost. Closed: the model keeps one wage pair (*Negative non-labor cost for low-priced centers in 2024*).
 3. Tax units, AGI, and SPM (*Base year → 2024: ACS* has the background). `1b` reads `raw_data/ACS/v1/2024/ipums_usa.csv` (extract 36, config key `ACS-2024`) and needs a tax-unit crosswalk beside it, because IPUMS has not released `TAXID`, `ADJGINC`, or the six SPM variables for 2024.
-   - Both years use the Affordability-Index units and AGI (`Budget-Lab-Yale/Affordability-Index`), so both years rank families on one AGI measure (Anna, 2026-11-09 for 2024, 2026-11-20 for 2019). The team agreed that John Iselin's ACS processing for the affordability project (tax units, dependent-claiming rules, income adjustments) supplies the model's tax units. Since 2026-12-09 the crosswalks and tax donors come from his `V10_census` files, implicate 1 (his decision D191), on Tax-Simulator `41ab251`. Units use the `household_tax` claim rule (children go to the unit that lowers the household's federal income tax most). `src/misc/make_tax_unit_crosswalk.R` writes the 1b crosswalk. The converter adds the two rows of a married couple filing separately before it builds the unit AGI, and it writes the return's filing status (`mars`). 1b uses that status for each unit (previously ACS marital status, still used for units with no return). A couple filing separately takes tax rates from joint donors and gets no CDCTC. A married couple living together may also file two unmarried returns, single and single or head of household (his decision D67, about 6 percent of these couples). The converter adds those two returns as well and writes the unit as joint (`mars` 2), so the couple takes joint donors and can claim the CDCTC. Before this fix (2026-12-09) the unit took the first return's status, which matched the couple's combined AGI to single donors. The donor pool drops separate returns, which no ACS unit matches and which would otherwise go to single parents. Separate returns in `V10_census` (weighted): 5.25 million in 2019 and 5.94 million in 2024, of which 1.35 million and 1.46 million have dependents (Bouchet scratch `mfs1209/mfs.out`).
+   - Both years use the Affordability-Index units and AGI (`Budget-Lab-Yale/Affordability-Index`), so both years rank families on one AGI measure (Anna, 2026-11-09 for 2024, 2026-11-20 for 2019). The team agreed that John Iselin's ACS processing for the affordability project (tax units, dependent-claiming rules, income adjustments) supplies the model's tax units. The crosswalks and tax donors come from his `V10_census` files, implicate 1 (his decision D191), on Tax-Simulator `41ab251`. Units use the `household_tax` claim rule (children go to the unit that lowers the household's federal income tax most). `src/misc/make_tax_unit_crosswalk.R` writes the 1b crosswalk. The converter adds the two rows of a married couple filing separately before it builds the unit AGI, and it writes the return's filing status (`mars`). 1b uses that status for each unit (previously ACS marital status, still used for units with no return). A couple filing separately takes tax rates from joint donors and gets no CDCTC. A married couple living together may also file two unmarried returns, single and single or head of household (his decision D67, about 6 percent of these couples). The converter adds those two returns as well and writes the unit as joint (`mars` 2), so the couple takes joint donors and can claim the CDCTC. A single or head-of-household status would match the couple's combined AGI to single donors. The donor pool drops separate returns, which no ACS unit matches and which would otherwise go to single parents. Separate returns in `V10_census` (weighted): 5.25 million in 2019 and 5.94 million in 2024, of which 1.35 million and 1.46 million have dependents (Bouchet scratch `mfs1209/mfs.out`).
    - `check_tax_inputs_current()` stops a run when any of John's files is newer than the crosswalks and donors (`--allow-old-tax-inputs` turns the stop into a warning). Rebuild the crosswalks and donors when John updates his files.
    - 2019 check against the Census crosswalk and IPUMS `ADJGINC` (weighted unless unweighted):
 

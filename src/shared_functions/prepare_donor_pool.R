@@ -28,7 +28,7 @@ prepare_donor_pool <- function(tax_sim_output_path, year) {
   #   - tax_sim_output_path (chr): Path to Tax-Simulator detail output file
   #   - year (int): Tax year
   #
-  # Returns: list with two elements:
+  # Returns: list with three elements:
   #   - donors: tibble with donor records containing:
   #       - donor_id: unique identifier
   #       - pct_bin, joint, n_dep_u13, has_dep: matching variables
@@ -38,6 +38,8 @@ prepare_donor_pool <- function(tax_sim_output_path, year) {
   #       - mtr_wages_p*: full EMTR schedule (31 columns)
   #       - weight: survey weight
   #   - pct_thresholds: named vector mapping percentile breaks to dollar amounts
+  #   - median_agi_4: weighted median AGI of 4-person filers, before
+  #     separate-filer drop
   #----------------------------------------------------------------------------
 
   # Read Tax-Simulator output
@@ -45,10 +47,27 @@ prepare_donor_pool <- function(tax_sim_output_path, year) {
     fread() %>%
     tibble()
 
-  # Filter to non-dependents. Drop married-filing-separately returns (3): ACS
-  # units never separate (separate couple = one unit, matched to joint donors),
-  # so they'd only land in single/HoH cells -- no EITC, wrong rates there
-  tax_data <- tax_data %>% filter(dep_status == 0, filing_status != 3)
+  # Non-dependents only
+  tax_data <- tax_data %>% filter(dep_status == 0)
+
+  # Median AGI of 4-person filers, base of demand-policy income thresholds --
+  # all returns in file (all households, separate filers incl.), as published
+  # model on PUF donors (Harris, 2026-12-10). n_persons as below
+  median_agi_4 <- {
+    m4 <- tax_data %>%
+      mutate(n_persons = 1 + as.integer(filing_status == 2) + pmin(3,
+        (!is.na(dep_age1) & dep_age1 < 18) +
+        (!is.na(dep_age2) & dep_age2 < 18) +
+        (!is.na(dep_age3) & dep_age3 < 18))) %>%
+      filter(filer == 1, n_persons == 4, !is.na(agi), !is.na(weight))
+    ord <- order(m4$agi)
+    m4$agi[ord][which(cumsum(m4$weight[ord]) / sum(m4$weight) >= 0.5)[1]]
+  }
+
+  # Drop married-filing-separately returns (3) from donors: ACS units never
+  # separate (separate couple = one unit, matched to joint donors), so they'd
+  # only land in single/HoH cells -- no EITC, wrong rates there
+  tax_data <- tax_data %>% filter(filing_status != 3)
 
   # Compute percentile thresholds from the data
   pct_thresholds <- compute_agi_percentile_thresholds(tax_data$agi, tax_data$weight)
@@ -95,7 +114,8 @@ prepare_donor_pool <- function(tax_sim_output_path, year) {
 
   return(list(
     donors = donors,
-    pct_thresholds = pct_thresholds
+    pct_thresholds = pct_thresholds,
+    median_agi_4 = median_agi_4
   ))
 }
 

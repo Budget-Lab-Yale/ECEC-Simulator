@@ -1,6 +1,6 @@
 2024 NSECE HOUSEHOLD FILE: THE WEEKLY CALENDAR, THE REFERENCE WEEK, AND MISSING WORK HOURS
 
-Status, 2026-10-28: this report records the review runs of 2026-10-16 on commit `c05fefa`. Words like "current", "today", and "the model" and every line number refer to that commit, not to the current code. The current record is `docs/nsece_2019_to_2024_crosswalk.md`. The `hours` option now draws donors by earner rank and hourly wage band (crosswalk mismatch item 3).
+Status, 2026-10-28: this report records the review runs of 2026-10-16 on commit `c05fefa`. Words like "current", "today", and "the model" and every line number refer to that commit, not to the current code. The current record is `docs/nsece_2019_to_2024_crosswalk.md`. The donor rules studied below are superseded: missing work hours now come from the parent's own 2024 calendar or a regression forest (`decisions.md`, Decision 3).
 
 (Markdown-formatted text; saved as .txt because writing a .md report file was blocked.)
 

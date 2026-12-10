@@ -38,15 +38,15 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     cpi_growth_factor = cpi_growth_factor
   )
 
-  # Demand policies test income on MAGI (meeting 2026-12-04), passed as
-  # agi_matrix so policy signatures stay as is. CDCTC below stays on AGI
-  # (tax law)
+  # Demand policies test income on AGI -- legal concept, used by stylized
+  # Murray-Kaine, BBBA (Harris, 2026-12-10; MAGI test of 2026-12-04
+  # reverted). Utility income stays MAGI (build_final_components())
   subsidy_matrix <- policy_demand(
     parent_units_df = parent_units_df,
     catalog = catalog,
     P = P,
     n_children = n_children,
-    agi_matrix = base$magi_matrix,
+    agi_matrix = base$agi_matrix,
     taxes_matrix = base$taxes_matrix,
     gross_ecec_cost_matrix = base$gross_ecec_cost_matrix,
     child1_cost_matrix = base$child1_cost_matrix,

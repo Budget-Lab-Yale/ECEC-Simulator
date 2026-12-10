@@ -643,9 +643,10 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
   #----------------------------------------------------------------------------
   # Apply economic growth factors to microdata income and earnings fields.
   # Hourly wage growth: earnings, work-choice changes in AGI, MAGI, tax-unit
-  # AGI, MAGI. GDP per capita growth: parent-unit observed AGI, MAGI. CPI
-  # growth: household income. Factors per 2019->2024 aging backtest (Anna,
-  # 2026-12-08; crosswalk doc "Aging backtest").
+  # AGI, MAGI. GDP per capita growth: parent-unit observed AGI, MAGI. Factors
+  # per 2019->2024 aging backtest (Anna, 2026-12-08; crosswalk doc "Aging
+  # backtest"). Household income not aged -- nothing after aging reads it
+  # (Harris, 2026-12-10).
   #
   # Params:
   #   - processed_acs (list): processed ACS microdata tables
@@ -664,12 +665,6 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
   # Calculate growth factors
   hourly_wage_growth <- get_hourly_wage_growth_factor(macro_projections, acs_base_year, target_year)
   income_growth_factor <- get_gdp_per_capita_growth_factor(macro_projections, acs_base_year, target_year)
-  cpi_growth_factor <- get_cpi_growth_factor(macro_projections, acs_base_year, target_year)
-
-  # Household total income: CPI growth -- backtest error 0.021 vs 0.033 GDP per
-  # capita (realized 2019->2024 median 1.255, CPI 1.227, GDP per capita 1.317)
-  processed_acs$households <- processed_acs$households %>%
-    mutate(income = income * cpi_growth_factor)
 
   # Apply hourly wage growth to earnings, GDP per capita growth to AGI
   processed_acs$parent_units <- processed_acs$parent_units %>%
@@ -714,7 +709,7 @@ age_economics <- function(processed_acs, macro_projections, target_year, acs_bas
 
   # Tax-unit AGI, MAGI: hourly wage growth -- backtest error 0.020 vs 0.023 GDP
   # per capita (marginal, difference interval -0.0063 to +0.0002). Same factor
-  # on both -- MAGI/AGI median ratio unchanged
+  # on both. No sim use since MAGI median removed (2026-12-10)
   processed_acs$tax_units <- processed_acs$tax_units %>%
     mutate(agi = agi * hourly_wage_growth,
            across(any_of('magi'), ~ .x * hourly_wage_growth))

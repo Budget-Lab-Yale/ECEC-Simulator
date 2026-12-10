@@ -378,21 +378,15 @@
 
 \begin{itemize}
   \item AGI excludes some resources that a family has but does not pay tax on, such as retirement contributions deducted from a paycheck.
-  \item The family's utility and the policies' income tests now use \emph{modified AGI} (MAGI):
+  \item The family's utility now uses \emph{modified AGI} (MAGI):
 \end{itemize}
 \begin{align*}
   \w{MAGI} = \w{AGI} &+ \w{pre-tax retirement and health payments} \\
   &+ \w{tax-exempt interest, pensions, and Social Security}
 \end{align*}
 \begin{itemize}
-  \item The child care tax credit and the tax match continue to use AGI, because the law defines them in terms of AGI.
-  \item The policies' income tests divide a family's MAGI by a median income, so the median is now on MAGI too. The tax donors carry AGI only, so the model converts their median with the ACS tax units of the same size:
-\end{itemize}
-\begin{equation*}
-  \w{median} = \w{median donor AGI} \times \frac{\w{median MAGI of ACS tax units}}{\w{median AGI of ACS tax units}}
-\end{equation*}
-\begin{itemize}
-  \item Each median is weighted and taken over four-person filing units. On the full sample, the ratio is 1.11 in both years (1.108 in 2019 and 1.108 in 2024).
+  \item The policies' income tests, the child care tax credit, and the tax match continue to use AGI, because the law and the policies that the model represents define them in terms of AGI.
+  \item The income tests divide a family's AGI by the weighted median AGI of four-person filers over all returns in that year's tax file, scaled by family size, as in the published model.
 \end{itemize}
 
 \subsection{Income Under Other Employment Choices}
@@ -516,7 +510,7 @@
 \begin{itemize}
   \item In each projection year, earnings and the income differences between employment choices grow with wages.
   \item A family's AGI and MAGI grow with gross domestic product (GDP) per person.
-  \item The AGI and MAGI of ACS tax units, which set the ratio of MAGI to AGI for the median income, grow with wages. Household income grows with the CPI.
+  \item The AGI and MAGI of ACS tax units grow with wages. Household income is not aged, because no step after aging uses it.
   \item The published model held AGI at base-year values, so a family in 2030 faced 2030 tax brackets with 2024 income.
 \end{itemize}
 
@@ -527,30 +521,5 @@
   \item The poverty measure uses the change in parents' earnings rather than the change in AGI.
   \item Each family's \emph{price wedge} is drawn from a quantile regression forest trained on NSECE prices. Training that forest now uses its own seed (the model's base seed plus 6). A small change elsewhere in the model no longer changes the forest and, with it, every family's price.
 \end{itemize}
-
-\section{Results}
-
-% Tables in tables/ are generated from the run outputs (update.sh, make_memo_tables.R) -- do not edit by hand.
-The published model is the model on main (commit 62763a2) with the 2019 NSECE and the 2019 ACS. The current code is this branch with the V10 tax inputs. Every run uses a 10 percent ACS sample, seed 76, and the Stanford labor-cost multipliers. Costs are totals for 2026 to 2035.
-
-\begin{table}[htbp]
-\centering
-\caption{Published model and current code, by survey year}
-\input{tables/tab_results.tex}
-\end{table}
-
-Table~2 shows the effect of each group of changes. Each processing row is the current code on 2019 data minus a run of the same code with only that group set back to the published method. A positive number means the change raised the cost or the employment effect. The rows do not add to the combined effect, because the changes interact. The tax-unit run uses the Census tax units, which have no MAGI and no taxable-wage detail. In that run, AGI and MAGI under other work choices move by the full change in gross earnings, as in the published model, so the row also includes part of the effects in the MAGI row and the work-choice income row. The 2024 data update is the current code on 2024 data minus the current code on 2019 data.
-
-\begin{table}[htbp]
-\centering
-\caption{Effect of each change}
-\input{tables/tab_sections.tex}
-\end{table}
-
-\begin{table}[htbp]
-\centering
-\caption{Children by type of care, 2030 (thousands)}
-\input{tables/tab_care.tex}
-\end{table}
 
 \end{document}
