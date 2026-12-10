@@ -1224,9 +1224,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           T                  ~ 1
         ),
         n_dep_u13 = pmin(3, sum(AGE <= 12)),
-        # Family size, filer flag as donor pool's (prepare_donor_pool():
-        # 1 + spouse + children < 18 capped at 3, filer = unit files) -- built
-        # for MAGI policy median (removed 2026-12-10), kept for checks
+        # Family size (1 + spouse + children < 18 capped at 3), filer = unit
+        # files -- built for MAGI policy median (removed 2026-12-10), kept for checks
         n_u18          = sum(AGE < 18),
         filer          = as.integer(any(coalesce(filer, 0L) == 1L)),
         # MAGI, wage parts of crosswalk AGI (unit-level, same on every member)
@@ -2198,10 +2197,10 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     ref_scalars <- ACS_REF_PERIOD_SCALAR[[as.character(acs_year)]]
     ref_wages   <- if (is.null(ref_scalars)) 1 else ref_scalars[['wages']]
     ref_se      <- if (is.null(ref_scalars)) 1 else ref_scalars[['self_employment']]
-    cat('  Reference-period scalars (work-choice AGI, MAGI changes): wages', ref_wages, '| self-employment', ref_se, '\n')
+    cat('  Reference-period scalars (work-choice earnings): wages', ref_wages, '| self-employment', ref_se, '\n')
 
     # Create three records per parent unit (one observed + two counterfactuals)
-    expanded_parent_units <- caregiver_base %>%
+    expanded_work_states <- caregiver_base %>%
       expand_grid(employment_choice = c('none', 'pt', 'ft')) %>%
       left_join(mean_hours_weeks, by = 'employment_choice') %>%
       left_join(
@@ -2238,61 +2237,15 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           p_employment == 1 & employment_choice == 'none' ~ 0,
           p_employment == 1                               ~ earnings_pc,
           TRUE                                            ~ hourly_earnings_pc * hours_choice * weeks_choice
-        ),
-        earnings_delta = earnings_choice - earnings_pc
+        )
       ) %>%
       mutate(
-        # Change in caregiver's tax unit AGI. AI AGI holds taxable (W-2 Box 1)
-        # wages, not gross, so AGI moves by change in caregiver's Box 1 wages
-        # (AI rule, compute_box1_wages(); coverage held as observed) plus
-        # change in self-employment. Box 1 change scaled by k = donor Box 1
-        # wages in AGI / unit's ACS Box 1 wages (1 when unit has none), so
-        # no-work removes exactly caregiver's share of wages in AGI. Observed
-        # work choice keeps observed AGI. Caregiver not a filer (dependent
-        # w/ own return): wages not in unit AGI -> no change.
-        # AI AGI, MAGI in calendar-year dollars: Box 1 wages (rule on raw ACS
-        # wages), self-employment times John's reference-period scalars
-        # (ACS_REF_PERIOD_SCALAR) -- same order as AI 04_harmonize.R, so
-        # changes match crosswalk levels
+        # Caregiver's wages, self-employment in each work choice, for the tax
+        # shells (build_tax_states()). Observed choice keeps reported split;
+        # others split earnings as observed, all wages if none reported
         wage_share   = if_else(wages_pc + pmax(se_pc, 0) > 0, wages_pc / (wages_pc + pmax(se_pc, 0)), 1),
         wages_choice = if_else(p_employment == 1 & employment_choice != 'none', wages_pc, wage_share * earnings_choice),
         se_choice    = if_else(p_employment == 1 & employment_choice != 'none', se_pc, earnings_choice - wages_choice),
-        box1_k       = if_else(coalesce(acs_wages_box1, 0) > 0, agi_wages / acs_wages_box1, 1),
-        box1_delta   = ref_wages * (compute_box1_wages(wages_choice, wages_partner, premium_tier, acs_year) -
-                                    compute_box1_wages(wages_pc, wages_partner, premium_tier, acs_year)),
-        se_delta     = se_choice - se_pc,
-        agi_delta    = case_when(
-          p_employment == 1 & employment_choice != 'none'   ~ 0,
-          coalesce(filer_pc, 1L) == 0L                      ~ 0,
-          TRUE                                              ~ box1_k * box1_delta + ref_se * se_delta
-        ),
-        # Change in unit MAGI: MAGI adds pre-tax deductions back, so its wage
-        # part is gross -- moves by caregiver's gross earnings change (wage,
-        # self-employment parts scaled as above), same observed, non-filer
-        # rules as AGI
-        magi_delta   = case_when(
-          p_employment == 1 & employment_choice != 'none'   ~ 0,
-          coalesce(filer_pc, 1L) == 0L                      ~ 0,
-          TRUE                                              ~ ref_wages * (earnings_delta - se_delta) + ref_se * se_delta
-        ),
-        # Change in AGI, MAGI per dollar of caregiver earnings change at a 1%
-        # wage rise in this choice -- 2a wage-elasticity perturbation uses
-        # them, so it charges income tax on change in AGI, as simulation does
-        # (Anna, 2026-12-08, for consistency). Same rules as agi_delta,
-        # magi_delta: non-filer or no earnings in choice -> 0
-        agi_wage_share = case_when(
-          coalesce(filer_pc, 1L) == 0L                      ~ 0,
-          earnings_choice == 0                              ~ 0,
-          TRUE ~ (box1_k * ref_wages * (compute_box1_wages(wages_choice * 1.01, wages_partner, premium_tier, acs_year) -
-                                        compute_box1_wages(wages_choice, wages_partner, premium_tier, acs_year)) +
-                  ref_se * se_choice * 0.01) / (earnings_choice * 0.01)
-        ),
-        magi_wage_share = case_when(
-          coalesce(filer_pc, 1L) == 0L                      ~ 0,
-          earnings_choice == 0                              ~ 0,
-          TRUE ~ (ref_wages * wages_choice + ref_se * se_choice) / earnings_choice
-        ),
-
         # Update hours/weeks/earnings for primary caregiver parent
         hours1 = case_when(
           is.na(hhm_id2)        ~ hours_choice,
@@ -2324,7 +2277,14 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           primary_caregiver == 1    ~ baseline_earnings2,
           primary_caregiver == 2    ~ earnings_choice
         )
-      ) %>%
+      )
+
+    # Caregiver's earnings in each work state, input to the tax-shell build
+    # (src/tax_shells/). pt_101, ft_101: same state, caregiver wages 1% higher
+    # (2a wage, return-to-work elasticities)
+    tax_states <- build_tax_states(expanded_work_states, ref_wages, ref_se, acs_year)
+
+    expanded_parent_units <- expanded_work_states %>%
       select(
         -hhm_id_pc, -per_weight_pc, -hours_pc, -weeks_pc, -earnings_pc,
         -hourly_earnings_pc, -employment_choice_observed, -mean_hours, -mean_weeks,
@@ -2332,7 +2292,6 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         -hours_choice, -weeks_choice, -earnings_choice,
         -wages_pc, -se_pc, -filer_pc, -same_tu, -wages_partner, -tax_unit_id_pc,
         -agi_wages, -acs_wages_box1, -premium_tier, -wage_share, -wages_choice, -se_choice,
-        -box1_k, -box1_delta, -se_delta,
         -wages1, -se_earnings1, -filer1, -wages2, -se_earnings2, -filer2
       ) %>%
       relocate(employment_choice, .after = tax_unit_id2)
@@ -2346,59 +2305,32 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         left_join(
           processed_acs_2019$tax_units %>%
             select(hh_id, tax_unit_id1 = tax_unit_id, filing_status1 = filing_status, n_dep_u13_1 = n_dep_u13,
-                   agi1 = agi, magi1 = magi),
+                   baseline_agi1 = agi),
           by = c('hh_id', 'tax_unit_id1')
         ) %>%
         left_join(
           processed_acs_2019$tax_units %>%
             select(hh_id, tax_unit_id2 = tax_unit_id, filing_status2 = filing_status, n_dep_u13_2 = n_dep_u13,
-                   agi2 = agi, magi2 = magi),
+                   baseline_agi2 = agi),
           by = c('hh_id', 'tax_unit_id2')
         ) %>%
         mutate(
           across(
-            .cols = c(filing_status2, n_dep_u13_2, agi2, magi2),
+            .cols = c(filing_status2, n_dep_u13_2, baseline_agi2),
             .fns  = ~ if_else(is.na(tax_unit_id2) | (tax_unit_id1 == tax_unit_id2), NA, .)
           )
         ) %>%
         select(hh_id, parent_unit_id, employment_choice, filing_status1, filing_status2, n_dep_u13_1, n_dep_u13_2,
-               agi1, agi2, magi1, magi2)
+               baseline_agi1, baseline_agi2)
     }
 
-    # Join AGI to expanded parent_units and adjust by agi_delta (taxable-wage
-    # change). agi_delta1/2 also drive income tax change in 3b (EMTR x change
-    # in AGI). Payroll tax stays on gross earnings. 3b age_economics() grows
-    # agi_delta1/2 by hourly wages, baseline_agi1/2 by GDP per capita
+    # Observed AGI of each parent's tax unit, baseline_agi1/2: income rank in
+    # price-wedge model. Taxes, AGI, MAGI by work choice come from tax shells
     expanded_parent_units %>%
-      left_join(agi_data, by = c('hh_id', 'parent_unit_id', 'employment_choice')) %>%
-      mutate(
-        baseline_agi1 = agi1,
-        baseline_agi2 = agi2,
-
-        agi_delta1 = case_when(
-          is.na(agi2)            ~ agi_delta,
-          primary_caregiver == 1 ~ agi_delta,
-          primary_caregiver == 2 ~ 0
-        ),
-        agi_delta2 = case_when(
-          is.na(agi2)            ~ NA_real_,
-          primary_caregiver == 1 ~ 0,
-          primary_caregiver == 2 ~ agi_delta
-        ),
-
-        agi1 = agi1 + agi_delta1,
-        agi2 = if_else(is.na(agi2), NA_real_, agi2 + coalesce(agi_delta2, 0)),
-
-        # MAGI (utility, demand policy income) moves by gross change on
-        # caregiver's unit. magi_delta1/2 kept -- 3b age_economics() grows
-        # work-choice changes by hourly wages, observed income by GDP per capita
-        magi_delta1 = if_else(is.na(agi2) | primary_caregiver == 1, magi_delta, 0),
-        magi_delta2 = if_else(is.na(magi2), NA_real_, if_else(primary_caregiver == 2, magi_delta, 0)),
-        magi1 = magi1 + magi_delta1,
-        magi2 = if_else(is.na(magi2), NA_real_, magi2 + magi_delta2)
-      ) %>%
-      select(-earnings_delta, -agi_delta, -magi_delta)
+      left_join(agi_data, by = c('hh_id', 'parent_unit_id', 'employment_choice'))
   }
+
+  processed_acs_2019$tax_states <- tax_states
 
   # Preserve observed employment choice before RF replacement
   observed_emp_lookup <- processed_acs_2019$parent_units %>%
@@ -2687,7 +2619,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   #-------------------------------------------
 
   c('households', 'household_members', 'parent_units', 'children', 'tax_units',
-    'enrollment', 'enrollment_joint') %>%
+    'enrollment', 'enrollment_joint', 'tax_states') %>%
     walk(
       .f = function(table_name) {
         estimation_info$paths$data %>%
@@ -2715,4 +2647,65 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
   cat('ACS data processing complete!\n')
+}
+
+
+
+build_tax_states <- function(work_states, ref_wages, ref_se, acs_year) {
+
+  #----------------------------------------------------------------------------
+  # Caregiver's earnings under each work choice, in the form the tax-shell
+  # build (src/tax_shells/) reads. One row per parent unit and work state:
+  # none, pt, ft, plus pt_101 and ft_101 (the same state with caregiver wages
+  # and self-employment 1% higher, for the calibration's wage elasticities).
+  # box1_* are unit Box 1 wages (caregiver plus co-filing partner) in
+  # calendar-year dollars, the concept Affordability-Index returns hold.
+  #
+  # Params:
+  #   - work_states (df): Parent unit x employment_choice rows from
+  #       run_acs_processing() with the caregiver's wage, self-employment parts
+  #   - ref_wages (dbl): Reference-period scalar on wages
+  #   - ref_se (dbl): Reference-period scalar on self-employment
+  #   - acs_year (int): ACS base year
+  #
+  # Returns: (df) Tax-state table
+  #----------------------------------------------------------------------------
+
+  base_states <- work_states %>%
+    group_by(hh_id, parent_unit_id) %>%
+    mutate(employment_observed = employment_choice[p_employment == 1][1]) %>%
+    ungroup() %>%
+    transmute(
+      hh_id, parent_unit_id, hhm_id1, hhm_id2, hhm_id_pc, primary_caregiver, caregiver_unit,
+      filer_pc, tax_unit_id1, tax_unit_id2, tax_unit_id_pc, premium_tier,
+      emp_state = employment_choice, employment_observed,
+      wages_partner, wages_obs = wages_pc, se_obs = se_pc,
+      se_partner    = if_else(same_tu, coalesce(if_else(primary_caregiver == 1, se_earnings2, se_earnings1), 0), 0),
+      wages_choice, se_choice,
+      earnings_pc   = earnings_choice
+    )
+
+  raised <- base_states %>%
+    filter(emp_state %in% c('pt', 'ft')) %>%
+    mutate(
+      emp_state    = paste0(emp_state, '_101'),
+      wages_choice = wages_choice * 1.01,
+      se_choice    = se_choice * 1.01,
+      earnings_pc  = earnings_pc * 1.01
+    )
+
+  out <- bind_rows(base_states, raised) %>%
+    mutate(
+      ref_wages  = ref_wages,
+      ref_se     = ref_se,
+      box1_obs   = ref_wages * compute_box1_wages(wages_obs, wages_partner, premium_tier, acs_year),
+      box1_state = ref_wages * compute_box1_wages(wages_choice, wages_partner, premium_tier, acs_year)
+    ) %>%
+    arrange(hh_id, parent_unit_id, emp_state)
+
+  # Every parent unit has all five states, and a caregiver out of work earns nothing
+  stopifnot(nrow(out) == 5 * nrow(distinct(out, hh_id, parent_unit_id)))
+  stopifnot(all(out$earnings_pc[out$emp_state == 'none'] == 0))
+  stopifnot(!anyNA(out$box1_state), !anyNA(out$earnings_pc))
+  out
 }

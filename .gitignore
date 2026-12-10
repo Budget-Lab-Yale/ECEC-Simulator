@@ -15,8 +15,8 @@ slurm/logs/
 # Score runscript -- kept on Bouchet, out of public repo
 config/runscripts/report_runs.csv
 
-# Machine paths for src/misc/make_acs_puf_tax_donors.R -- template is tax_donor_paths.example.yaml
-config/tax_donor_paths.yaml
+# Python bytecode
+__pycache__/
 
 # Memos, results, local build files -- never on GitHub
 local/
