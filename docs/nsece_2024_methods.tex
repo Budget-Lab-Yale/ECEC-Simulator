@@ -406,6 +406,7 @@
 \begin{itemize}
   \item For part-time and full-time work, random forests estimated on primary caregivers of parent units who chose $c$ predict the hours and weeks, one forest for each. They use the caregiver's age, sex, education, marital status, race, ethnicity, and wage, the partner's hours and earnings, the number and ages of the children, household income and size, and region. A predictor that is missing for a family takes the weighted median (or most common value) of the estimation sample. Weekly hours are at least 0, and weeks are between 0 and 52. Each forest has 1,000 trees, each split tries every predictor, and a group of fewer than 5 caregivers is not split further.
   \item For the choice the caregiver made, $\hat{h}_c$ and $\hat{n}_c$ are the caregiver's own reported hours and weeks.
+  \item A caregiver who was not at work in the survey week but reported usual hours and weeks for the past 12 months uses those own hours and weeks for the work choice they match (part-time under 35 hours, full-time otherwise). The other work choice uses the forests. We tested this rule on CPS ASEC respondents linked across two years who were not at work in March but had earned in the prior year. For those who worked the next year, the rule predicts next-year earnings with a mean absolute error of \$23,700, compared with \$31,700 for the forests alone.
 \end{itemize}
 \begin{itemize}
   \item Earnings are split into wages $W_c$ and self-employment income $S_c$ in the same proportions as the caregiver's observed earnings.

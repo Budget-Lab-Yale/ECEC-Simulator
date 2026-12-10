@@ -830,9 +830,10 @@ prepare_parent_units <- function(parent_units, children, households, donor_pool,
     calculate_taxes_with_donors(donor_pool, wage_thresholds, tax_max) %>%
     mutate(
       agi          = agi1 + replace_na(agi2, 0),
-      # Utility, demand policy income: MAGI (AGI + pre-tax deductions +
-      # nontaxable interest, pensions, Social Security); ACS files before
-      # 2026-12-04 lack it -> AGI
+      # Utility income: MAGI (AGI + pre-tax deductions + nontaxable
+      # interest, pensions, Social Security); ACS files before 2026-12-04
+      # lack it -> AGI. Demand-policy income tests use AGI
+      # (compute_policy_components())
       magi         = if ('magi1' %in% names(.)) magi1 + replace_na(magi2, 0) else agi,
       total_tax    = liab_iit + liab_payroll,
       income_tax   = liab_iit,

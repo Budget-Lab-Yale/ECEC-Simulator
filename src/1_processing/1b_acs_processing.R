@@ -969,6 +969,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         at_work     = as.integer(EMPSTATD %in% c(10, 14)),
         hours       = if_else(at_work == 1L, as.numeric(UHRSWORK), 0),
         weeks       = if_else(at_work == 1L, as.numeric(WKSWORK1), 0),
+        # Usual hours, weeks of past 12 months, not zeroed -- caregiver not
+        # at work now takes own past hours, weeks for matching work choice
+        # (Anna, 2026-12-10)
+        past_hours  = as.numeric(UHRSWORK),
+        past_weeks  = as.numeric(WKSWORK1),
         wages       = if_else(INCWAGE  != 999999, INCWAGE,  0),
         se_earnings = if_else(INCBUS00 != 999999, INCBUS00, 0),
         earnings    = wages + se_earnings,
@@ -983,7 +988,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         age = AGE, male, married,
         race = RACE, hispanic,
         educ = EDUC, educd = EDUCD,
-        hours, weeks, earnings, hourly_earnings,
+        hours, weeks, past_hours, past_weeks, earnings, hourly_earnings,
         wages, se_earnings, filer
       ) %>%
       arrange(hh_id, hhm_id)
@@ -1191,8 +1196,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         per_weight1, per_weight2,
         age1, male1, married1, race1, hispanic1, educ1, educd1,
         age2, male2, married2, race2, hispanic2, educ2, educd2,
-        hours1, weeks1, earnings1, hourly_earnings1,
-        hours2, weeks2, earnings2, hourly_earnings2,
+        hours1, weeks1, past_hours1, past_weeks1, earnings1, hourly_earnings1,
+        hours2, weeks2, past_hours2, past_weeks2, earnings2, hourly_earnings2,
         wages1, se_earnings1, filer1, wages2, se_earnings2, filer2
       ) %>%
       # Parent units w/ parent under 18 kept (Anna, 2026-11-12) -- NSECE
@@ -2170,8 +2175,24 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           hours_pc < 35 ~ 'pt',
           hours_pc >= 35 ~ 'ft',
           TRUE ~ 'none'
+        ),
+        # Caregiver not at work now w/ past-year hours, weeks: own past
+        # hours, weeks fill work choice they match (pt < 35 h, else ft);
+        # other work choice keeps forest. CPS ASEC linked-year test (acc1210,
+        # 2026-12-10): next-year earnings MAE $23.7k vs forest $31.7k, bias
+        # +$3.4k vs +$12.6k
+        past_hours_pc = if_else(primary_caregiver == 1, past_hours1, past_hours2),
+        past_weeks_pc = if_else(primary_caregiver == 1, past_weeks1, past_weeks2),
+        own_past_cls  = case_when(
+          employment_choice_observed != 'none'                      ~ NA_character_,
+          coalesce(past_hours_pc, 0) <= 0 | coalesce(past_weeks_pc, 0) <= 0 ~ NA_character_,
+          past_hours_pc < 35                                        ~ 'pt',
+          TRUE                                                      ~ 'ft'
         )
       )
+    cat('  Caregivers not at work now w/ own past hours, weeks for matching work choice:',
+        sum(!is.na(caregiver_base$own_past_cls)), 'units (pt',
+        sum(caregiver_base$own_past_cls %in% 'pt'), '| ft', sum(caregiver_base$own_past_cls %in% 'ft'), ')\n')
 
     # Mean hours, weeks by observed employment status -- used for 'none'
     # counterfactual only; pt, ft counterfactuals take per-unit forest
@@ -2220,12 +2241,15 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       mutate(
         p_employment = as.integer(employment_choice == employment_choice_observed),
 
-        # Observed choice keeps own hours, weeks; pt, ft not made -> unit's
+        # Observed choice keeps own hours, weeks; pt, ft not made -> own past
+        # hours, weeks if choice matches them (own_past_cls), else unit's
         # forest prediction; 'none' not made -> state mean (as before)
-        cf_hours        = case_when(employment_choice == 'pt' ~ cf_hours_pt,
+        cf_hours        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_hours_pc,
+                                    employment_choice == 'pt' ~ cf_hours_pt,
                                     employment_choice == 'ft' ~ cf_hours_ft,
                                     TRUE                      ~ mean_hours),
-        cf_weeks        = case_when(employment_choice == 'pt' ~ cf_weeks_pt,
+        cf_weeks        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_weeks_pc,
+                                    employment_choice == 'pt' ~ cf_weeks_pt,
                                     employment_choice == 'ft' ~ cf_weeks_ft,
                                     TRUE                      ~ mean_weeks),
         hours_choice    = if_else(p_employment == 1, hours_pc, cf_hours),
@@ -2329,6 +2353,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         -hhm_id_pc, -per_weight_pc, -hours_pc, -weeks_pc, -earnings_pc,
         -hourly_earnings_pc, -employment_choice_observed, -mean_hours, -mean_weeks,
         -cf_hours, -cf_weeks, -cf_hours_pt, -cf_weeks_pt, -cf_hours_ft, -cf_weeks_ft,
+        -past_hours_pc, -past_weeks_pc, -own_past_cls,
+        -past_hours1, -past_weeks1, -past_hours2, -past_weeks2,
         -hours_choice, -weeks_choice, -earnings_choice,
         -wages_pc, -se_pc, -filer_pc, -same_tu, -wages_partner, -tax_unit_id_pc,
         -agi_wages, -acs_wages_box1, -premium_tier, -wage_share, -wages_choice, -se_choice,
