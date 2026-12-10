@@ -372,7 +372,7 @@
   \item When a center enrolls children of an age but reports no price for it, the published model dropped those children from every sector. Those children are 15 percent of enrolled children in 2019 and 13 percent in 2024. They are now placed in the low-priced and high-priced sectors in the proportions of the center's other priced ages. If the center has no other priced age, a random forest predicts the proportions from the center's characteristics.
 \end{itemize}
 
-\section{Updates to Tax-Simulator Linkage}
+\section{Updates to Taxes}
 
 \subsection{Modified AGI}
 
@@ -385,7 +385,7 @@
   &+ \w{tax-exempt interest, pensions, and Social Security}
 \end{align*}
 \begin{itemize}
-  \item The policies' income tests, the child care tax credit, and the tax match continue to use AGI, because the law and the policies that the model represents define them in terms of AGI.
+  \item The policies' income tests, and the child care tax credit continue to use AGI, because the law and the policies that the model represents define them in terms of AGI.
   \item The income tests divide a family's AGI by the weighted median AGI of four-person filers over all returns in that year's tax file, scaled by family size, as in the published model.
 \end{itemize}
 
@@ -431,23 +431,22 @@
 \end{equation*}
 \begin{itemize}
   \item The ratio $k$ makes the change consistent with the wages on the family's return in John Iselin's files.
-  \item Both changes equal 0 under the choice the caregiver made and for a caregiver who is not on a filed return.
+  \item Both changes equal 0 under the choice the caregiver made, when that is a choice with work, and for a caregiver who is not on a filed return. Under no work the caregiver's earnings are always removed.
   \item The published model changed AGI by the full change in earnings, which overstated the increase in AGI when a parent works more.
 \end{itemize}
 
-\subsection{Tax Donors and Taxes}
+\subsection{Taxes}
 
 \begin{itemize}
-  \item Each family's tax rates come from a \emph{tax donor}, a tax return assigned to the family.
-  \item The donor is now the family's own return from John Iselin's files, run through Tax-Simulator with the child care credit turned off, because the model calculates that credit itself.
-  \item A family's taxes are:
+  \item Taxes come from the family's own federal returns in John Iselin's files. For each employment choice and simulation year, the Budget Lab's tax calculator runs each return with the caregiver's earnings under that choice and that year's law. These results are called \emph{tax shells}.
+  \item A family has one return or two: two when the parents are unmarried, file separately, or were assigned two unmarried returns.
+  \item The tax shells leave out the child care credit, the child tax credit, and the earned income tax credit. The model calculates those three on each return, so a policy can change them.
 \end{itemize}
 \begin{gather*}
-  \w{income tax} = \w{average tax rate} \times \w{AGI} + \w{EMTR} \times \Delta\w{AGI} \\
-  \w{payroll tax} = 7.65\% \times \w{earnings, with the Social Security portion capped}
+  \w{taxes} = \w{income tax before credits} - \w{all credits except the child care credit} + \w{payroll tax}
 \end{gather*}
 \begin{itemize}
-  \item The \emph{effective marginal tax rate} (EMTR) is the tax on an additional dollar of income.
+  \item The child care credit lowers the cost of care instead. Each nonrefundable credit is limited to the income tax left after the credits that come before it: the child care credit first, then the child tax credit.
 \end{itemize}
 
 \section{Updates to Calibration and Simulation}
@@ -470,13 +469,7 @@
   \item The employment probability comes from a random forest estimated on ACS caregivers, with the settings of the published model.
   \item Calibration also sets the parameters of $V$ so that the model matches the targeted \emph{elasticities}, the percentage change in a choice that results from a 1 percent change in the cost of care or in income.
   \item Income in $V$ is now MAGI rather than AGI.
-  \item When calibration simulates a 1 percent wage increase, AGI and MAGI change by the rules for other employment choices, expressed as two shares:
-\end{itemize}
-\begin{equation*}
-  \Delta\w{AGI} = \w{AGI wage share} \times \Delta E, \qquad \Delta\w{MAGI} = \w{MAGI wage share} \times \Delta E
-\end{equation*}
-\begin{itemize}
-  \item Income tax applies only to the change in AGI.
+  \item When calibration simulates a 1 percent wage increase, taxes come from tax shells computed with the caregiver's earnings 1 percent higher.
 \end{itemize}
 
 \subsection{Wages in Simulation}
@@ -509,8 +502,8 @@
 
 \begin{itemize}
   \item In each projection year, earnings and the income differences between employment choices grow with wages.
-  \item A family's AGI and MAGI grow with gross domestic product (GDP) per person.
-  \item The AGI and MAGI of ACS tax units grow with wages. Household income is not aged, because no step after aging uses it.
+  \item On each tax return, wages and self-employment income grow with wages, and every other amount grows at its own rate per return in the Budget Lab's tax data projections.
+  \item Household income is not aged, because no step after aging uses it.
   \item The published model held AGI at base-year values, so a family in 2030 faced 2030 tax brackets with 2024 income.
 \end{itemize}
 
