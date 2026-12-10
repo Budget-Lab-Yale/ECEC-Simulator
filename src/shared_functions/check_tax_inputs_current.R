@@ -1,18 +1,18 @@
-check_tax_inputs_current <- function(donor_dir, allow_old = FALSE) {
+check_tax_inputs_current <- function(shell_dir, allow_old = FALSE) {
 
   #----------------------------------------------------------------------------
   # Stops run when John Iselin's production income run (Affordability-Index
   # data/interim/weights_census/income/<year>) no longer matches run that
-  # built tax donors, crosswalks -- i.e. he promoted newer run, inputs need
-  # rebuild. Record = <donor_dir>/source_run.csv, written by
-  # make_acs_puf_tax_donors.R record stage: one row per input file
+  # built tax shells, crosswalks -- i.e. he promoted newer run, inputs need
+  # rebuild. Record = <shell_dir>/source_run.csv, written by
+  # src/tax_shells/finish.py: one row per input file
   # (year, file, live_path, size, mtime, md5). Size + mtime match -> current.
   # Else md5 decides (touch w/o content change passes). Live folder
-  # unreadable (not on Bouchet, no access) or no record (older donor folders)
+  # unreadable (not on Bouchet, no access) or no record
   # -> warning only (Anna, 2026-12-08: inputs always from John's newest run).
   #
   # Params:
-  #   - donor_dir (chr): tax donor folder (Tax-Simulator dependency)
+  #   - shell_dir (chr): tax-shell folder of one base year (get_tax_shell_dir())
   #   - allow_old (lgl): TRUE -> warn instead of stop (--allow-old-tax-inputs,
   #     e.g. rerunning past results)
   #
@@ -20,10 +20,10 @@ check_tax_inputs_current <- function(donor_dir, allow_old = FALSE) {
   #   stale w/ allow_old, invisibly
   #----------------------------------------------------------------------------
 
-  record_file <- file.path(donor_dir, 'source_run.csv')
+  record_file <- file.path(shell_dir, 'source_run.csv')
   if (!file.exists(record_file)) {
     warning('Tax inputs not checked against John Iselin\'s newest income run: no ', record_file,
-            '. Write it with Rscript src/misc/make_acs_puf_tax_donors.R record (Bouchet).')
+            '. src/tax_shells/finish.py writes it (Bouchet).')
     return(invisible(FALSE))
   }
 
@@ -50,13 +50,12 @@ check_tax_inputs_current <- function(donor_dir, allow_old = FALSE) {
   }
 
   msg <- paste0(
-    'John Iselin\'s production income run changed since the tax donors and crosswalks were built from ',
+    'John Iselin\'s production income run changed since the tax shells and crosswalks were built from ',
     rec$run[1], '. Changed files:\n',
     paste0('  ', rec$live_path[changed], ' (now ', format(info$mtime[changed], '%Y-%m-%d %H:%M'), ')', collapse = '\n'),
     '\nRebuild both from his newest run: snapshot it, then src/misc/make_tax_unit_crosswalk.R for each year ',
-    'and src/misc/make_acs_puf_tax_donors.R (prep, calc, merge, check, record), and point Tax-Simulator in ',
-    'config/default_paths.yaml and the crosswalk name in 1b at the new files. To rerun with the old inputs on ',
-    'purpose, add --allow-old-tax-inputs.'
+    'and the tax shells (src/tax_shells/README.md), and point Tax-Shells in config/default_paths.yaml and the ',
+    'crosswalk name in 1b at the new files. To rerun with the old inputs on purpose, add --allow-old-tax-inputs.'
   )
   if (allow_old) {
     warning(msg)

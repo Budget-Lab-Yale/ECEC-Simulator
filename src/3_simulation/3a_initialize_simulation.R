@@ -21,53 +21,6 @@ initialize_simulation <- function() {
   #   price models, and cached price wedges
   #----------------------------------------------------------------------------
 
-  # Calculate OASI tax maximums using AWI from macro projections.
-  # Indexes to 2025 actual values: 2023: $160,200, 2024: $168,600, 2025: $176,100
-  calculate_oasi_tax_max <- function(scenario_info) {
-
-    #--------------------------------------------------------------------------
-    # Calculate OASI tax maximums for each simulation year using AWI from
-    # macro projections, indexed to 2025 actual values.
-    #
-    # Params:
-    #   - scenario_info (list): scenario configuration with paths and years
-    #
-    # Returns: (df) tibble with year and oasi_tax_max columns
-    #--------------------------------------------------------------------------
-
-    known_values <- tibble(
-      year = as.integer(names(OASI_TAX_MAX_KNOWN)),
-      oasi_tax_max = unlist(OASI_TAX_MAX_KNOWN)
-    )
-
-    macro_projections_local <- bind_rows(
-      read_csv(file.path(scenario_info$paths$`Macro-Projections`, 'historical.csv'),  show_col_types = F),
-      read_csv(file.path(scenario_info$paths$`Macro-Projections`, 'projections.csv'), show_col_types = F)
-    )
-
-    awi_2025 <- macro_projections_local %>%
-      filter(year == 2025) %>%
-      pull(awi)
-
-    oasi_table <- tibble(year = scenario_info$years) %>%
-      left_join(known_values, by = 'year') %>%
-      left_join(
-        macro_projections_local %>% select(year, awi),
-        by = 'year'
-      ) %>%
-      mutate(
-        oasi_tax_max = if_else(
-          is.na(oasi_tax_max),
-          176100 * (awi / awi_2025),
-          oasi_tax_max
-        )
-      ) %>%
-      select(year, oasi_tax_max)
-
-    return(oasi_table)
-  }
-
-
   all_scenarios <- runscript %>%
     pull(id) %>%
     unique()
@@ -93,6 +46,14 @@ initialize_simulation <- function() {
     )
   }
 
+
+  # ACS interface and calibration must belong to these tax shells
+  tax_shell_id <- validate_tax_shells(
+    data_dir           = file.path(output_root, 'estimation', 'data'),
+    base_year          = acs_base_year,
+    demand_params_path = file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
+  )
+  write_shell_record(tax_shell_id)
 
   # Read simulation base year microdata
   {
@@ -364,15 +325,6 @@ initialize_simulation <- function() {
     read_csv(file.path(baseline_info$paths$`Macro-Projections`, 'projections.csv'), show_col_types = FALSE)
   )
 
-  # Calculate OASI tax max for all scenarios
-  baseline_info$law <- list(tax_max = calculate_oasi_tax_max(baseline_info))
-
-  for (scenario_id in counterfactual_ids) {
-    counterfactual_infos[[scenario_id]]$law <- list(
-      tax_max = calculate_oasi_tax_max(counterfactual_infos[[scenario_id]])
-    )
-  }
-
   # Initialize summary accumulators
   summary_accumulators <- {
     empty_accum <- function(fields) setNames(lapply(fields, function(x) tibble()), fields)
@@ -411,6 +363,7 @@ initialize_simulation <- function() {
   # Return simulation context
   list(
     baseline_id              = baseline_id,
+    tax_shell_id             = tax_shell_id,
     counterfactual_ids       = counterfactual_ids,
     baseline_info            = baseline_info,
     counterfactual_infos     = counterfactual_infos,

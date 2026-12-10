@@ -6,14 +6,11 @@
 # This file contains all global constants used throughout the simulation.
 # Constants are organized by domain:
 #   - Care hours and schedule
-#   - Tax parameters
 #   - Optimizer settings
 #   - Demand model parameters
-#   - OASI tax maximums (known historical values)
 #   - Employment targeting groups
 #   - Parent unit types
 #   - Simulation variable columns
-#   - AGI binning and EMTR columns
 #
 # Called from: all phases (1a, 1b, 2a, 3a, 3b, 3c, 3d, 4a)
 #------------------------------------------------------------------------------
@@ -44,15 +41,6 @@ SECTOR_MAPPING <- tibble(
                 'High-Priced Center-Based', 'Paid Home-Based'),
   sector_id = c(1, 2, 3, 4)
 )
-
-
-
-#------------------------------------------------------------------------------
-# Payroll Tax Parameters (Employee Share)
-#------------------------------------------------------------------------------
-
-MEDICARE_TAX_RATE <- 0.0145  # Medicare tax rate (1.45%)
-OASI_TAX_RATE     <- 0.062   # Old-Age and Survivors Insurance rate (6.2%)
 
 
 
@@ -103,8 +91,8 @@ ACS_REF_PERIOD_SCALAR <- list(
 #
 # The model is calibrated on one NSECE survey and one ACS year. The ACS year
 # is the model's base year: incomes and utility are measured in its dollars,
-# growth factors and population aging start from it, tax donors come from
-# Tax-Simulator for it, and estimation files carry its suffix. NSECE dollar
+# growth factors and population aging start from it, tax shells are built
+# for it, and estimation files carry its suffix. NSECE dollar
 # values (care worker wages, provider prices) are converted from the survey
 # year to the base year in 1a when the two differ.
 #
@@ -140,22 +128,6 @@ NSECE_WORK_LINE <- c(
 # home-based helpers 1.1 (payroll tax), home-based owners 0.8 (self-employment
 # discount). On by default, both survey years; --no-stanford-multipliers turns off.
 STANFORD_WAGE_MULTIPLIERS <- c(center = 1.25, hb_helper = 1.1, hb_owner = 0.8)
-
-
-
-#------------------------------------------------------------------------------
-# OASI Tax Maximum (Social Security Wage Base)
-#
-# Known actual values for anchoring projections.
-# Future years are projected using AWI growth from macro projections.
-#------------------------------------------------------------------------------
-
-OASI_TAX_MAX_KNOWN <- list(
-  '2019' = 132900,  # Base year for alpha matrix calibration
-  '2023' = 160200,
-  '2024' = 168600,
-  '2025' = 176100
-)
 
 
 
@@ -284,41 +256,6 @@ SIMULATION_VARIABLE_COLS <- c(
   'cpi_chain_factor_2026',
   'wage_growth_factor_2019',
   'wage_growth_factor_2026'
-)
-
-
-
-#------------------------------------------------------------------------------
-# AGI Binning (Percentile-Based)
-#
-# Tax utility constants for statistical tax matching.
-#------------------------------------------------------------------------------
-
-# Percentile breaks for AGI bins
-# Using percentile ranks avoids the need for inflation/growth adjustments
-# since relative ranks are stable over time
-AGI_PERCENTILE_BREAKS <- c(
-  seq(0, 90, by = 2),   # Tier 1: n_dep_u13 matching (46 bins)
-  seq(92, 98, by = 2),  # Tier 2: has_dep matching (4 bins)
-  99, 99.5, 100         # Tier 3: joint-only matching (3 bins)
-)
-
-# Tier boundaries (percentiles)
-TIER1_MAX_PERCENTILE <- 90   # Below this: match on (pct_bin, joint, n_dep_u13)
-TIER2_MAX_PERCENTILE <- 98   # Below this: match on (pct_bin, joint, has_dep)
-                              # Above this: match on (pct_bin, joint)
-
-# EMTR column names (marginal tax rates at different wage percentiles)
-# NOTE: Keep synchronized with shared_functions/prepare_donor_pool.R and 3b tax matching
-MTR_COLS <- c(
-  'mtr_wages_p0', 'mtr_wages_p5', 'mtr_wages_p10', 'mtr_wages_p15',
-  'mtr_wages_p20', 'mtr_wages_p25', 'mtr_wages_p30', 'mtr_wages_p35',
-  'mtr_wages_p40', 'mtr_wages_p45', 'mtr_wages_p50', 'mtr_wages_p55',
-  'mtr_wages_p60', 'mtr_wages_p65', 'mtr_wages_p70', 'mtr_wages_p75',
-  'mtr_wages_p80', 'mtr_wages_p85', 'mtr_wages_p90', 'mtr_wages_p91',
-  'mtr_wages_p92', 'mtr_wages_p93', 'mtr_wages_p94', 'mtr_wages_p95',
-  'mtr_wages_p96', 'mtr_wages_p97', 'mtr_wages_p98', 'mtr_wages_p99',
-  'mtr_wages_p99.9', 'mtr_wages_p99.99', 'mtr_wages_p100'
 )
 
 

@@ -16,13 +16,14 @@
 # (Tax-Data year file of pool's vintage -- only for donors missing from pool).
 #
 # AGI: primary returns only (dependents' own returns excluded), two returns
-# of couple living together (separate or unmarried) summed, implicate 1 only -- same return
-# make_acs_puf_tax_donors.R gives the unit's tax rates (Anna, 2026-12-07, was
-# mean over 5 implicates). Unit w/o return -> 0.
+# of couple living together (separate or unmarried) summed, implicate 1 only -- same
+# returns the tax shells run (src/tax_shells/; Anna, 2026-12-07, was mean over 5
+# implicates). Unit w/o return -> 0.
 # Also per unit: agi_wages (donor Box 1 wages in that AGI),
 # acs_wages_box1 (unit's ACS wages, Box 1 concept), premium_tier (section 125
-# premium tier); per person: filer (1 = primary or spouse). 1b uses these to
-# move AGI by taxable, not gross, wages in unchosen work choices.
+# premium tier); per person: filer (1 = primary or spouse). 1b passes the last
+# two to the tax shells, which move taxable, not gross, wages in unchosen work
+# choices.
 # Source: John Iselin's newest production income run -- V10_census (2026-12-09)
 # in his data/interim/weights_census/income/<year>, already in this layout --
 # snapshot it (his folders get overwritten on promote). Earlier: V9_census
@@ -154,8 +155,8 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
               premium_tier = sum(wage_premium_tier),
               # Filing status of unit's return (1 single, 2 joint, 3 separate, 4 HoH) --
               # separate filers' two rows -> 3. Couple's two unmarried returns -> 2:
-              # 1b keeps the couple one unit w/ summed AGI -- a single/HoH status
-              # would match two people's income to single donors (Anna, 2026-12-09)
+              # 1b keeps the couple one unit w/ summed AGI (Anna, 2026-12-09); tax
+              # shells keep the two returns apart
               mars = if (any(mars == 3L)) 3L else if (n() > 1) 2L else as.integer(first(mars)),
               n_returns = n(), .groups = 'drop')
   cat('  Units w/ two returns: separate', sum(unit_agi$mars == 3L & unit_agi$n_returns > 1),

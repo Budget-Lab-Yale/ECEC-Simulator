@@ -1,7 +1,7 @@
 #------------------------------------------------------------------------------
 # 2a_calibration.R
 #
-# Demand estimation: donor pool preparation, CRRA calibration, and parameter
+# Demand estimation: calibration data, CRRA calibration, and parameter
 # estimation. Primary function: run_calibration()
 #
 # Called from: main.R (Phase 2)
@@ -16,8 +16,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # data and demand params (alpha, beta, rho) to the estimation folder.
   # The calibration year is the ACS year paired with the NSECE survey year
   # (NSECE_ACS_YEAR_PAIRS): it selects the processed ACS and supply files,
-  # the Tax-Simulator donor year, the OASI tax maximum, and the suffix of the
-  # files written here. Variable names below still say 2019; they hold
+  # the tax shells, and the suffix of the files written here. Variable names below still say 2019; they hold
   # whichever year is calibrated.
   #
   # Params:
@@ -106,64 +105,6 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     Z <- rowSums(unnorm)
 
     unnorm / Z
-  }
-
-
-
-  build_matrix_by_employment <- function(parent_units_wide, catalog, col_prefix) {
-
-    #--------------------------------------------------------------------------
-    # Builds n_units x n_choices matrix mapping {col_prefix}.{none,pt,ft}
-    # columns to choice columns via catalog$employment_choice.
-    #
-    # Params:
-    #   - parent_units_wide (df): wide-format parent unit data
-    #   - catalog (df): choice catalog with employment_choice column
-    #   - col_prefix (chr): column name prefix (e.g., 'agi', 'emtr')
-    #
-    # Returns: (matrix) n_units x n_choices matrix
-    #--------------------------------------------------------------------------
-
-    n_choices <- nrow(catalog)
-    n_units <- nrow(parent_units_wide)
-    employment_choices <- catalog$employment_choice
-
-    result_matrix <- matrix(NA_real_, nrow = n_units, ncol = n_choices)
-
-    for (emp in c('none', 'pt', 'ft')) {
-      col_name <- paste0(col_prefix, '.', emp)
-      choice_mask <- employment_choices == emp
-      result_matrix[, choice_mask] <- parent_units_wide[[col_name]]
-    }
-
-    result_matrix
-  }
-
-
-
-  compute_delta_tax <- function(delta_earnings, delta_agi, baseline_earnings, emtr_matrix, tax_max) {
-
-    #--------------------------------------------------------------------------
-    # Computes total tax change (IIT + payroll) from earnings perturbation
-    # using EMTR approach, with OASI capped at tax_max. Income tax on change
-    # in AGI, payroll on gross earnings change -- as simulation (3b).
-    #
-    # Params:
-    #   - delta_earnings (matrix): change in gross earnings (n_units x n_choices)
-    #   - delta_agi (matrix): change in AGI (n_units x n_choices)
-    #   - baseline_earnings (matrix): original earnings (n_units x n_choices)
-    #   - emtr_matrix (matrix): effective marginal tax rates (n_units x n_choices)
-    #   - tax_max (dbl): OASI taxable earnings cap (Social Security wage base)
-    #
-    # Returns: (matrix) total tax change (n_units x n_choices)
-    #--------------------------------------------------------------------------
-
-    delta_liab_iit <- emtr_matrix * delta_agi
-    delta_liab_medicare <- MEDICARE_TAX_RATE * delta_earnings
-    oasi_headroom <- pmax(0, tax_max - baseline_earnings)
-    delta_liab_oasi <- OASI_TAX_RATE * pmin(delta_earnings, oasi_headroom)
-
-    delta_liab_iit + delta_liab_medicare + delta_liab_oasi
   }
 
 
@@ -257,104 +198,51 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
 
 
-  build_perturbed_income <- function(parent_units_wide, catalog, wage_multiplier, tax_max) {
+  raise_wages <- function(parent_units_wide) {
 
-    #--------------------------------------------------------------------------
-    # Builds after-tax income (MAGI - tax) under perturbed caregiver wages.
-    # MAGI, AGI move by earnings change times magi_wage_share, agi_wage_share
-    # (1b: Box 1 rule, k, reference-period scalars, non-filer rule -- same as
-    # simulation's agi_delta, magi_delta). Processed ACS w/o shares (before
-    # 2026-12-08) -> 1, i.e. gross change in both, as published model.
-    #
+    # Parent units with caregiver wages 1% higher in part-time and full-time
+    # work: the tax shells' pt_101, ft_101 states take the place of pt, ft.
     # Params:
-    #   - parent_units_wide (df): wide-format parent unit data
-    #   - catalog (df): choice catalog
-    #   - wage_multiplier (dbl): wage perturbation factor (e.g., 1.01)
-    #   - tax_max (dbl): OASI taxable earnings cap
-    #
-    # Returns: (matrix) perturbed MAGI - tax (n_units x n_choices)
-    #--------------------------------------------------------------------------
+    #   - parent_units_wide (df): prepare_parent_units() output, base year
+    # Returns: (df) same columns
 
-    earnings_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'earnings_pc_choice')
-    emtr_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'emtr')
-    magi_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'magi')
-    tax_matrix <- build_matrix_by_employment(parent_units_wide, catalog, 'total_tax')
-
-    has_shares <- 'agi_wage_share.none' %in% names(parent_units_wide)
-    if (has_shares && abs(wage_multiplier - 1.01) > 1e-9) {
-      stop('agi_wage_share, magi_wage_share from 1b assume a 1% wage rise, got wage_multiplier ', wage_multiplier,
-           '. Change the 1.01 in 1b agi_wage_share to match.')
+    for (emp in c('pt', 'ft')) {
+      from <- grep(paste0('\\.', emp, '_101$'), names(parent_units_wide), value = TRUE)
+      if (length(from) == 0) {
+        stop('Tax shells have no ', emp, '_101 state for the calibration year. ',
+             'Rebuild them with src/tax_shells/build_year.py.')
+      }
+      parent_units_wide[sub('_101$', '', from)] <- parent_units_wide[from]
     }
-    agi_share  <- if (has_shares) build_matrix_by_employment(parent_units_wide, catalog, 'agi_wage_share') else 1
-    magi_share <- if (has_shares) build_matrix_by_employment(parent_units_wide, catalog, 'magi_wage_share') else 1
-
-    # Compute perturbation effects
-    delta_earnings <- earnings_matrix * (wage_multiplier - 1)
-    delta_total_tax <- compute_delta_tax(delta_earnings, delta_earnings * agi_share, earnings_matrix, emtr_matrix, tax_max)
-
-    (magi_matrix + delta_earnings * magi_share) - (tax_matrix + delta_total_tax)
+    parent_units_wide
   }
 
 
 
-  build_perturbed_net_income <- function(parent_units_wide, catalog,
-                                          ecec_cost_matrix, wage_multiplier,
-                                          tax_max) {
+  build_calibration_type_data <- function(pu_type, n_children, pu_subset,
+                                           enrollment, enrollment_joint,
+                                           supply_prices, other_paid_base_price,
+                                           policies) {
 
-    #--------------------------------------------------------------------------
-    # Builds net_income matrix under perturbed wages for elasticity
-    # calculation. ECEC costs are fixed -- only MAGI and taxes change with
-    # wage perturbation (build_perturbed_income()).
-    #
+    # Builds calibration data for one parent unit type: income, care cost and
+    # probability of every choice, at observed wages and at caregiver wages 1%
+    # higher. Income, taxes and care cost come from compute_policy_components(),
+    # as in the simulation's baseline.
     # Params:
-    #   - parent_units_wide (df): wide-format parent unit data
-    #   - catalog (df): choice catalog
-    #   - ecec_cost_matrix (matrix): ECEC cost matrix (held fixed)
-    #   - wage_multiplier (dbl): wage perturbation factor (e.g., 1.01)
-    #   - tax_max (dbl): OASI taxable earnings cap
-    #
-    # Returns: (matrix) perturbed net income (n_units x n_choices)
-    #--------------------------------------------------------------------------
-
-    build_perturbed_income(parent_units_wide, catalog, wage_multiplier, tax_max) - ecec_cost_matrix
-  }
-
-
-
-  build_calibration_type_data <- function(pu_type, n_children, child_cat,
-                                           parent_units_wide, enrollment, enrollment_joint,
-                                           supply_prices,
-                                           other_paid_base_price = NULL,
-                                           wage_perturbation, tax_max) {
-
-    #--------------------------------------------------------------------------
-    # Builds calibration data for one parent unit type. Constructs net income,
-    # ECEC cost, and probability matrices. Uses price_wedge x supply_price
-    # to compute out-of-pocket care costs.
-    #
-    # Params:
-    #   - pu_type (chr): parent unit type name (e.g., 'c1_p1')
+    #   - pu_type (chr): parent unit type name (e.g., 'c1')
     #   - n_children (int): number of children (1 or 2)
-    #   - child_cat (chr): child category filter value
-    #   - parent_units_wide (df): wide-format parent unit data with taxes
+    #   - pu_subset (df): this type's parent units (prepare_parent_units())
     #   - enrollment (df): enrollment probability table
     #   - enrollment_joint (df): joint enrollment probabilities for 2-child
     #   - supply_prices (num vec): baseline supply prices by sector
-    #   - other_paid_base_price (dbl): base price for Other Paid care; NULL
-    #       if not applicable
-    #   - wage_perturbation (dbl): wage multiplier for elasticity calc
-    #   - tax_max (dbl): OASI taxable earnings cap
-    #
-    # Returns: (df) calibration tibble with net_income, ecec_cost, and
-    #   probability columns appended to parent unit data
-    #--------------------------------------------------------------------------
+    #   - other_paid_base_price (dbl): base price for Other Paid care
+    #   - policies (list): baseline policies (load_scenario_policies())
+    # Returns: (df) calibration tibble with Y, C, Y_perturbed, p columns
+    #   appended to parent unit data
 
     cat('  Processing', pu_type, '...\n')
 
-    pu_subset <- parent_units_wide %>%
-      filter(child_category == child_cat)
-
-    if (nrow(pu_subset) == 0) {
+    if (is.null(pu_subset) || nrow(pu_subset) == 0) {
       cat('    No observations for', pu_type, '\n')
       return(tibble())
     }
@@ -364,112 +252,22 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     catalog <- get_choice_catalog(n_children)
     n_choices <- nrow(catalog)
 
-    ecec_cost_matrix <- {
-      n_choices_ecec <- nrow(catalog)
-      n_units_ecec <- nrow(pu_subset)
-
-      hours_annual <- HOURS_ANNUAL
-
-      # Build cost matrices for each child
-      child1_cost_matrix <- matrix(0, nrow = n_units_ecec, ncol = n_choices_ecec)
-      child2_cost_matrix <- matrix(0, nrow = n_units_ecec, ncol = n_choices_ecec)
-
-      child1_sector <- catalog$child1_market_sector_id
-      child1_hours <- unname(hours_annual[catalog$child1_hours_choice])
-
-      # Price wedge vectors by sector (length n_units)
-      # Sector 1 = Unpaid Center (price wedge = 1, but price = 0 so cost = 0)
-      # Sector 2 = Low-Priced Center
-      # Sector 3 = High-Priced Center
-      # Sector 4 = Paid Home-Based
-      wedge_by_sector <- list(
-        `1` = rep(1, n_units_ecec),
-        `2` = pu_subset$price_wedge.center_low,
-        `3` = pu_subset$price_wedge.center_high,
-        `4` = pu_subset$price_wedge.home
-      )
-
-      # Fill in child 1 costs
-      for (sector_id in 1:4) {
-        P_sector <- supply_prices[sector_id]
-        if (is.na(P_sector) || P_sector == 0) next
-
-        cols <- which(child1_sector == sector_id & child1_hours > 0)
-        if (length(cols) == 0) next
-
-        wedge <- wedge_by_sector[[as.character(sector_id)]]
-        # cost = price wedge x price x hours
-        child1_cost_matrix[, cols] <- tcrossprod(wedge * P_sector, child1_hours[cols])
-      }
-
-      # Fill in child 2 costs (for 2-child families)
-      if (n_children == 2) {
-        child2_sector <- catalog$child2_market_sector_id
-        child2_hours <- unname(hours_annual[catalog$child2_hours_choice])
-
-        for (sector_id in 1:4) {
-          P_sector <- supply_prices[sector_id]
-          if (is.na(P_sector) || P_sector == 0) next
-
-          cols <- which(child2_sector == sector_id & child2_hours > 0)
-          if (length(cols) == 0) next
-
-          wedge <- wedge_by_sector[[as.character(sector_id)]]
-          child2_cost_matrix[, cols] <- tcrossprod(wedge * P_sector, child2_hours[cols])
-        }
-      }
-
-      # Other Paid: non-market sector with exogenous base price
-      if (!is.null(other_paid_base_price) && !is.null(pu_subset$price_wedge.other_paid) &&
-          !is.na(other_paid_base_price) && other_paid_base_price > 0) {
-
-        wedge_other_paid <- pu_subset$price_wedge.other_paid
-        if (is.null(wedge_other_paid)) wedge_other_paid <- rep(1, n_units_ecec)
-
-        # Child 1: Other Paid choices (market_sector_id is NA for Other Paid)
-        child1_ecec_type <- catalog$child1_ecec_type
-        op_cols <- which(is.na(child1_sector) &
-                         child1_ecec_type == 'Other Paid' &
-                         child1_hours > 0)
-        if (length(op_cols) > 0) {
-          child1_cost_matrix[, op_cols] <- tcrossprod(wedge_other_paid * other_paid_base_price,
-                                                       child1_hours[op_cols])
-        }
-
-        # Child 2: Other Paid choices (for n_children == 2)
-        if (n_children == 2) {
-          child2_ecec_type <- catalog$child2_ecec_type
-          op_cols2 <- which(is.na(child2_sector) &
-                            child2_ecec_type == 'Other Paid' &
-                            child2_hours > 0)
-          if (length(op_cols2) > 0) {
-            child2_cost_matrix[, op_cols2] <- tcrossprod(wedge_other_paid * other_paid_base_price,
-                                                          child2_hours[op_cols2])
-          }
-        }
-      }
-
-      # Total cost = child1 + child2
-      child1_cost_matrix + child2_cost_matrix
+    budget <- function(units) {
+      units %>%
+        apply_tax_policies(policies, n_children, calib_year) %>%
+        compute_policy_components(supply_prices, n_children, list(other_paid_base_price = other_paid_base_price),
+                                  policies, choice_columns = FALSE)
     }
 
-    net_income_matrix <- {
-      magi_matrix <- build_matrix_by_employment(pu_subset, catalog, 'magi')
-      taxes_matrix <- build_matrix_by_employment(pu_subset, catalog, 'total_tax')
-      magi_matrix - taxes_matrix - ecec_cost_matrix
-    }
+    at_observed <- budget(pu_subset)
+    at_higher   <- budget(raise_wages(pu_subset))
 
-    Y_matrix <- {
-      magi_matrix_y <- build_matrix_by_employment(pu_subset, catalog, 'magi')
-      taxes_matrix_y <- build_matrix_by_employment(pu_subset, catalog, 'total_tax')
-      magi_matrix_y - taxes_matrix_y
-    }
-
-    net_income_perturbed_matrix <- build_perturbed_net_income(
-      pu_subset, catalog, ecec_cost_matrix, wage_perturbation, tax_max
-    )
-
-    Y_perturbed_matrix <- build_perturbed_income(pu_subset, catalog, wage_perturbation, tax_max)
+    Y_matrix <- at_observed$Y_matrix
+    C_matrix <- at_observed$C_matrix
+    # Estimation holds care cost fixed; a wage rise's effect on the child care
+    # credit (inside C) counts with its effect on taxes
+    Y_perturbed_matrix <- at_higher$net_income_matrix + C_matrix
+    rm(at_observed, at_higher)
 
     prob_matrix <- {
       n_choices_prob <- nrow(catalog)
@@ -544,24 +342,15 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     }
 
     # Name matrix columns
-    colnames(net_income_matrix) <- paste0('net_income.', 1:n_choices)
-    colnames(net_income_perturbed_matrix) <- paste0('net_income_perturbed.', 1:n_choices)
-    colnames(ecec_cost_matrix) <- paste0('ecec_cost.', 1:n_choices)
     colnames(prob_matrix) <- paste0('p.', 1:n_choices)
     colnames(Y_matrix) <- paste0('Y.', 1:n_choices)
     colnames(Y_perturbed_matrix) <- paste0('Y_perturbed.', 1:n_choices)
-
-    # C is ecec_cost (out-of-pocket care cost)
-    C_matrix <- ecec_cost_matrix
     colnames(C_matrix) <- paste0('C.', 1:n_choices)
 
     # Combine into final tibble
     pu_subset %>%
-      select(-any_of('.row_idx')) %>%
+      select(-matches('^r[12]_'), -ends_with('_101')) %>%
       bind_cols(
-        as_tibble(net_income_matrix),
-        as_tibble(net_income_perturbed_matrix),
-        as_tibble(ecec_cost_matrix),
         as_tibble(prob_matrix),
         as_tibble(Y_matrix),
         as_tibble(Y_perturbed_matrix),
@@ -580,7 +369,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
                                     year = 2019,
                                     price_perturbation = 1.01,
                                     income_perturbation = 0.01,
-                                    time_stamp = NULL) {
+                                    time_stamp = NULL,
+                                    tax_shell_id) {
 
     #--------------------------------------------------------------------------
     # Calibrates CRRA (beta, rho) using pooled data to match two elasticity
@@ -597,6 +387,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     #   - price_perturbation (dbl): price shock factor for elasticity calc
     #   - income_perturbation (dbl): income shock fraction for elasticity calc
     #   - time_stamp (chr): timestamp for versioned output; NULL to skip
+    #   - tax_shell_id (chr): tax shells calibrated on, recorded in output
     #
     # Returns: (list) per-type calibration results (invisible)
     #--------------------------------------------------------------------------
@@ -679,17 +470,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         C_baseline <- as.matrix(calibration_df[, ..c_cols])
         p_observed <- as.matrix(calibration_df[, ..p_cols])
 
-        # Wage-perturbed Y (from pre-computed perturbation)
-        if (y_perturbed_cols[1] %in% names(calibration_df)) {
-          Y_wage <- as.matrix(calibration_df[, ..y_perturbed_cols])
-        } else {
-          cat('    Note: Y_perturbed not found, approximating\n')
-          working_mask_approx <- catalog$employment_choice != 'none'
-          Y_wage <- Y_baseline
-          # Approximate: wages increase by perturbation, ~70% flows to pre-care income
-          Y_wage[, working_mask_approx] <- Y_baseline[, working_mask_approx] *
-            (1 + (wage_perturbation_ei - 1) * 0.7)
-        }
+        # Y with caregiver wages 1% higher
+        Y_wage <- as.matrix(calibration_df[, ..y_perturbed_cols])
 
         # Weights (use parent unit weight)
         weights_ei <- (calibration_df$per_weight1 +
@@ -800,42 +582,17 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         # Build earnings_matrix: primary caregiver earnings by choice
         #----------------------------------------------------------------------
 
-        earnings_cols <- c('earnings_pc_choice.none', 'earnings_pc_choice.pt', 'earnings_pc_choice.ft')
+        earnings_matrix_ei <- fill_by_employment_ei(
+          calibration_df[['earnings_pc.none']],
+          calibration_df[['earnings_pc.pt']],
+          calibration_df[['earnings_pc.ft']]
+        )
 
-        if (all(earnings_cols %in% names(calibration_df))) {
-          earnings_matrix_ei <- fill_by_employment_ei(
-            calibration_df[['earnings_pc_choice.none']],
-            calibration_df[['earnings_pc_choice.pt']],
-            calibration_df[['earnings_pc_choice.ft']]
-          )
-        } else {
-          warning('earnings_pc_choice columns not found; RTW elasticity will be approximate')
-          earnings_matrix_ei <- NULL
-        }
-
-        #----------------------------------------------------------------------
-        # Build emtr_matrix: effective marginal tax rate by choice
-        #----------------------------------------------------------------------
-
-        emtr_cols <- c('emtr.none', 'emtr.pt', 'emtr.ft')
-
-        if (all(emtr_cols %in% names(calibration_df))) {
-          emtr_none <- calibration_df[['emtr.none']]
-          emtr_pt <- calibration_df[['emtr.pt']]
-          emtr_ft <- calibration_df[['emtr.ft']]
-
-          emtr_matrix_ei <- matrix(0, nrow = n_units_ei, ncol = n_choices_ei)
-          mask_none <- catalog$employment_choice == 'none'
-          mask_pt <- catalog$employment_choice == 'pt'
-          mask_ft <- catalog$employment_choice == 'ft'
-
-          if (any(mask_none)) emtr_matrix_ei[, mask_none] <- emtr_none
-          if (any(mask_pt)) emtr_matrix_ei[, mask_pt] <- emtr_pt
-          if (any(mask_ft)) emtr_matrix_ei[, mask_ft] <- emtr_ft
-        } else {
-          warning('emtr columns not found; RTW elasticity denominator will use approximation')
-          emtr_matrix_ei <- NULL
-        }
+        # Net-of-tax rate: share of the 1% wage rise the household keeps, after
+        # income and payroll tax, EITC, child tax and child care credits
+        wage_rise <- earnings_matrix_ei * (wage_perturbation_ei - 1)
+        net_of_tax_ei <- (Y_wage - Y_baseline) / pmax(wage_rise, 1)
+        net_of_tax_ei[wage_rise < 1] <- 1
 
         list(
           Y_baseline = Y_baseline,
@@ -852,7 +609,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           hours_paid_matrix = hours_paid_matrix_ei,
           work_hours_matrix = work_hours_matrix_ei,
           earnings_matrix = earnings_matrix_ei,
-          emtr_matrix = emtr_matrix_ei
+          net_of_tax_matrix = net_of_tax_ei
         )
       }
 
@@ -1431,14 +1188,9 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
           # RTW perturbation: increase MTR by 1pp, reducing Y by 1% of earnings
           Y_rtw_sub <- Y_baseline_sub
-          if (!is.null(d$earnings_matrix)) {
-            earnings_sub <- d$earnings_matrix[type_group_mask, , drop = FALSE]
-            Y_rtw_sub[, working_mask] <- Y_baseline_sub[, working_mask] -
-              0.01 * earnings_sub[, working_mask]
-          } else {
-            # Fallback: approximate using Y as proxy
-            Y_rtw_sub[, working_mask] <- Y_baseline_sub[, working_mask] * 0.99
-          }
+          earnings_sub <- d$earnings_matrix[type_group_mask, , drop = FALSE]
+          Y_rtw_sub[, working_mask] <- Y_baseline_sub[, working_mask] -
+            0.01 * earnings_sub[, working_mask]
           NI_rtw <- Y_rtw_sub - C_baseline_sub
           V_rtw <- compute_V_crra(NI_rtw, beta, rho)
           p_rtw_sub <- compute_probs_from_alpha(alpha_sub, V_rtw)
@@ -1446,16 +1198,12 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           E_rtw_num <- E_rtw_num + sum(weights_sub * P_working_rtw)
 
           # Accumulate log change in (1-tau) for RTW denominator
-          if (!is.null(d$emtr_matrix)) {
-            emtr_sub <- d$emtr_matrix[type_group_mask, , drop = FALSE]
-            net_of_tax <- 1 - emtr_sub[, working_mask, drop = FALSE]
-            net_of_tax <- pmax(net_of_tax, 0.1)
-            log_change_matrix <- log(1 - 0.01 / net_of_tax)
-            p0_working <- p0_sub[, working_mask, drop = FALSE]
-            person_log_change <- rowSums(p0_working * log_change_matrix) / pmax(rowSums(p0_working), 1e-10)
-            rtw_log_change_num <- rtw_log_change_num + sum(weights_sub * P_working_baseline * person_log_change)
-            rtw_log_change_denom <- rtw_log_change_denom + sum(weights_sub * P_working_baseline)
-          }
+          net_of_tax <- pmax(d$net_of_tax_matrix[type_group_mask, working_mask, drop = FALSE], 0.1)
+          log_change_matrix <- log(1 - 0.01 / net_of_tax)
+          p0_working <- p0_sub[, working_mask, drop = FALSE]
+          person_log_change <- rowSums(p0_working * log_change_matrix) / pmax(rowSums(p0_working), 1e-10)
+          rtw_log_change_num <- rtw_log_change_num + sum(weights_sub * P_working_baseline * person_log_change)
+          rtw_log_change_denom <- rtw_log_change_denom + sum(weights_sub * P_working_baseline)
         }
 
         # Compute final elasticities
@@ -1493,13 +1241,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         E0_rtw <- max(E0_rtw_num / E0_rtw_denom, SHARE_FLOOR)
         E_rtw  <- max(E_rtw_num / E0_rtw_denom, SHARE_FLOOR)
 
-        if (rtw_log_change_denom > 0) {
-          avg_log_change_net_of_tax <- min(rtw_log_change_num / rtw_log_change_denom, -1e-6)
-          eta_rtw <- (log(E_rtw) - log(E0_rtw)) / avg_log_change_net_of_tax
-        } else {
-          # Fallback if no EMTR data: assume average MTR of ~25%
-          eta_rtw <- (log(E_rtw) - log(E0_rtw)) / log(0.74 / 0.75)
-        }
+        avg_log_change_net_of_tax <- min(rtw_log_change_num / max(rtw_log_change_denom, 1e-10), -1e-6)
+        eta_rtw <- (log(E_rtw) - log(E0_rtw)) / avg_log_change_net_of_tax
 
         results_agi[[group]] <- list(
           cost_participation_elasticity = eta_cost,
@@ -1606,7 +1349,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     # Write demand params YAML
     {
       # Build the params structure (per-type)
-      params <- list(year = as.numeric(year))
+      params <- list(year = as.numeric(year), tax_shells = tax_shell_id)
 
       for (pu_type in names(type_results)) {
         r <- type_results[[pu_type]]
@@ -1687,7 +1430,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         '#   2. Paid Care: d(log Paid Care Hours) / d(log Cost)\n',
         '#   3. Income: d(log Work Hours) / d(log Income)\n',
         '#   4. Wage: d(log Employment) / d(log Wage)\n',
-        '#   5. RTW: d(log Employment) / d(log(1-EMTR)) (elasticity w.r.t. net-of-tax rate)\n\n'
+        '#   5. RTW: d(log Employment) / d(log net-of-tax rate), net of income and payroll tax and tax credits\n\n'
       )
 
       write_yaml_with_header <- function(details, path) {
@@ -1758,70 +1501,12 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
   cat('Preparing calibration data for demand estimation...\n')
 
-  # Get Tax-Simulator path for donor pool and wage thresholds
-  tax_sim_path <- estimation_info$paths$`Tax-Simulator`
-
-  # Load or build donor pool for the calibration year
-  # Default behavior: always rebuild unless --use-cached-donors flag is set
-  use_cached <- if (exists('use_cached_donors')) use_cached_donors else FALSE
-
-  if (use_cached) {
-    cat('  Loading donor pool from cache (--use-cached-donors flag set)...\n')
-    donor_pool_result <- {
-      cache_file <- file.path('./cache/donor_pools', paste0('donor_pool_', calib_year, '.rds'))
-      if (file.exists(cache_file)) {
-        readRDS(cache_file)
-      } else {
-        NULL
-      }
-    }
-
-    if (is.null(donor_pool_result)) {
-      stop(paste0(
-        'FATAL: --use-cached-donors flag set but cache does not exist.\n',
-        '       Expected cache file: ./cache/donor_pools/donor_pool_', calib_year, '.rds\n',
-        '       Either run without --use-cached-donors to rebuild, or check cache path.'
-      ))
-    }
-
-    cat('  Successfully loaded cached donor pool.\n')
-  } else {
-    cat('  Building donor pool from Tax-Simulator (default behavior)...\n')
-    tax_file_2019 <- file.path(tax_sim_path, 'static/detail', paste0(calib_year, '.csv'))
-    donor_pool_result <- prepare_donor_pool(tax_file_2019, calib_year)
-
-    # Save to cache for potential future use with --use-cached-donors
-    {
-      cache_dir <- './cache/donor_pools'
-      if (!dir.exists(cache_dir)) {
-        dir.create(cache_dir, recursive = TRUE)
-      }
-      cache_file <- file.path(cache_dir, paste0('donor_pool_', calib_year, '.rds'))
-      saveRDS(donor_pool_result, cache_file)
-    }
-    cat('  Donor pool built and cached.\n')
-  }
-
-  donor_pool <- donor_pool_result$donors
-  pct_thresholds <- donor_pool_result$pct_thresholds
-
-  # Load wage thresholds for EMTR lookup
-  wage_thresholds <- {
-    threshold_file <- file.path(tax_sim_path, 'static', 'supplemental',
-                                 paste0('percentiles_', calib_year, '.csv'))
-    read_csv(threshold_file, show_col_types = FALSE) %>%
-      filter(year == calib_year) %>%
-      select(percentile, wages)
-  }
-
-  # OASI tax max for the calibration year (Social Security wage base)
-  tax_max_2019 <- OASI_TAX_MAX_KNOWN[[as.character(calib_year)]]
-  if (is.null(tax_max_2019)) {
-    stop('No OASI tax maximum for ', calib_year, ' in OASI_TAX_MAX_KNOWN (constants.R).')
-  }
+  # Precalculated taxes for the calibration year
+  tax_shell_id <- validate_tax_shells(estimation_info$paths$data, calib_year)
+  tax_shells   <- load_tax_shells(get_tax_shell_dir(calib_year), calib_year)
+  policies     <- load_scenario_policies(list(), c(tax_shells$credit_params, inflation_2026 = 1))
 
 
-  #-------------------------------------------
   # Load supply prices and compute price_wedge cache
   # This ensures calibration costs = simulation costs via identity:
   #   cost = price_wedge x supply_price x hours
@@ -1913,10 +1598,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
 
   calibration_data <- {
-    wage_perturbation_cd <- 1.01
-
     cat('Preparing calibration data...\n')
-    cat('  Wage perturbation for elasticity calc:', wage_perturbation_cd, '\n')
 
     # Validate price_wedge inputs
     if (is.null(supply_prices) || is.null(price_wedge_cache)) {
@@ -1929,112 +1611,26 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     enrollment <- processed_acs_2019$enrollment
     enrollment_joint <- processed_acs_2019$enrollment_joint
 
-    cat('  Imputing taxes for calibration...\n')
-    parent_units_with_taxes <- parent_units %>%
-      match_tax_donors(donor_pool, pct_thresholds) %>%
-      calculate_taxes_with_donors(donor_pool, wage_thresholds, tax_max_2019) %>%
-      mutate(
-        agi = agi1 + replace_na(agi2, 0),
-        # Utility income: MAGI (AGI + pre-tax deductions + nontaxable interest,
-        # pensions, Social Security); ACS files before 2026-12-04 lack it -> AGI
-        magi = if ('magi1' %in% names(.)) magi1 + replace_na(magi2, 0) else agi,
-        total_tax = liab_iit + liab_payroll,
-        # Primary caregiver's EMTR and earnings for wage perturbation
-        emtr = if_else(primary_caregiver == 1 | is.na(emtr2), emtr1, emtr2),
-        earnings_pc_choice = if_else(primary_caregiver == 1 | is.na(earnings2), earnings1, earnings2)
-      )
-
-    parent_units_wide <- {
-      # Pivot children to wide format (child_id, age, weight by child number)
-      children_wide <- children %>%
-        group_by(hh_id, parent_unit_id) %>%
-        arrange(age) %>%
-        mutate(child_num = row_number()) %>%
-        ungroup() %>%
-        pivot_wider(
-          id_cols = c(hh_id, parent_unit_id),
-          names_from = child_num,
-          values_from = c(child_id, age, child_weight),
-          names_prefix = '.',
-          names_sep = ''
-        ) %>%
-        rename_with(~ gsub('age\\.', 'child_age.', .x))
-
-      # Join and apply pseudofamily split
-      parent_units_joined <- parent_units_with_taxes %>%
-        inner_join(children_wide, by = c('hh_id', 'parent_unit_id')) %>%
-        pseudofamily_split(
-          n_child = 'n_children_original',
-          child_weight_stub = 'child_weight',
-          other_weights = c('per_weight1', 'per_weight2')
-        ) %>%
-        mutate(
-          n_children = pmin(n_children_original, 2L),
-          # Primary caregiver work hours/weeks for each employment_choice row
-          hours_pc = case_when(
-            n_parents == 1L ~ hours1,
-            primary_caregiver == 1L ~ hours1,
-            primary_caregiver == 2L ~ hours2,
-            TRUE ~ hours1
-          ),
-          weeks_pc = case_when(
-            n_parents == 1L ~ weeks1,
-            primary_caregiver == 1L ~ weeks1,
-            primary_caregiver == 2L ~ weeks2,
-            TRUE ~ weeks1
-          ),
-          hours_pc = ifelse(is.na(hours_pc), 0, hours_pc),
-          weeks_pc = ifelse(is.na(weeks_pc), 0, weeks_pc)
-        )
-
-      # Pivot employment-varying columns to wide format
-      parent_units_joined %>%
-        pivot_wider(
-          id_cols = c(hh_id, parent_unit_id, pseudofamily_id,
-                      n_children, n_children_original, child_category, n_parents,
-                      per_weight1, per_weight2, primary_caregiver, employment_observed,
-                      any_of('caregiver_unit'),
-                      starts_with('child_id.'), starts_with('child_age.'),
-                      starts_with('child_weight.')),
-          names_from = employment_choice,
-          values_from = c(agi, magi, total_tax, p_employment, emtr, earnings_pc_choice, hours_pc, weeks_pc,
-                          any_of(c('agi_wage_share', 'magi_wage_share'))),
-          names_sep = '.'
-        )
-    }
-
-    # Join price_wedge cache to parent units
-    parent_units_wide <- parent_units_wide %>%
-      left_join(
-        price_wedge_cache %>% select(hh_id, parent_unit_id,
-                                      price_wedge.center_low,
-                                      price_wedge.center_high,
-                                      price_wedge.home,
-                                      price_wedge.other_paid),
-        by = c('hh_id', 'parent_unit_id')
-      ) %>%
-      # Fill missing price_wedge with 1.0 (no heterogeneity)
-      mutate(
-        price_wedge.center_low = coalesce(price_wedge.center_low, 1.0),
-        price_wedge.center_high = coalesce(price_wedge.center_high, 1.0),
-        price_wedge.home = coalesce(price_wedge.home, 1.0),
-        price_wedge.other_paid = coalesce(price_wedge.other_paid, 1.0)
-      )
+    parent_units_by_type <- prepare_parent_units(
+      parent_units       = tibble(parent_units),
+      children           = tibble(children),
+      households         = tibble(processed_acs_2019$households),
+      tax_shells         = tax_shells,
+      cached_price_wedge = price_wedge_cache
+    )
 
     # Process each parent unit type
     calibration_data_inner <- list()
     for (i in seq_along(PARENT_UNIT_NAMES)) {
       calibration_data_inner[[PARENT_UNIT_NAMES[i]]] <- build_calibration_type_data(
-        pu_type       = PARENT_UNIT_NAMES[i],
-        n_children    = PARENT_UNIT_N_CHILDREN[i],
-        child_cat     = PARENT_UNIT_CHILD_CATEGORY[i],
-        parent_units_wide = parent_units_wide,
-        enrollment        = enrollment,
-        enrollment_joint  = enrollment_joint,
-        supply_prices     = supply_prices,
+        pu_type               = PARENT_UNIT_NAMES[i],
+        n_children            = PARENT_UNIT_N_CHILDREN[i],
+        pu_subset             = parent_units_by_type[[PARENT_UNIT_NAMES[i]]],
+        enrollment            = enrollment,
+        enrollment_joint      = enrollment_joint,
+        supply_prices         = supply_prices,
         other_paid_base_price = other_paid_base_price,
-        wage_perturbation = wage_perturbation_cd,
-        tax_max           = tax_max_2019
+        policies              = policies
       )
     }
 
@@ -2136,7 +1732,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     care_cost_elasticity_target = calib_targets$care_cost_elasticity_target,
     wage_elasticity_target      = calib_targets$wage_elasticity_target,
     paid_care_elasticity_target = calib_targets$paid_care_elasticity_target,
-    income_elasticity_target    = calib_targets$income_elasticity_target
+    income_elasticity_target    = calib_targets$income_elasticity_target,
+    tax_shell_id                = tax_shell_id
   )
 
   cat('Calibration complete!\n')

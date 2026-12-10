@@ -46,18 +46,19 @@ if (interactive()) {
   acs_interface            <- NULL
   calibration_interface    <- NULL
   baseline_interface       <- NULL  # Set to reuse converged baseline results from prior run
-  use_cached_etrs          <- F
-  use_cached_donors        <- F  # Set to TRUE to use cached donor pool
+  output_root_dir          <- NULL  # Set to write outputs outside the production folder
+  tax_shells_dir           <- NULL  # Set to read precalculated taxes from another folder
   calib_sample             <- 100
   sim_sample               <- 100
   nsece_year               <- 2019  # NSECE survey year; the paired ACS year is set in config.R
   n_draws_per_record       <- 1
   seed_offset              <- 0
   setup_only               <- F
+  acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
-  fiscal_npv               <- F  # Requires Tax-Simulator data
+  fiscal_npv               <- F  # Requires Tax-Simulator-Full-MTR data
   allow_old_tax_inputs     <- F  # TRUE: run even if John Iselin promoted newer income run
   disable_price_wedge      <- F  # Set to TRUE to disable price heterogeneity
   disable_stanford_multipliers  <- F  # Set to TRUE to drop Stanford labor-cost multipliers
@@ -88,6 +89,7 @@ library(Hmisc)
 if (requireNamespace('sampleSelection', quietly = TRUE)) library(sampleSelection)
 library(ranger)
 library(openxlsx)
+library(arrow, exclude = 'duration')  # parquet tax shells
 
 # Parse command line arguments and source all functions
 source('./src/misc/config.R')
@@ -98,11 +100,12 @@ walk(
                         '4_output/report_figures_thresh85.R')) source(file.path('./src/', .x))
 )
 
-# Tax donors, crosswalks must come from John Iselin's newest production income
-# run -- stop if he promoted a newer one. Once per run (not per SLURM year job)
-if (is.null(slurm_phase) || slurm_phase == 'setup') {
+# Tax shells, crosswalks must come from John Iselin's newest production income
+# run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
+# --acs-only runs come before the shells exist
+if ((is.null(slurm_phase) || slurm_phase == 'setup') && !isTRUE(acs_only)) {
   check_tax_inputs_current(
-    donor_dir = file.path(default_paths$roots$input, default_paths$dependencies$`Tax-Simulator`),
+    shell_dir = get_tax_shell_dir(acs_base_year),
     allow_old = isTRUE(allow_old_tax_inputs)
   )
 }
@@ -289,6 +292,15 @@ if (is.null(interfaces$acs)) {
 } else {
   cat('Copying ACS data from interface', interfaces$acs, '\n')
   copy_interface('acs', interfaces$acs, time_stamp)
+}
+
+
+# Exit early if --acs-only flag was passed
+if (acs_only) {
+  cat('\n--acs-only flag set. NSECE and ACS processing complete.\n')
+  cat('Output:', output_root, '\n')
+  cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
+  quit(status = 0)
 }
 
 

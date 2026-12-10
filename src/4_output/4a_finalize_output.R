@@ -232,7 +232,9 @@ finalize_simulation <- function(sim_ctx) {
           total_employer_subsidy_baseline = total_employer_subsidy,
           total_cdctc_cost_baseline = total_cdctc_cost,
           total_transfer_cost_baseline = total_transfer_cost,
-          total_tax_revenue_baseline = total_tax_revenue),
+          total_tax_revenue_baseline = total_tax_revenue,
+          total_ctc_cost_baseline = total_ctc_cost,
+          total_eitc_cost_baseline = total_eitc_cost),
         by = 'year'
       )
 
@@ -285,6 +287,9 @@ finalize_simulation <- function(sim_ctx) {
         full_cdctc_cost = total_cdctc_cost - total_cdctc_cost_baseline,
         full_transfer_cost = total_transfer_cost - total_transfer_cost_baseline,
         full_tax_change = total_tax_revenue - total_tax_revenue_baseline,
+        # Memo: credit costs already counted in tax change
+        memo_ctc_cost_change = total_ctc_cost - total_ctc_cost_baseline,
+        memo_eitc_cost_change = total_eitc_cost - total_eitc_cost_baseline,
         full_budget_effect = full_tax_change - full_demand_subsidy - full_supply_subsidy
           - full_employer_subsidy - full_cdctc_cost - full_transfer_cost,
         mechanical_cdctc_cost = mechanical_cdctc_cost - total_cdctc_cost_baseline,
@@ -342,6 +347,7 @@ finalize_simulation <- function(sim_ctx) {
             behavioral_demand_subsidy, behavioral_supply_subsidy, behavioral_employer_subsidy,
             behavioral_cdctc_cost, behavioral_transfer_cost, behavioral_tax_change,
             behavioral_budget_effect,
+            memo_ctc_cost_change, memo_eitc_cost_change,
             n_children_weighted)
         } else {
           select(., year, total_demand_subsidy, total_supply_subsidy, total_employer_subsidy,
@@ -1873,7 +1879,7 @@ finalize_simulation <- function(sim_ctx) {
                       sprintf('$%.2fB', row$mechanical_supply_subsidy),
                       sprintf('$%.2fB', mech_employer),
                       sprintf('$%.2fB', mech_cdctc),
-                      '$0.00B',
+                      sprintf('$%.2fB', row$mechanical_tax_change),
                       sprintf('$%.2fB', row$mechanical_budget_effect)))
           cat(sprintf('      %-14s %14s %14s %14s %14s %14s %18s\n',
                       'Behavioral:',
