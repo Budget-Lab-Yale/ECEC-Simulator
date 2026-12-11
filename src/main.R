@@ -104,6 +104,8 @@ walk(
 # run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
 # --acs-only runs come before the shells exist
 if ((is.null(slurm_phase) || slurm_phase == 'setup') && !isTRUE(acs_only)) {
+  # A missing shell folder stops here, not after an hour of processing
+  read_shell_manifest(get_tax_shell_dir(acs_base_year))
   check_tax_inputs_current(
     shell_dir = get_tax_shell_dir(acs_base_year),
     allow_old = isTRUE(allow_old_tax_inputs)

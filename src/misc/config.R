@@ -703,6 +703,11 @@ if (exists('output_root_dir') && !is.null(output_root_dir)) {
   default_paths$roots$output <- normalizePath(output_root_dir, mustWork = TRUE)
 }
 if (exists('tax_shells_dir') && !is.null(tax_shells_dir)) {
+  if (!dir.exists(tax_shells_dir)) {
+    stop('--tax-shells-dir: no folder ', tax_shells_dir, '\n',
+         '  Point it at a finished set of tax shells (folder with 2019/ and 2024/ subfolders), or build one: ',
+         'src/tax_shells/README.md.')
+  }
   default_paths$tax_shells_dir <- normalizePath(tax_shells_dir, mustWork = TRUE)
 }
 

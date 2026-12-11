@@ -363,7 +363,7 @@ pseudofamily_split <- function(df, n_child, child_weight_stub, other_weights = N
   }
 
   # Direct-copy approach:
-  # For each base variable "x" with columns x.1, x.2, ..., create:
+  # For each base variable 'x' with columns x.1, x.2, ..., create:
   #   x.1 <- x.<child_idx_1>
   #   x.2 <- x.<child_idx_2>
   # Then we drop all x.k for k>=3 at the end.
