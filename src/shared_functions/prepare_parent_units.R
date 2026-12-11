@@ -235,8 +235,11 @@ pivot_tax_shells <- function(shells) {
   # Returns: (df) one row per (hh_id, parent_unit_id)
   #----------------------------------------------------------------------------
 
-  static_cols <- c('filing_status', 'dep_status', 'age1', 'age2', 'n_dep_ctc_young', 'n_dep_ctc_old',
-                   'n_dep_odc', 'n_dep_cdctc', 'n_dep_eitc', 'dep_ssn_ok')
+  static_cols <- intersect(
+    c('filing_status', 'dep_status', 'age1', 'age2', 'n_dep_ctc_young', 'n_dep_ctc_old',
+      'n_dep_ctc_age17', 'n_dep_ctc_newborn', 'n_dep_odc', 'n_dep_cdctc', 'n_dep_eitc', 'dep_ssn_ok'),
+    names(shells)
+  )
   state_cols  <- c('agi', 'filer', 'liab_bc', 'liab_other', 'nonref_before_cdctc', 'nonref_before_ctc',
                    'nonref_after_ctc', 'liab_pr_ctc_base', 'earned_inc', 'earned_limit', 'inv_inc')
   keys <- c('hh_id', 'parent_unit_id')

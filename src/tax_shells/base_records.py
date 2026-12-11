@@ -93,6 +93,8 @@ def dependent_counts(e):
     out = pd.DataFrame({'claimant_tu_id': e.claimant_tu_id, 'part': e.part,
                         'n_dep_ctc_young': ctc & (e.dep_age < 6),
                         'n_dep_ctc_old': ctc & (e.dep_age >= 6) & (e.dep_age < 17),
+                        'n_dep_ctc_age17': ctc & (e.dep_age == 17),
+                        'n_dep_ctc_newborn': ctc & (e.dep_age == 0),
                         'n_dep_cdctc': e.dep_age < 13, 'n_dep_all': True})
     out = out.groupby(['claimant_tu_id', 'part']).sum().astype(int)
     out['n_dep_odc'] = out.n_dep_all - out.n_dep_ctc_young - out.n_dep_ctc_old
@@ -104,6 +106,10 @@ def main(config_path, interface_dir, out_dir, base):
     snap = cfg['affordability_index']['snapshot']
     states = pd.read_csv(f'{interface_dir}/acs_tax_states_{base}.csv')
     children = pd.read_csv(f'{interface_dir}/acs_children_{base}.csv')
+    # Restrict shells to modeled parent units (those with at least one child under 5)
+    u5_units = children.loc[children.age < 5, ['hh_id', 'parent_unit_id']].drop_duplicates()
+    states = states.merge(u5_units, on=['hh_id', 'parent_unit_id'], how='inner')
+    children = children[children.age < 5].reset_index(drop=True)
     fed = rt.read_federal(snap, base)
     sig = rt.read_signatures(snap, base)
     fed = fed[~fed.is_dependent_return].copy()
@@ -176,8 +182,9 @@ def main(config_path, interface_dir, out_dir, base):
     meta = {'hh_id': filed.hh_id, 'parent_unit_id': filed.parent_unit_id, 'return_slot': filed.return_slot,
             'tu_id': filed.tu_id, 'part': filed.part, 'mars': rows.mars.to_numpy(), 'donor_filer': rows.filer.to_numpy(),
             'hhwt': rows.hhwt.to_numpy(), 'cg_moves': filed.cg_moves,
-            'y_gap': (rows.y_wages - rows.y_wages_box1).to_numpy()}
-    meta.update({c: cnt[c].to_numpy() for c in ('n_dep_ctc_young', 'n_dep_ctc_old', 'n_dep_odc', 'n_dep_cdctc')})
+            'y_gap': np.maximum(rows.y_wages - rows.y_wages_box1, 0.0).to_numpy()}
+    meta.update({c: cnt[c].to_numpy() for c in ('n_dep_ctc_young', 'n_dep_ctc_old', 'n_dep_ctc_age17',
+                                                'n_dep_ctc_newborn', 'n_dep_odc', 'n_dep_cdctc')})
 
     # -- earner slots ---------------------------------------------------------
     u = wide.loc[filed.unit].reset_index(drop=True)
@@ -232,9 +239,9 @@ def main(config_path, interface_dir, out_dir, base):
     out.to_parquet(f'{out_dir}/records_{base}.parquet', index=False)
 
     # -- which slot claims each child -----------------------------------------
-    kids = children[['hh_id', 'parent_unit_id', 'child_id', 'age']].copy()
+    kids = children[['hh_id', 'parent_unit_id', 'child_id', 'age']].reset_index(drop=True)
     ret = on_return(kids.hh_id, kids.child_id.astype('int64'))
-    kids['tu_id'], kids['part'] = ret.ret_tu, ret.ret_part
+    kids['tu_id'], kids['part'] = ret.ret_tu.to_numpy(), ret.ret_part.to_numpy()
     ok = (ret.has_return & ret.dependent).to_numpy()
     link = slots.loc[slots.has_return, ['hh_id', 'parent_unit_id', 'return_slot', 'tu_id', 'part']]
     kids = kids.merge(link, on=['hh_id', 'parent_unit_id', 'tu_id', 'part'], how='left')

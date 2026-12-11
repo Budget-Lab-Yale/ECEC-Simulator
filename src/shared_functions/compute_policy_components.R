@@ -44,6 +44,9 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     cpi_growth_factor = cpi_growth_factor
   )
 
+  # Pre-care taxes (cdctc = 0) by work state for demand policies that accept taxes_matrix
+  pre_care <- compute_pre_care_taxes(parent_units_df, catalog)
+
   # Demand policies test income on AGI -- legal concept, used by stylized
   # Murray-Kaine, BBBA (Harris, 2026-12-10; MAGI test of 2026-12-04
   # reverted). Utility income stays MAGI
@@ -53,12 +56,13 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     P = P,
     n_children = n_children,
     agi_matrix = base$agi_matrix,
+    taxes_matrix = pre_care$taxes_matrix,
     gross_ecec_cost_matrix = base$gross_ecec_cost_matrix,
     child1_cost_matrix = base$child1_cost_matrix,
     child2_cost_matrix = base$child2_cost_matrix
   )
 
-  tax <- compute_tax_matrices(parent_units_df, catalog, n_children, base, subsidy_matrix, policies$cdctc)
+  tax <- compute_tax_matrices(parent_units_df, catalog, n_children, base, subsidy_matrix, policies$cdctc, pre_care)
 
   # Choice-dependent cash transfers
   transfer_matrix <- policies$transfer(
@@ -108,7 +112,67 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
 
 
 
-compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, subsidy_matrix, policy_cdctc) {
+compute_pre_care_taxes <- function(parent_units_df, catalog) {
+
+  #----------------------------------------------------------------------------
+  # Taxes and child tax credit before any child care credit (cdctc_nonref = 0),
+  # evaluated once per (work state, return slot) and broadcast to choices.
+  # Shared by demand policy calls (taxes_matrix) and compute_tax_matrices().
+  #
+  # Params:
+  #   - parent_units_df (df): Parent units after apply_tax_policies()
+  #   - catalog (df): Choice catalog
+  #
+  # Returns: (list) taxes_matrix, ctc_matrix, plain (per emp x slot vectors)
+  #----------------------------------------------------------------------------
+
+  n_units   <- nrow(parent_units_df)
+  n_choices <- nrow(catalog)
+  if (!('r1_ctc_qc.none' %in% names(parent_units_df))) {
+    stop('compute_policy_components: parent units have no credits yet. Run apply_tax_policies() first.')
+  }
+
+  taxes_matrix <- ctc_matrix <- matrix(0, nrow = n_units, ncol = n_choices)
+  plain <- list()
+
+  for (emp in EMPLOYMENT_CHOICES) {
+    cols <- which(catalog$employment_choice == emp)
+    unit_tax <- parent_units_df[[paste0('payroll_tax.', emp)]] + parent_units_df[[paste0('policy_tax_adj.', emp)]]
+    unit_ctc <- numeric(n_units)
+    plain[[emp]] <- list()
+
+    for (slot in 1:2) {
+      static <- function(name) parent_units_df[[paste0('r', slot, '_', name)]]
+      state  <- function(name) parent_units_df[[paste0('r', slot, '_', name, '.', emp)]]
+      if (all(static('filing_status') == 0)) next
+
+      credits <- stack_credits(
+        liab_bc           = state('liab_bc'),
+        nonref_before_ctc = state('nonref_before_ctc'),
+        nonref_after_ctc  = state('nonref_after_ctc'),
+        cdctc_nonref      = 0,
+        ctc_qc            = state('ctc_qc'),
+        ctc_odc           = state('ctc_odc'),
+        ctc_ref_cap       = state('ctc_ref_cap')
+      )
+      ctc <- credits$ctc_nonref + credits$ctc_ref
+      tax <- state('liab_bc') + state('liab_other') - state('eitc') - credits$nonref_used - ctc
+      plain[[emp]][[slot]] <- list(ctc = ctc, tax = tax)
+      unit_tax <- unit_tax + tax
+      unit_ctc <- unit_ctc + ctc
+    }
+
+    taxes_matrix[, cols] <- unit_tax
+    ctc_matrix[, cols]   <- unit_ctc
+  }
+
+  list(taxes_matrix = taxes_matrix, ctc_matrix = ctc_matrix, plain = plain)
+}
+
+
+
+compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, subsidy_matrix, policy_cdctc,
+                                 pre_care = NULL) {
 
   #----------------------------------------------------------------------------
   # Taxes, child care credit, child tax credit under every choice. Works on
@@ -123,17 +187,18 @@ compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, sub
   #   - base (list): compute_base_matrices()
   #   - subsidy_matrix (matrix): n_units x n_choices care subsidies
   #   - policy_cdctc (fn): Child care credit (load_scenario_policies()$cdctc)
+  #   - pre_care (list or NULL): Pre-care result from compute_pre_care_taxes()
   #
   # Returns: (list) taxes_matrix, cdctc_matrix, ctc_matrix
   #----------------------------------------------------------------------------
 
   n_units   <- nrow(parent_units_df)
   n_choices <- nrow(catalog)
-  if (!('r1_ctc_qc.none' %in% names(parent_units_df))) {
-    stop('compute_policy_components: parent units have no credits yet. Run apply_tax_policies() first.')
-  }
+  if (is.null(pre_care)) pre_care <- compute_pre_care_taxes(parent_units_df, catalog)
 
-  taxes_matrix <- cdctc_matrix <- ctc_matrix <- matrix(0, nrow = n_units, ncol = n_choices)
+  taxes_matrix <- pre_care$taxes_matrix
+  ctc_matrix   <- pre_care$ctc_matrix
+  cdctc_matrix <- matrix(0, nrow = n_units, ncol = n_choices)
   gross    <- base$gross_ecec_cost_matrix
   net_cost <- pmax(gross - subsidy_matrix, 0)
 
@@ -142,9 +207,6 @@ compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, sub
 
   for (emp in EMPLOYMENT_CHOICES) {
     cols <- which(catalog$employment_choice == emp)
-
-    unit_tax <- parent_units_df[[paste0('payroll_tax.', emp)]] + parent_units_df[[paste0('policy_tax_adj.', emp)]]
-    taxes_matrix[, cols] <- unit_tax
 
     for (slot in 1:2) {
       static <- function(name) parent_units_df[[paste0('r', slot, '_', name)]]
@@ -169,11 +231,7 @@ compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, sub
         )
       }
 
-      # Without the child care credit: same under every care choice
-      all_rows <- seq_len(n_units)
-      plain <- income_tax(all_rows, 0)
-      taxes_matrix[, cols] <- taxes_matrix[, cols] + plain$tax
-      ctc_matrix[, cols]   <- ctc_matrix[, cols] + plain$ctc
+      plain <- pre_care$plain[[emp]][[slot]]
 
       # With it: returns that claim a child and file
       claims  <- Reduce(`+`, lapply(child_slot, function(x) as.integer(x == slot)))
@@ -200,8 +258,8 @@ compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, sub
           earned_limit  = state('earned_limit')[rows],
           filer         = state('filer')[rows],
           filing_status = static('filing_status')[rows],
-          # Law counts every dependent under 13 on the return
-          n_children    = pmax(static('n_dep_cdctc')[rows], claims[rows])
+          # Count the unit's modeled children under 5 claimed on this return
+          n_children    = claims[rows]
         ),
         tax_room = pmax(state('liab_bc') - state('nonref_before_cdctc'), 0)[rows]
       )

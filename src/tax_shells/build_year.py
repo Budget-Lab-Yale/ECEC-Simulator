@@ -115,8 +115,14 @@ def shell(rec, m, taxes, state, wage, params):
     fica_ee = t.liab_fica.to_numpy() - fica_er
     joint = status == 2
     moved_w = (np.where(m.cg_moves, (m[f'wages_cg.{state}'] - m.wages_cg_obs), 0.0)).astype(float) * wage
-    magi = (t.agi + m.y_gap * wage + (m[f'gross_change.{state}'] * wage - moved_w)
-            + rec.exempt_int + (rec.gross_pens_dist - rec.txbl_pens_dist) + (rec.gross_ss - t.txbl_ss))
+    tot_wages = rec.wages1.to_numpy(float) + rec.wages2.to_numpy(float)
+    base_pretax = np.maximum(m.y_gap.to_numpy(float), 0.0) * wage
+    raw_pretax = base_pretax + (m[f'gross_change.{state}'].to_numpy(float) * wage - moved_w)
+    pretax_wages = np.where(m.cg_moves.to_numpy(bool), np.maximum(raw_pretax, 0.0), base_pretax)
+    pretax_wages = np.where(tot_wages <= 0.0, 0.0, pretax_wages)
+    pens_exempt = np.maximum(rec.gross_pens_dist.to_numpy(float) - rec.txbl_pens_dist.to_numpy(float), 0.0)
+    ss_exempt = np.maximum(rec.gross_ss.to_numpy(float) - t.txbl_ss.to_numpy(float), 0.0)
+    magi = t.agi + pretax_wages + rec.exempt_int + pens_exempt + ss_exempt
     # -- filer: the donor's, where its earnings are its own ---------------------
     std = law_value(params, 'std_ded', 'value', status)
     need = np.where(status == 3, MFS_FLOOR, std)
@@ -140,6 +146,7 @@ def shell(rec, m, taxes, state, wage, params):
         'filing_status': status.astype('int32'), 'dep_status': rec.dep_status.astype('int32'),
         'age1': rec.age1, 'age2': rec.age2, 'n_dep': rec.n_dep.astype('int32'),
         'n_dep_ctc_young': m.n_dep_ctc_young.astype('int32'), 'n_dep_ctc_old': m.n_dep_ctc_old.astype('int32'),
+        'n_dep_ctc_age17': m.n_dep_ctc_age17.astype('int32'), 'n_dep_ctc_newborn': m.n_dep_ctc_newborn.astype('int32'),
         'n_dep_odc': m.n_dep_odc.astype('int32'), 'n_dep_cdctc': m.n_dep_cdctc.astype('int32'),
         'n_dep_eitc': rec.n_dep_eitc.astype('int32'), 'dep_ssn_ok': 1,
     })
@@ -214,15 +221,16 @@ def main(config_path, work_dir, base, year):
     off = Calculator(year, alternative=ALTERNATIVE, seed=seed)
     frames = []
     for state in (STATES if year == base else STATES[:3]):
-        taxes = off.run(in_state(rec, m, state, wage), keep=KEEP)
-        one = shell(in_state(rec, m, state, wage), m, taxes, state, wage, params)
+        rec_state = in_state(rec, m, state, wage)
+        taxes = off.run(rec_state, keep=KEEP)
+        one = shell(rec_state, m, taxes, state, wage, params)
         frames.append(one)
         if len(m0):
             frames.append(zero_shells(m0, state, wage, one.columns))
         print(f'  {year} {state}: {len(one):,} returns', flush=True)
     out = pd.concat(frames, ignore_index=True)
-    for c in ('return_slot', 'filer', 'filing_status', 'dep_status', 'n_dep', 'n_dep_ctc_young', 'n_dep_ctc_old', 'n_dep_odc',
-              'n_dep_cdctc', 'n_dep_eitc', 'dep_ssn_ok'):
+    for c in ('return_slot', 'filer', 'filing_status', 'dep_status', 'n_dep', 'n_dep_ctc_young', 'n_dep_ctc_old',
+              'n_dep_ctc_age17', 'n_dep_ctc_newborn', 'n_dep_odc', 'n_dep_cdctc', 'n_dep_eitc', 'dep_ssn_ok'):
         out[c] = out[c].astype('int32')
     number = out.select_dtypes('number').columns
     if out[[c for c in number if c != 'age2']].isna().any().any():

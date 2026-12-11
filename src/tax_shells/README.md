@@ -41,10 +41,10 @@ Run both after a change to the calculator commit, the build, or the model's cred
 
 ## Rules
 
-- **Returns.** Each return comes from the Affordability-Index file with its own filing status and dependents, including couples filing separately and couples given two unmarried returns. Slot 1 is the primary caregiver's return and slot 2 the other parent's, if different.
+- **Returns.** Shells cover modeled parent units (at least one child under 5). Each return comes from the Affordability-Index file with its own filing status and dependents, including couples filing separately and couples given two unmarried returns. Slot 1 is the primary caregiver's return and slot 2 the other parent's, if different.
 - **Whose earnings change.** Only the caregiver's, and only on a return where the caregiver is the filer or spouse. Returns of caregiver units and of caregivers claimed as dependents do not change.
 - **Earnings in each work choice.** `none` removes the caregiver's wages and self-employment income. A part-time or full-time choice the caregiver made keeps the return's own amounts. The other choices move the return's Box 1 wages by 1b's change. The return's wages are divided between spouses by their ACS wages, so the Social Security wage limit and the Additional Medicare Tax apply to the right person.
 - **Filing.** A return keeps the income run's filing flag where its earnings are its own. Where the caregiver's earnings were changed, it files if the law requires it or if it has any earned income.
-- **MAGI** is AGI plus gross wages less Box 1 wages, tax-exempt interest, nontaxable pensions, and nontaxable Social Security.
+- **MAGI** is AGI plus non-negative pre-tax wages (gross wages less Box 1 wages, zero when total wages are zero), tax-exempt interest, non-negative nontaxable pensions, and non-negative nontaxable Social Security.
 - **Random elections.** The calculator draws some elections at random by return id. A return keeps one id across work choices and years, so its draws never change.
 - **Charitable deduction.** When the law lets a filer take a gift either above the line or as an itemized deduction, the calculator computes the return both ways and keeps the cheaper, and that choice could depend on the credits left out here. In the years the model uses (2019 and 2024 on) the law has no such choice: the 2026 deduction for filers who do not itemize is taken after AGI. `build_year.py` records whether it applies, and `verify_credits.py` counts returns whose AGI changes when the credits are turned on (none).

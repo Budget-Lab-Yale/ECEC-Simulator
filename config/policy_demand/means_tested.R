@@ -30,7 +30,7 @@
 
 
 do_demand_policy <- function(parent_units_df, catalog, P, n_children,
-                             agi_matrix, gross_ecec_cost_matrix,
+                             agi_matrix, taxes_matrix, gross_ecec_cost_matrix,
                              child1_cost_matrix = NULL, child2_cost_matrix = NULL) {
 
   #----------------------------------------------------------------------------
@@ -50,6 +50,7 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   #   - P (dbl[4]): Price vector for 4 ECEC market sectors
   #   - n_children (int): Number of children (1 or 2)
   #   - agi_matrix (matrix): n_units x n_choices AGI values
+  #   - taxes_matrix (matrix): n_units x n_choices pre-care tax liability values
   #   - gross_ecec_cost_matrix (matrix): n_units x n_choices care costs
   #   - child1_cost_matrix (matrix): n_units x n_choices child 1 care costs
   #   - child2_cost_matrix (matrix): n_units x n_choices child 2 care costs
