@@ -825,6 +825,11 @@ prepare_parent_units <- function(parent_units, children, households, donor_pool,
   #----------------------------------------------------------------------------
 
 
+  if (!all(c('job_absent1', 'job_absent2') %in% names(parent_units))) {
+    stop('parent_units lack job_absent1/job_absent2 (second-parent job-absent flag, added 2026-12-11). ',
+         'Interface built before that date -- rerun ACS processing (1b) without -C.')
+  }
+
   parent_units_with_taxes <- parent_units %>%
     match_tax_donors(donor_pool, pct_thresholds) %>%
     calculate_taxes_with_donors(donor_pool, wage_thresholds, tax_max) %>%
@@ -839,8 +844,21 @@ prepare_parent_units <- function(parent_units, children, households, donor_pool,
       income_tax   = liab_iit,
       oasi_tax_max = tax_max,
       hours_pc     = if_else(primary_caregiver == 1, hours1, hours2),
-      hours_secondary = if_else(primary_caregiver == 1, hours2, hours1)
+      hours_secondary = if_else(primary_caregiver == 1, hours2, hours1),
+      # Demand-policy work test, second parent: single parent, at work last
+      # week (hours > 0), or has job but not at work (leave, illness,
+      # vacation; Anna, 2026-12-11 -- 96.3% work next year in CPS ASEC
+      # linked years)
+      secondary_works = is.na(hours_secondary) | hours_secondary > 0 |
+        if_else(primary_caregiver == 1, job_absent2, job_absent1) %in% 1L
     )
+
+  # One row per unit ('none' record): second parents passing work test only as job-absent
+  leave_only <- parent_units_with_taxes %>%
+    filter(employment_choice == 'none', !is.na(hours_secondary), hours_secondary == 0, secondary_works)
+  cat('  Second parents absent from job (pass demand-policy work test):', nrow(leave_only), 'units,',
+      round(sum(if_else(leave_only$primary_caregiver == 1, leave_only$per_weight2, leave_only$per_weight1), na.rm = TRUE)),
+      'weighted\n')
 
   # Filter to children aged 0-4 and assign within-family index
   # Explicit ordering required for deterministic pseudofamily_id construction
@@ -947,7 +965,7 @@ prepare_parent_units <- function(parent_units, children, households, donor_pool,
                   age1, age2, married1, married2,
                   race1, race2, hispanic1, hispanic2, educ1, educ2, educd1, educd2,
                   tax_unit_id1, tax_unit_id2, filing_status1, filing_status2,
-                  hours_secondary, oasi_tax_max, region, any_of('caregiver_unit'),
+                  hours_secondary, secondary_works, oasi_tax_max, region, any_of('caregiver_unit'),
                   starts_with('child_id.'), starts_with('child_age.'), starts_with('child_weight.'),
                   starts_with('child_tax_unit.')),
       names_from  = employment_choice,

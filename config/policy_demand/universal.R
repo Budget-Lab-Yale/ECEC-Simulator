@@ -82,9 +82,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   n_choices <- nrow(catalog)
 
   # Secondary parent work requirement (for two-parent families)
-  # TRUE if single parent (hours_secondary is NA) or secondary works (hours > 0)
-  secondary_works <- is.na(parent_units_df$hours_secondary) |
-                     parent_units_df$hours_secondary > 0
+  # TRUE if single parent, at work last week, or has job but absent from it
+  # (built in prepare_parent_units(), 3b)
+  secondary_works <- parent_units_df$secondary_works
 
   # Paid care sectors eligible for subsidy (sectors 2, 3, 4)
   is_paid_care <- function(sector_id) {

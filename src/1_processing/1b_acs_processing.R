@@ -974,6 +974,13 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         # (Anna, 2026-12-10)
         past_hours  = as.numeric(UHRSWORK),
         past_weeks  = as.numeric(WKSWORK1),
+        # Has job, not at work last week (12 civilian, 15 armed forces) --
+        # temporarily absent, e.g. leave, illness, vacation (no reason in ACS).
+        # Not working here, but passes demand policies' second-parent work
+        # test (Anna, 2026-12-11; CPS ASEC linked years, acc1210: 96.3% of
+        # such second parents work next year vs 98.6% at work; earnings
+        # unchanged for 97.4% w/ past-year earnings)
+        job_absent  = as.integer(EMPSTATD %in% c(12, 15)),
         wages       = if_else(INCWAGE  != 999999, INCWAGE,  0),
         se_earnings = if_else(INCBUS00 != 999999, INCBUS00, 0),
         earnings    = wages + se_earnings,
@@ -988,7 +995,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         age = AGE, male, married,
         race = RACE, hispanic,
         educ = EDUC, educd = EDUCD,
-        hours, weeks, past_hours, past_weeks, earnings, hourly_earnings,
+        hours, weeks, past_hours, past_weeks, job_absent, earnings, hourly_earnings,
         wages, se_earnings, filer
       ) %>%
       arrange(hh_id, hhm_id)
@@ -1196,8 +1203,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         per_weight1, per_weight2,
         age1, male1, married1, race1, hispanic1, educ1, educd1,
         age2, male2, married2, race2, hispanic2, educ2, educd2,
-        hours1, weeks1, past_hours1, past_weeks1, earnings1, hourly_earnings1,
-        hours2, weeks2, past_hours2, past_weeks2, earnings2, hourly_earnings2,
+        hours1, weeks1, past_hours1, past_weeks1, job_absent1, earnings1, hourly_earnings1,
+        hours2, weeks2, past_hours2, past_weeks2, job_absent2, earnings2, hourly_earnings2,
         wages1, se_earnings1, filer1, wages2, se_earnings2, filer2
       ) %>%
       # Parent units w/ parent under 18 kept (Anna, 2026-11-12) -- NSECE
