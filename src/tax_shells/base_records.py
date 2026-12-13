@@ -192,6 +192,7 @@ def main(config_path, interface_dir, out_dir, base):
     joint = rows.mars.eq(2).to_numpy()
     cg_slot = np.where(moves & joint & filed.cg_role.eq('spouse').to_numpy(), 2, np.where(moves, 1, 0))
     W = rec.wages1.to_numpy() + rec.wages2.to_numpy()
+    puf_se = sum(rec[f'{line}1'].to_numpy() + rec[f'{line}2'].to_numpy() for line in SE_LINES)
     cw, pw = u.wages_obs.to_numpy(float), u.wages_partner.to_numpy(float)
     pw = np.where(joint, pw, 0.0)
     acs = cw + pw
@@ -199,7 +200,8 @@ def main(config_path, interface_dir, out_dir, base):
     with np.errstate(invalid='ignore', divide='ignore'):
         share = np.where(~joint, 1.0, np.where(acs > 0, cw / acs, np.where(W > 0, donor_cg / W, 0.0)))
     cg_w = W * share
-    k = np.where(rows.acs_wages_box1.to_numpy() > 0, rows.y_wages_box1 / rows.acs_wages_box1.replace(0, np.nan), 1.0)
+    k = np.where((rows.acs_wages_box1.to_numpy() > 0) & (rows.y_wages_box1.to_numpy() > 0),
+                 rows.y_wages_box1 / rows.acs_wages_box1.replace(0, np.nan), 1.0)
     meta['cg_slot'] = cg_slot
     meta['wages_cg_obs'] = np.where(moves, cg_w, 0.0)
     meta['wages_other'] = np.where(moves, W - cg_w, 0.0)
@@ -207,10 +209,19 @@ def main(config_path, interface_dir, out_dir, base):
     for part in WAGE_PARTS:
         total = rec[f'{part}1'].to_numpy() + rec[f'{part}2'].to_numpy()
         meta[f'rate_{part}'] = np.where(W > 0, total / np.where(W > 0, W, 1), 0.0)
-    # self-employment lines by earner: ACS shares; none reported -> the partner's
+    # self-employment lines by earner: ACS SE shares; when the donor holds earnings in SE rather than
+    # wages (W <= 0, puf_se > 0), split by total ACS earnings so a wage earner's Schedule C moves too
     cs, ps = u.se_obs.abs().to_numpy(float), np.where(joint, u.se_partner.abs().to_numpy(float), 0.0)
-    se_share = np.where(~joint, 1.0, np.where(cs + ps > 0, cs / np.where(cs + ps > 0, cs + ps, 1), 0.0))
+    se_share_std = np.where(~joint, 1.0, np.where(cs + ps > 0, cs / np.where(cs + ps > 0, cs + ps, 1), 0.0))
+    earn_cg, earn_tot = cw + cs, cw + pw + cs + ps
+    se_share_w0 = np.where(~joint, 1.0, np.where(earn_tot > 0, earn_cg / np.where(earn_tot > 0, earn_tot, 1), 0.0))
+    se_share = np.where((W <= 0) & (puf_se > 0), se_share_w0, se_share_std)
     meta['se_cg_share'] = se_share
+    # wage-reporting caregivers matched to a zero-wage Schedule C/farm donor scale Schedule C instead of wages
+    se_proxy = moves & (W <= 0) & (puf_se > 0) & (cw > 0)
+    cg_se_obs = puf_se * se_share
+    acs_cg_obs = cw + np.maximum(u.se_obs.to_numpy(float), 0.0)
+    k_se = np.where(se_proxy, np.minimum(cg_se_obs / np.where(acs_cg_obs > 0, acs_cg_obs, 1.0), 1.0), 0.0)
 
     gross_ref = u.ref_wages.to_numpy(float)
     by_state = states.set_index(['hh_id', 'parent_unit_id', 'emp_state'])
@@ -219,9 +230,11 @@ def main(config_path, interface_dir, out_dir, base):
         observed = (st.employment_observed.to_numpy() == s) & (s != 'none')
         d_box1 = k * (st.box1_state.to_numpy() - st.box1_obs.to_numpy())
         w = 0.0 if s == 'none' else np.maximum(cg_w + np.where(observed, 0, d_box1), 0)
-        meta[f'wages_cg.{s}'] = np.where(moves, w, 0.0)
-        meta[f'gross_change.{s}'] = np.where(moves & ~observed, gross_ref * (st.wages_choice - st.wages_obs), 0.0)
-        meta[f'se_change.{s}'] = np.where(moves & ~observed, st.ref_se * (st.se_choice - st.se_obs), 0.0)
+        meta[f'wages_cg.{s}'] = np.where(moves & ~se_proxy, w, 0.0)
+        meta[f'gross_change.{s}'] = np.where(moves & ~se_proxy & ~observed, gross_ref * (st.wages_choice - st.wages_obs), 0.0)
+        se_std = np.where(moves & ~observed, st.ref_se * (st.se_choice - st.se_obs), 0.0)
+        se_prx = 0.0 if s == 'none' else np.where(~observed, k_se * (st.earnings_pc.to_numpy() - acs_cg_obs), 0.0)
+        meta[f'se_change.{s}'] = np.where(se_proxy, se_prx, se_std)
         meta[f'earnings_pc.{s}'] = st.earnings_pc.to_numpy()
         obs = st.employment_observed.to_numpy()
         meta[f'observed.{s}'] = (s != 'none') & ((obs == s) | (obs + '_101' == s))

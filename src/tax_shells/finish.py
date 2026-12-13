@@ -36,9 +36,10 @@ def file_hash(path, kind='md5'):
     return digest.hexdigest()
 
 
-def source_run(cfg, base):
+def source_run(cfg, base, allow_old=False):
     """The income run's files, as they are in its live folder now. The shells
-    come from a snapshot, so each must still equal the snapshot."""
+    come from a snapshot, so each must still equal the snapshot unless
+    allow_old is set."""
     snap = Path(cfg['affordability_index']['snapshot']) / str(base)
     live = Path(cfg['affordability_index']['live']) / str(base)
     names = [f'tax_units_{base}.parquet', f'contrib/signatures_{base}.parquet', f'contrib/donor_pool_{base}.parquet']
@@ -47,15 +48,22 @@ def source_run(cfg, base):
     rows = []
     for name in names + copied:
         ours = (Path(cfg['_work']) / f'links_{base}' if name in copied else snap) / name
-        info, md5 = (live / name).stat(), file_hash(live / name)
-        if md5 != file_hash(ours):
-            sys.exit(f'{live / name} is not the file these shells were built on. Rebuild from the newest income run.')
-        rows.append({'run': cfg['affordability_index']['run'], 'year': base, 'file': name, 'live_path': str(live / name),
+        ours_md5 = file_hash(ours)
+        live_file = live / name
+        if live_file.exists() and file_hash(live_file) == ours_md5:
+            info, md5 = live_file.stat(), ours_md5
+        elif allow_old:
+            print(f'WARNING: {live_file} differs from snapshot; recording snapshot hash (--allow-old-tax-inputs)',
+                  file=sys.stderr)
+            info, md5 = ours.stat(), ours_md5
+        else:
+            sys.exit(f'{live_file} is not the file these shells were built on. Rebuild from the newest income run.')
+        rows.append({'run': cfg['affordability_index']['run'], 'year': base, 'file': name, 'live_path': str(live_file),
                      'size': info.st_size, 'mtime': info.st_mtime, 'md5': md5})
     return pd.DataFrame(rows)
 
 
-def main(config_path, work_dir, base, interface_dir, interface_run):
+def main(config_path, work_dir, base, interface_dir, interface_run, allow_old=False):
     cfg = yaml.safe_load(open(config_path))
     cfg['_work'] = work_dir
     out = Path(work_dir) / 'shells' / str(base)
@@ -74,7 +82,7 @@ def main(config_path, work_dir, base, interface_dir, interface_run):
     kids = pq.read_table(f'{work_dir}/people_{base}.parquet').to_pandas()
     kids = kids[['hh_id', 'parent_unit_id', 'child_id', 'claim_slot']]
     pq.write_table(pa.Table.from_pandas(kids, preserve_index=False), out / 'child_slots.parquet')
-    source_run(cfg, base).to_csv(out / 'source_run.csv', index=False)
+    source_run(cfg, base, allow_old=allow_old).to_csv(out / 'source_run.csv', index=False)
 
     keys = None
     for y in years:
@@ -110,4 +118,6 @@ def main(config_path, work_dir, base, interface_dir, interface_run):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5])
+    args = [a for a in sys.argv[1:] if a != '--allow-old-tax-inputs']
+    allow_old = '--allow-old-tax-inputs' in sys.argv[1:]
+    main(args[0], args[1], int(args[2]), args[3], args[4], allow_old=allow_old)
