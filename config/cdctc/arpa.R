@@ -21,10 +21,10 @@ do_cdctc_policy <- function(expenses, state, tax_room, params) {
   law$n_dep_limit      <- set(2)
   law$young_rate1      <- set(0.20)
   law$young_po_thresh1 <- set(round(400000 * params$inflation_2026))
-  law$young_po_rate1   <- set(0.000005)
+  law$young_po_rate1   <- set(0.000005 / params$inflation_2026)
   law$young_rate2      <- set(0.30)
   law$young_po_thresh2 <- set(round(125000 * params$inflation_2026))
-  law$young_po_rate2   <- set(0.000005)
+  law$young_po_rate2   <- set(0.000005 / params$inflation_2026)
   law$young_rate3      <- set(0)
   law$refundable       <- set(1)
 
