@@ -102,7 +102,10 @@ walk(
   .x = list.files('./src', pattern = '\\.R$', recursive = T),
   .f = ~ if (!.x %in% c('main.R', 'misc/config.R', '4_output/report_figures.R',
                         '4_output/report_figures_child_ubi.R',
-                        '4_output/report_figures_thresh85.R')) source(file.path('./src/', .x))
+                        '4_output/report_figures_thresh85.R',
+                        # Standalone scripts -- top-level code runs on source
+                        '4_output/report_chart_data.R',
+                        'misc/make_late_matrices.R')) source(file.path('./src/', .x))
 )
 
 # Tax shells, crosswalks must come from John Iselin's newest production income
