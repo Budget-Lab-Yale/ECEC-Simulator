@@ -90,6 +90,11 @@ if (requireNamespace('sampleSelection', quietly = TRUE)) library(sampleSelection
 library(ranger)
 library(openxlsx)
 library(arrow, exclude = 'duration')  # parquet tax shells
+# Row maxima in the choice probabilities and the child care credit; called as
+# matrixStats:: and not attached, so it masks nothing
+if (!requireNamespace('matrixStats', quietly = TRUE)) {
+  stop('Package matrixStats is not installed. Install it with install.packages(\'matrixStats\') and rerun.')
+}
 
 # Parse command line arguments and source all functions
 source('./src/misc/config.R')

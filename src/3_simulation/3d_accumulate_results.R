@@ -288,9 +288,8 @@ extract_matrix_at_choices <- function(pc, column_prefix, unit_idx, choices) {
   #
   # Params:
   #   - pc (list): compute_policy_components() on one copy of each household
-  #   - column_prefix (chr): Budget item, as in build_final_components():
-  #       'agi', 'taxes', 'gross_ecec_cost', 'subsidy', 'cdctc', 'ctc',
-  #       'transfer', 'net_income', 'Y', or 'C'
+  #   - column_prefix (chr): Budget item: 'agi', 'taxes', 'gross_ecec_cost',
+  #       'subsidy', 'cdctc', 'ctc', 'transfer', 'net_income', 'Y', or 'C'
   #   - unit_idx (int vec): Row of pc's matrices for each draw
   #       (map_draws_to_households()$unit_idx)
   #   - choices (int vec): Choice of each draw, same length as unit_idx
@@ -1134,7 +1133,7 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policies,
     unit_map <- map_draws_to_households(baseline_pu)
     pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
     pc <- compute_policy_components(pu_unique, P_baseline, n_children, demand_params,
-                                     policies, cpi_growth_factor, choice_columns = FALSE)
+                                     policies, cpi_growth_factor)
     rm(pu_unique)
 
     # Aggregate mechanical fiscal cost
@@ -1297,11 +1296,11 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
 
     # Mechanical effect: policy rules at baseline prices
     pc_mech <- compute_policy_components(pu_policy_rules, P_baseline, n_children, demand_params,
-                                          policies, cpi_growth_factor, choice_columns = FALSE)
+                                          policies, cpi_growth_factor)
 
     # Baseline-wide: baseline rules at baseline prices (for welfare EV at k1)
     pc_baseline <- compute_policy_components(pu_baseline_rules, P_baseline, n_children, demand_params,
-                                              baseline_policies, cpi_growth_factor, choice_columns = FALSE)
+                                              baseline_policies, cpi_growth_factor)
 
     # Welfare: policy rules at policy equilibrium prices. Same inputs as the
     # mechanical matrices when the policy left prices unchanged
@@ -1309,7 +1308,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
       pc_mech
     } else {
       compute_policy_components(pu_policy_rules, P_policy, n_children, demand_params,
-                                policies, cpi_growth_factor, choice_columns = FALSE)
+                                policies, cpi_growth_factor)
     }
     rm(pu_policy_rules, pu_baseline_rules)
 
@@ -1843,7 +1842,7 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     unit_map <- map_draws_to_households(baseline_pu)
     pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
     pc <- compute_policy_components(pu_unique, P_baseline, n_children, demand_params,
-                                     policies, cpi_growth_factor, choice_columns = FALSE)
+                                     policies, cpi_growth_factor)
     rm(pu_unique)
 
     # Compute parent unit-level deltas

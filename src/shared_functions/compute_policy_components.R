@@ -1,5 +1,5 @@
 compute_policy_components <- function(parent_units_df, P, n_children, demand_params, policies,
-                                       cpi_growth_factor = 1.0, choice_columns = TRUE, fixed = NULL) {
+                                       cpi_growth_factor = 1.0, fixed = NULL) {
 
   #----------------------------------------------------------------------------
   # A household's budget under every choice: base matrices -> demand subsidy ->
@@ -27,14 +27,11 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
   #   - demand_params (list): Demand parameters (must have other_paid_base_price)
   #   - policies (list): load_scenario_policies()
   #   - cpi_growth_factor (dbl): CPI adjustment factor
-  #   - choice_columns (logical): Also return $components, the matrices as one
-  #       data frame with a column per choice (solver does not need it)
   #   - fixed (list or NULL): prepare_policy_fixed_cache() for exactly these
   #       rows, in this order, and these policies; NULL to build it here
   #
   # Returns: (list) base; matrices subsidy_matrix, taxes_matrix, cdctc_matrix,
-  #   ctc_matrix, transfer_matrix, Y_matrix, C_matrix, net_income_matrix;
-  #   components (df)
+  #   ctc_matrix, transfer_matrix, Y_matrix, C_matrix, net_income_matrix
   #----------------------------------------------------------------------------
 
   if (is.null(fixed)) {
@@ -55,9 +52,6 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     price_wedge.center_low = parent_units_df$price_wedge.center_low,
     price_wedge.center_high = parent_units_df$price_wedge.center_high,
     price_wedge.home = parent_units_df$price_wedge.home,
-    price_wedge.other_paid = parent_units_df$price_wedge.other_paid,
-    other_paid_base_price = demand_params$other_paid_base_price,
-    cpi_growth_factor = cpi_growth_factor,
     agi_matrix = fixed$agi_matrix,
     magi_matrix = fixed$magi_matrix,
     other_paid_cost = fixed$other_paid_cost
@@ -110,7 +104,7 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
   Y_matrix <- base$magi_matrix - tax$taxes_matrix + transfer_matrix
   C_matrix <- base$gross_ecec_cost_matrix - subsidy_matrix - tax$cdctc_matrix
 
-  result <- list(
+  list(
     base = base,
     subsidy_matrix = subsidy_matrix,
     taxes_matrix = tax$taxes_matrix,
@@ -121,8 +115,6 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     C_matrix = C_matrix,
     net_income_matrix = Y_matrix - C_matrix
   )
-  if (choice_columns) result$components <- build_final_components(result)
-  result
 }
 
 
@@ -430,9 +422,8 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
     nonref <- credit$nonref
 
     if (isTRUE(min(nonref) >= 0)) {
-      # Largest credit over the choices, per return (exact)
-      row_max <- nonref[, 1]
-      for (j in seq_len(ncol(nonref))[-1]) row_max <- pmax(row_max, nonref[, j])
+      # Largest credit over the choices, per return (exact; no NA here)
+      row_max <- matrixStats::rowMaxs(nonref)
 
       # All credits >= 0: a positive row sum is a positive largest credit
       used <- which(row_max > 0)

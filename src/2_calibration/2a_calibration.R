@@ -256,7 +256,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       units %>%
         apply_tax_policies(policies, n_children, calib_year) %>%
         compute_policy_components(supply_prices, n_children, list(other_paid_base_price = other_paid_base_price),
-                                  policies, choice_columns = FALSE)
+                                  policies)
     }
 
     at_observed <- budget(pu_subset)

@@ -303,4 +303,4 @@ dependencies:
 ## Requirements
 
 - R 4.0+
-- Key packages: arrow, data.table, tidyverse, yaml, ranger, openxlsx, sampleSelection, Hmisc
+- Key packages: arrow, data.table, tidyverse, yaml, ranger, openxlsx, sampleSelection, Hmisc, matrixStats
