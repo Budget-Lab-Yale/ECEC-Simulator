@@ -7,6 +7,8 @@
 #
 # File-scope functions (called from outside this file):
 #   - write_price_deltas(), compute_base_matrices(), build_final_components()
+#   - build_employment_matrix(), compute_other_paid_cost() (also called by
+#     prepare_policy_fixed_cache())
 #   - compute_group_employment_rate()
 #   - crra_utility(), compute_V_crra()
 # The discrete-choice collapse reads chosen values straight from the budget
@@ -373,7 +375,7 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params, n_children
 get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params,
                                    pu_name = NULL, policies,
                                    cpi_growth_factor = 1.0, employment_shifts = NULL,
-                                   alpha_full = NULL) {
+                                   alpha_full = NULL, policy_fixed = NULL) {
 
   #----------------------------------------------------------------------------
   # Returns probability matrix using alpha-based model: p = exp(alpha + V) / Z.
@@ -391,6 +393,8 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
   #   - employment_shifts (num vec): Named vector of shifts by group (or NULL)
   #   - alpha_full (dbl matrix): match_alpha_to_parent_units() for exactly
   #       these rows, or NULL to match here
+  #   - policy_fixed (list): prepare_policy_fixed_cache() for exactly these
+  #       rows and policies, or NULL to build it here
   #
   # Returns: (matrix) n_units x n_choices probability matrix
   #----------------------------------------------------------------------------
@@ -412,7 +416,7 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
   # This applies to both baseline and counterfactual scenarios
 
   pc <- compute_policy_components(parent_units_df, P, n_children, demand_params, policies,
-                                   cpi_growth_factor, choice_columns = FALSE)
+                                   cpi_growth_factor, choice_columns = FALSE, fixed = policy_fixed)
   NI_policy <- pc$net_income_matrix
 
   if (any(!is.finite(NI_policy))) {
@@ -469,17 +473,97 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
 
 
 
+build_employment_matrix <- function(parent_units_df, employment_choices, col_prefix) {
+
+  #----------------------------------------------------------------------------
+  # Builds an n_units x n_choices matrix from employment-choice columns:
+  # {col_prefix}.none / .pt / .ft go to the choices of that work state.
+  #
+  # Params:
+  #   - parent_units_df (df): Parent units dataframe for a single type
+  #   - employment_choices (chr vec): Work state of each choice
+  #       (catalog$employment_choice)
+  #   - col_prefix (chr): Column prefix (e.g. 'agi', 'magi')
+  #
+  # Returns: (matrix) n_units x n_choices matrix of values
+  #----------------------------------------------------------------------------
+
+  mat <- matrix(NA_real_, nrow = nrow(parent_units_df), ncol = length(employment_choices))
+  for (emp in c('none', 'pt', 'ft')) {
+    mask <- employment_choices == emp
+    mat[, mask] <- parent_units_df[[paste0(col_prefix, '.', emp)]]
+  }
+  mat
+}
+
+
+
+compute_other_paid_cost <- function(catalog, n_children, price_wedge.other_paid = NULL,
+                                    other_paid_base_price = NULL, cpi_growth_factor = 1.0) {
+
+  #----------------------------------------------------------------------------
+  # Cost of Other Paid care (not a market sector: its price is the
+  # calibration-year base price grown with the CPI, not an equilibrium price)
+  # for the choices that use it, by child. Keeps V_sim's Other Paid costs in
+  # line with V_cal's. Does not depend on market prices, so
+  # prepare_policy_fixed_cache() computes it once.
+  #
+  # Params:
+  #   - catalog (df): Choice catalog with sector/hours/type columns
+  #   - n_children (int): Number of children (1 or 2)
+  #   - price_wedge.other_paid (num vec): Price wedge for Other Paid care
+  #   - other_paid_base_price (dbl): Base price for Other Paid sector (or NULL)
+  #   - cpi_growth_factor (dbl): CPI growth factor for Other Paid price scaling
+  #
+  # Returns: (list) child1, child2 -- each NULL or list(cols, cost), cost an
+  #   n_units x length(cols) matrix; an empty list when there is no Other
+  #   Paid price
+  #----------------------------------------------------------------------------
+
+  other_paid_cost <- list()
+  if (!(!is.null(other_paid_base_price) && !is.null(price_wedge.other_paid) &&
+        !is.na(other_paid_base_price) && other_paid_base_price > 0)) {
+    return(other_paid_cost)
+  }
+
+  # Scale base price by CPI growth from calibration year to simulation year
+  other_paid_price <- other_paid_base_price * cpi_growth_factor
+
+  # Other Paid choices: no market sector, ecec_type 'Other Paid', some hours
+  for (k in seq_len(n_children)) {
+    sector    <- catalog[[paste0('child', k, '_market_sector_id')]]
+    ecec_type <- catalog[[paste0('child', k, '_ecec_type')]]
+    hours     <- unname(HOURS_ANNUAL[catalog[[paste0('child', k, '_hours_choice')]]])
+    op_cols   <- which(is.na(sector) & ecec_type == 'Other Paid' & hours > 0)
+    if (length(op_cols) > 0) {
+      other_paid_cost[[paste0('child', k)]] <- list(
+        cols = op_cols,
+        cost = tcrossprod(price_wedge.other_paid, hours[op_cols] * other_paid_price)
+      )
+    }
+  }
+  other_paid_cost
+}
+
+
+
 compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
                                    price_wedge.center_low,
                                    price_wedge.center_high,
                                    price_wedge.home,
                                    price_wedge.other_paid = NULL,
                                    other_paid_base_price = NULL,
-                                   cpi_growth_factor = 1.0) {
+                                   cpi_growth_factor = 1.0,
+                                   agi_matrix = NULL,
+                                   magi_matrix = NULL,
+                                   other_paid_cost = NULL) {
 
   #----------------------------------------------------------------------------
   # Computes base matrices (agi, magi, gross_ecec_cost, per-child costs) from
   # parent unit data and prices. First step in compute_policy_components().
+  # The parts that do not depend on prices can be passed in already computed
+  # (prepare_policy_fixed_cache()); the price-dependent costs are always
+  # computed here.
   #
   # Params:
   #   - parent_units_df (df): Parent units dataframe for a single type
@@ -492,6 +576,11 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   #   - price_wedge.other_paid (num vec): Price wedge for Other Paid care
   #   - other_paid_base_price (dbl): Base price for Other Paid sector (or NULL)
   #   - cpi_growth_factor (dbl): CPI growth factor for Other Paid price scaling
+  #   - agi_matrix (matrix or NULL): build_employment_matrix() of 'agi' for
+  #       these rows, or NULL to build it here
+  #   - magi_matrix (matrix or NULL): Same for 'magi'
+  #   - other_paid_cost (list or NULL): compute_other_paid_cost() for these
+  #       rows, or NULL to compute it here
   #
   # Returns: (list) agi_matrix, magi_matrix, gross_ecec_cost_matrix,
   #   child1_cost_matrix, child2_cost_matrix
@@ -505,29 +594,9 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
 
   employment_choices <- catalog$employment_choice
 
-  # Local helper: build n_units x n_choices matrix from employment-choice columns
-  build_emp_matrix <- function(col_prefix) {
-
-    #--------------------------------------------------------------------------
-    # Builds n_units x n_choices matrix from employment-choice columns.
-    # Maps {col_prefix}.none / .pt / .ft to the appropriate choice columns.
-    #
-    # Params:
-    #   - col_prefix (chr): Column prefix (e.g. 'agi', 'magi')
-    #
-    # Returns: (matrix) n_units x n_choices matrix of values
-    #--------------------------------------------------------------------------
-
-    mat <- matrix(NA_real_, nrow = n_units, ncol = n_choices)
-    for (emp in c('none', 'pt', 'ft')) {
-      mask <- employment_choices == emp
-      mat[, mask] <- parent_units_df[[paste0(col_prefix, '.', emp)]]
-    }
-    mat
-  }
-
-  agi_matrix  <- build_emp_matrix('agi')    # demand policy income tests
-  magi_matrix <- build_emp_matrix('magi')   # utility
+  # demand policy income tests; utility
+  if (is.null(agi_matrix))  agi_matrix  <- build_employment_matrix(parent_units_df, employment_choices, 'agi')
+  if (is.null(magi_matrix)) magi_matrix <- build_employment_matrix(parent_units_df, employment_choices, 'magi')
 
   #--------------------------
   # Build gross_ecec_cost matrix with unit-level price heterogeneity
@@ -571,39 +640,19 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   }
 
   #--------------------------
-  # Other Paid: non-market sector with exogenous price (scaled by CPI)
-  # This ensures V_sim includes realistic Other Paid costs, matching V_cal
+  # Other Paid: non-market sector with exogenous price (scaled by CPI), in
+  # columns no market sector uses
   #--------------------------
 
-  if (!is.null(other_paid_base_price) && !is.null(price_wedge.other_paid) &&
-      !is.na(other_paid_base_price) && other_paid_base_price > 0) {
-
-    # Scale base price by CPI growth from calibration year to simulation year
-    other_paid_price <- other_paid_base_price * cpi_growth_factor
-
-    # Get household-specific price wedge
-    wedge_other_paid <- price_wedge.other_paid
-    if (is.null(wedge_other_paid)) wedge_other_paid <- rep(1, n_units)
-
-    # Child 1: Other Paid choices (where market_sector_id is NA and ecec_type is 'Other Paid')
-    child1_ecec_type <- catalog$child1_ecec_type
-    op_cols <- which(is.na(child1_sector) &
-                     child1_ecec_type == 'Other Paid' &
-                     child1_hours > 0)
-    if (length(op_cols) > 0) {
-      child1_cost_matrix[, op_cols] <- tcrossprod(wedge_other_paid, child1_hours[op_cols] * other_paid_price)
-    }
-
-    # Child 2: Other Paid choices (for n_children == 2)
-    if (n_children == 2) {
-      child2_ecec_type <- catalog$child2_ecec_type
-      op_cols2 <- which(is.na(child2_sector) &
-                        child2_ecec_type == 'Other Paid' &
-                        child2_hours > 0)
-      if (length(op_cols2) > 0) {
-        child2_cost_matrix[, op_cols2] <- tcrossprod(wedge_other_paid, child2_hours[op_cols2] * other_paid_price)
-      }
-    }
+  if (is.null(other_paid_cost)) {
+    other_paid_cost <- compute_other_paid_cost(catalog, n_children, price_wedge.other_paid,
+                                               other_paid_base_price, cpi_growth_factor)
+  }
+  if (!is.null(other_paid_cost$child1)) {
+    child1_cost_matrix[, other_paid_cost$child1$cols] <- other_paid_cost$child1$cost
+  }
+  if (n_children == 2 && !is.null(other_paid_cost$child2)) {
+    child2_cost_matrix[, other_paid_cost$child2$cols] <- other_paid_cost$child2$cost
   }
 
   gross_ecec_cost_matrix <- if (n_children == 2) {
@@ -868,7 +917,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         policies = policies,
         cpi_growth_factor = supply_params$cpi_factor,
         employment_shifts = NULL,
-        alpha_full = alpha_full_list[[pu_name_emp]]
+        alpha_full = alpha_full_list[[pu_name_emp]],
+        policy_fixed = policy_fixed_list[[pu_name_emp]]
       )
 
       working_mask_emp <- get_working_choice_mask(n_children_emp)
@@ -1008,7 +1058,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
   get_total_demand <- function(P, parent_units_df, n_children, demand_params = NULL,
                                pu_name = NULL, cpi_growth_factor = 1.0, employment_shifts = NULL,
-                               alpha_full = NULL) {
+                               alpha_full = NULL, policy_fixed = NULL) {
 
     #--------------------------------------------------------------------------
     # Aggregates demand by market sector using Qd = colSums(W * (p %*% H)).
@@ -1023,6 +1073,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
     #   - employment_shifts (num vec): Named vector of shifts by group (or NULL)
     #   - alpha_full (dbl matrix): Matched alpha for these rows, or NULL
+    #   - policy_fixed (list): prepare_policy_fixed_cache() for these rows, or NULL
     #
     # Returns: (num vec) Demand hours by sector (length 4)
     #--------------------------------------------------------------------------
@@ -1036,7 +1087,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                                        pu_name, policies,
                                        cpi_growth_factor = cpi_growth_factor,
                                        employment_shifts = employment_shifts,
-                                       alpha_full = alpha_full)
+                                       alpha_full = alpha_full,
+                                       policy_fixed = policy_fixed)
 
     # Child 1: probability * hours, weighted by child_weight.1, summed by sector
     W1 <- parent_units_df[['child_weight.1']]
@@ -1113,7 +1165,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             demand_params, pu_name,
             cpi_growth_factor = supply_params$cpi_factor,
             employment_shifts = employment_shifts,
-            alpha_full = alpha_full_list[[pu_name]]
+            alpha_full = alpha_full_list[[pu_name]],
+            policy_fixed = policy_fixed_list[[pu_name]]
           )
           if (any(!is.finite(Qd_i)) || any(Qd_i < 0)) {
             stop('Non-finite or negative Qd returned by get_total_demand().')
@@ -1196,6 +1249,25 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     type_params <- demand_params[[pu_name]]
     if (nrow(pu_df) > 0 && !is.null(type_params$alpha)) {
       alpha_full_list[[pu_name]] <- match_alpha_to_parent_units(pu_df, type_params, PARENT_UNIT_N_CHILDREN[i])
+    }
+  }
+
+  # Budget parts that do not depend on prices (AGI and MAGI by choice, taxes
+  # before the child care credit, transfers, each return's tax inputs), once
+  # per type for this scenario's policies. Same row-order contract as
+  # alpha_full_list; types with no rows stay NULL
+  policy_fixed_list <- list()
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    pu_name <- PARENT_UNIT_NAMES[i]
+    pu_df <- parent_units_list[[pu_name]]
+    if (nrow(pu_df) > 0) {
+      policy_fixed_list[[pu_name]] <- prepare_policy_fixed_cache(
+        parent_units_df   = pu_df,
+        n_children        = PARENT_UNIT_N_CHILDREN[i],
+        demand_params     = demand_params,
+        policies          = policies,
+        cpi_growth_factor = supply_params$cpi_factor
+      )
     }
   }
 
@@ -1349,7 +1421,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                                                           demand_params, pu_name,
                                                           cpi_growth_factor = supply_params$cpi_factor,
                                                           employment_shifts = final_employment_shifts,
-                                                          alpha_full = alpha_full_list[[pu_name]])
+                                                          alpha_full = alpha_full_list[[pu_name]],
+                                                          policy_fixed = policy_fixed_list[[pu_name]])
         }
       }
 
@@ -1394,9 +1467,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             parent_units_clean <- parent_units_list[[pu_name]] %>%
               select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|transfer|net_income|Y|C|V|p)\\.[0-9]+$'))
 
+            # Same rows as the solver used (only per-choice columns dropped)
             pc <- compute_policy_components(parent_units_clean, P_eq, n_children, demand_params,
                                              policies, supply_params$cpi_factor,
-                                             choice_columns = FALSE)
+                                             choice_columns = FALSE,
+                                             fixed = policy_fixed_list[[pu_name]])
 
             type_params <- demand_params[[pu_name]]
 
@@ -1516,9 +1591,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       supply_final <- list(w = NULL, L = NULL, actual_delta = NULL, target_delta = NULL)
     }
 
-    # Matched alpha is not needed past this point: the solver closures and the
-    # equilibrium block above were its last readers
-    rm(alpha_full_list)
+    # Matched alpha and the fixed budget parts are not needed past this point:
+    # the solver closures and the equilibrium block above were their last readers
+    rm(alpha_full_list, policy_fixed_list)
 
     result_list <- list(
       prices       = P_eq,
