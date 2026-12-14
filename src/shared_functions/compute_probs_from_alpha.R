@@ -45,10 +45,8 @@ compute_probs_from_alpha <- function(alpha, V) {
   # Normalize
   result <- exp_shifted / Z
 
-  # Validate result. A row can only produce NaN/Inf when its maximum is not
-  # finite: with a finite maximum every exp() of a shifted value lies in [0, 1], one
-  # of them equals 1, and the row sum lies in [1, K]. So the full scan of the
-  # result is needed only when some row maximum is not finite
+  # Only scan the full matrix for NaN/Inf if a row max is non-finite
+  # (with a finite max, every exp() is in [0, 1] and Z >= 1, so all probs are finite)
   if (!all(is.finite(row_max))) {
     bad_rows <- rowSums(!is.finite(result)) > 0
     if (any(bad_rows)) {

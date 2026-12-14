@@ -115,8 +115,8 @@ slurm_setup_simulation <- function(scratch_dir) {
   dir.create(scratch_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(file.path(scratch_dir, 'year_results'), showWarnings = FALSE)
 
-  # Save to disk
-  saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'))
+  # Save scratch handoff files uncompressed for faster setup and worker load
+  saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'), compress = FALSE)
   saveRDS(run_config, file.path(scratch_dir, 'run_config.rds'))
 
   cat('\nSLURM setup complete.\n')
@@ -168,9 +168,9 @@ slurm_run_year <- function(scratch_dir, year_index) {
   # Run the year
   result <- run_year_standalone(year, parallel_ctx, scratch_dir)
 
-  # Save result to scratch dir
+  # Save year result uncompressed to scratch (read once by finalize)
   result_path <- file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
-  saveRDS(result, result_path)
+  saveRDS(result, result_path, compress = FALSE)
 
   cat('\nSLURM year phase complete.\n')
   cat('  Year:', year, '\n')
@@ -438,16 +438,15 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
 
   counterfactual_results <- list()
 
-  # Baseline rules at baseline prices, on one copy of each household. The
-  # distributional accounting of every counterfactual whose full phase-in
-  # year is this year reads it, so it is built once here (before the baseline
-  # parent units go to disk) and only when needed
+  # Baseline net-income matrix at baseline prices (used by distributional EV;
+  # built once here before baseline parent units go to disk)
   runs_distributional <- vapply(counterfactual_ids, function(id) {
     isTRUE(ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
   }, logical(1))
   baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
     compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
-                                 baseline_result$prices, year, demand_params, supply_params$cpi_factor)
+                                 baseline_result$prices, year, demand_params, supply_params$cpi_factor,
+                                 net_income_only = TRUE)
   }
 
   # B2: Write baseline parent_units to disk before counterfactual (~2-3GB + fragmentation relief)
@@ -467,11 +466,9 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
     baseline_result$target_delta <- NULL
     baseline_result$value <- NULL
     baseline_result$max_abs_delta_gap_paid <- NULL
-    gc()
   }
 
   for (scenario_id in counterfactual_ids) {
-    gc()
     counterfactual_results[[scenario_id]] <- run_counterfactual_standalone(
       scenario_id              = scenario_id,
       scenario_info            = counterfactual_infos[[scenario_id]],
@@ -529,7 +526,7 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
                                           target_employment_rates = NULL,
                                           baseline_employment_shifts = NULL,
                                           run_fiscal_npv = FALSE,
-                                          baseline_pc_list) {
+                                          baseline_pc_list = NULL) {
 
   #----------------------------------------------------------------------------
   # Processes a single counterfactual scenario as a pure function for parallel
@@ -772,10 +769,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     baseline_result$parent_units <- NULL
   }
 
-  # Free full scenario result and budget matrices to reduce heap fragmentation
-  # between counterfactuals
+  # Free full scenario result and budget matrices before next counterfactual
   rm(result, mech_pc_list)
-  gc()
 
   result_summaries
 }

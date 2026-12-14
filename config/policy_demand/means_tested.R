@@ -115,8 +115,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
 
   employment_choices <- catalog$employment_choice
 
+  # Precompute eligibility and copay caps for working states ('none' is ineligible)
   precomputed <- list()
-  for (emp in c('none', 'pt', 'ft')) {
+  for (emp in c('pt', 'ft')) {
     choice_indices <- which(employment_choices == emp)
     if (length(choice_indices) == 0) next
 
@@ -129,7 +130,7 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
     precomputed[[emp]] <- list(
       agi = agi,
       copay_rate = copay_rate,
-      is_eligible = is_eligible & emp != 'none' & secondary_works,  # Work requirement (all parents)
+      is_eligible = is_eligible & secondary_works,  # Work requirement (all parents)
       max_family_contribution = max_family_contribution
     )
   }

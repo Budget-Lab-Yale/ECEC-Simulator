@@ -142,8 +142,7 @@ compute_child_subsidies <- function(df, child_idx, supply_subsidy, employer_subs
 strip_collapsed_scalars <- function(df) {
 
   #----------------------------------------------------------------------------
-  # Removes collapsed scalar and choice-indexed columns for mechanical
-  # re-computation of policy effects
+  # Removes collapsed scalar columns for mechanical re-computation of policy effects
   #
   # Params:
   #   - df (df): Parent unit data frame with collapsed scalars to strip
@@ -154,7 +153,6 @@ strip_collapsed_scalars <- function(df) {
 
   df %>%
     select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|eitc|transfer|net_income|Y|C)$'),
-           -matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|transfer|net_income|Y|C)\\.[0-9]+$'),
            -matches('^ecec_type\\.[0-9]+$'),
            -matches('^ecec_hours\\.[0-9]+$'),
            -employment_choice)
@@ -163,28 +161,12 @@ strip_collapsed_scalars <- function(df) {
 
 
 #------------------------------------------------------------------------------
-# One budget evaluation per household, not per draw
+# Per-household budget helpers (1x unique rows instead of 10x draws)
 #
-# After the Gumbel expansion in 3c, a result's parent units hold one row per
-# household and draw (epsilon_id = 1 ... n_draws). The copies of a household
-# are identical except for epsilon_id and the choice made under that draw;
-# the weights are already divided by n_draws on every copy. A household's
-# taxes, credits, subsidy, transfer and income under each of the K choices
-# therefore do not depend on the draw. compute_household_components() builds
-# the n_units x K budget matrices on one copy of each household. The callers
-# in 3b and slurm.R build each set once per year (baseline rules) or once per
-# counterfactual (the scenario's rules), and the mechanical, distributional
-# and poverty accounting read each draw's value at that draw's choice.
-#
-# This rests on two facts about the policy files in config/ (policy_demand,
-# policy_tax, policy_transfer, cdctc, policy_ctc, policy_eitc) and the shared
-# functions they call (calc_eitc, calc_ctc, calc_cdctc, stack_credits, and
-# the policy loaders), true of every file as of 2026-12-13:
-#   - none reads epsilon_id, choice, or a weight column
-#   - each computes a household's values from that household's row alone.
-#     The only operation across rows is unique() on a column that is the same
-#     for every household in a year (wage growth factors)
-# A new policy file that breaks either one must not use these helpers.
+# Expanded parent_units rows repeat each household n_draws times, differing
+# only in epsilon_id and choice. Assuming policy functions are row-independent
+# (they do not read epsilon_id, choice, or weights), budgets are evaluated once
+# per household and indexed at each draw's choice via extract_matrix_at_choices().
 #------------------------------------------------------------------------------
 
 map_draws_to_households <- function(pu) {
@@ -319,27 +301,25 @@ extract_matrix_at_choices <- function(pc, column_prefix, unit_idx, choices) {
 
 
 compute_household_components <- function(baseline_result, policies, P, year,
-                                         demand_params, cpi_growth_factor) {
+                                         demand_params, cpi_growth_factor,
+                                         net_income_only = FALSE) {
 
   #----------------------------------------------------------------------------
-  # Budget matrices for one set of policy rules at one price vector, computed
-  # on one copy of each baseline household. The caller builds each set once
-  # and passes it to the mechanical, distributional and poverty accounting,
-  # which read each draw's value at its choice with extract_matrix_at_choices()
+  # Computes budget matrices once per unique baseline household for one set of
+  # policy rules at prices P, returning pc and unit_map per parent unit type.
+  # Set net_income_only = TRUE (e.g. for baseline_pc_list kept across solves)
+  # to drop all matrices except net_income_matrix.
   #
   # Params:
   #   - baseline_result (list): Converged baseline result with $parent_units
   #   - policies (list): Policies whose rules are applied
-  #       (load_scenario_policies())
   #   - P (num vec): Prices, length 4
   #   - year (int): Simulation year
   #   - demand_params (list): Demand model parameters
   #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
+  #   - net_income_only (lgl): Keep only net_income_matrix in $pc (saves RAM)
   #
-  # Returns: (list) One entry per parent unit type present in the baseline,
-  #   named as in PARENT_UNIT_NAMES, each a list of pc
-  #   (compute_policy_components() output) and unit_map
-  #   (map_draws_to_households() output)
+  # Returns: (list) Per-type list(pc, unit_map) named by PARENT_UNIT_NAMES
   #----------------------------------------------------------------------------
 
   components <- list()
@@ -353,6 +333,9 @@ compute_household_components <- function(baseline_result, policies, P, year,
     pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
     pc <- compute_policy_components(pu_unique, P, n_children, demand_params,
                                     policies, cpi_growth_factor)
+    if (net_income_only) {
+      pc <- list(net_income_matrix = pc$net_income_matrix)
+    }
     components[[pu_name]] <- list(pc = pc, unit_map = unit_map)
   }
   components
@@ -1321,10 +1304,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
     if (is.null(policy_pu) || nrow(policy_pu) == 0) next
 
-    # Budget matrices on one copy of each household, read at each draw's
-    # choice (see map_draws_to_households()). Stored scalars on the results
-    # cannot stand in for any of the three: each holds a scenario's own rules
-    # at its own choice, and these are rules crossed with the other choice
+    # Reuse 1x household budget matrices and read each draw at its cross-scenario choice
     unit_map <- mech_pc_list[[pu_name]]$unit_map
     unit_idx <- unit_map$unit_idx
 
@@ -1857,6 +1837,8 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
   for (pu_name in PARENT_UNIT_NAMES) {
     baseline_pu <- baseline_result$parent_units[[pu_name]]
     policy_pu <- policy_result$parent_units[[pu_name]]
+    if (is.null(baseline_pu) || nrow(baseline_pu) == 0 ||
+        is.null(policy_pu) || nrow(policy_pu) == 0) next
 
     # Mechanical effect: policy rules at baseline prices, read at each draw's
     # baseline choice

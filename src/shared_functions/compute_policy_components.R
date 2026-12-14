@@ -349,22 +349,13 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
   # the child care credit depends on the care choice; where it uses up
   # liability, the child tax credit and the credits after it are recomputed.
   #
-  # Recomputing is skipped for a return when a test shows it would give
-  # exactly the taxes and child tax credit already in pre_care. The test
-  # uses the return's largest nonrefundable child care credit c over its
-  # choices, with the same floating-point operations as stack_credits():
+  # Skips stack_credits() for returns whose largest nonrefundable CDCTC (c)
+  # still leaves enough tax liability to cover every downstream credit:
   #   (liab_bc - nonref_before_ctc) - c >= ctc_qc + ctc_odc
   #   ((liab_bc - nonref_before_ctc) - c) - (ctc_qc + ctc_odc) >= nonref_after_ctc
   #   liab_bc - c >= nonref_before_ctc
-  # Rounded subtraction never increases when c increases, so when these hold
-  # at the largest c they hold at every c from 0 up to it. Then, with or
-  # without the credit, stack_credits() returns the full child tax and
-  # other-dependent credits as nonrefundable, the same refundable part, and
-  # the full credits before and after the child tax credit, bit for bit; the
-  # change in taxes and child tax credit is exactly zero. The test is used
-  # only when every child care credit in the slot is a number >= 0 and the
-  # return's inputs pass prepare_tax_slots()$shortcut_ok; otherwise every
-  # return with a credit is recomputed, as before.
+  # Because these use the exact subtraction order of stack_credits(), holding
+  # at max c guarantees bit-identical taxes/CTC to pre_care for all choices.
   #
   # Params:
   #   - base (list): compute_base_matrices()
@@ -381,9 +372,7 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
   cdctc_matrix <- matrix(0, nrow = nrow(taxes_matrix), ncol = ncol(taxes_matrix))
   gross        <- base$gross_ecec_cost_matrix
 
-  # Care cost net of subsidy, floored at 0. With no subsidy anywhere (one
-  # scan), gross - 0 is gross exactly, so the subtraction is skipped, and so
-  # is the floor when no cost is negative
+  # Care cost net of subsidy, floored at 0 (skip subtraction when subsidies are all 0)
   no_subsidy <- length(subsidy_matrix) > 0 && isTRUE(all(range(subsidy_matrix) == 0))
   net_cost <- if (!no_subsidy) {
     pmax(gross - subsidy_matrix, 0)

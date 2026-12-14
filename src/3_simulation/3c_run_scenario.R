@@ -7,22 +7,11 @@
 #
 # File-scope functions (called from outside this file):
 #   - write_price_deltas(), compute_base_matrices()
-#   - build_employment_matrix(), compute_other_paid_cost() (called by
-#     prepare_policy_fixed_cache())
+#   - build_employment_matrix(), compute_other_paid_cost()
 #   - compute_group_employment_rate()
 #   - crra_utility(), compute_V_crra()
-#   - compute_base_utility_matrix(), probs_from_base_utility(): utility of net
-#     income at given prices, then demand probabilities from it. The baseline
-#     solver computes the utility once per price vector and shares it between
-#     the employment-shift solve and the demand at those prices.
-#   - get_demand_prob_matrix(): both steps for one group's units, with alpha
-#     matched and budgets built on the spot (employment-rate diagnostics)
-# The discrete-choice collapse reads chosen values straight from the budget
-# matrices with extract_matrix_at_choices() (3d), one row per household,
-# rather than from per-choice columns on the expanded draws.
-#
-# run_scenario() matches alpha to its rows (match_alpha_to_parent_units())
-# and builds the budget parts that do not depend on prices once per type.
+#   - compute_base_utility_matrix(), probs_from_base_utility(),
+#     get_demand_prob_matrix()
 #------------------------------------------------------------------------------
 
 
@@ -319,19 +308,16 @@ compute_V_crra <- function(consumption, beta, rho) {
 
 
 
-match_alpha_to_parent_units <- function(parent_units_df, type_params, n_children) {
+match_alpha_to_parent_units <- function(parent_units_df, type_params) {
 
   #----------------------------------------------------------------------------
-  # Matches the calibrated alpha rows to the rows of parent_units_df on
-  # (hh_id, parent_unit_id, pseudofamily_id) and returns the full alpha matrix
-  # in parent_units_df row order, with the zero column for choice 1 already
-  # prepended. A missing pseudofamily_id on either side is taken to be 1.
-  # Stops on duplicate keys on either side or on a parent unit with no alpha.
+  # Matches calibrated alpha rows to parent_units_df on
+  # (hh_id, parent_unit_id, pseudofamily_id) and prepends the zero reference
+  # column for choice 1. Stops on duplicate keys or unmatched households.
   #
   # Params:
   #   - parent_units_df (df): Parent units dataframe for a single type
   #   - type_params (list): Demand parameters for this type (alpha, row_ids)
-  #   - n_children (int): Number of children (1 or 2)
   #
   # Returns: (dbl matrix) n_units x n_choices alpha matrix, first column 0
   #----------------------------------------------------------------------------
@@ -516,7 +502,7 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
 
   V_matrix <- compute_base_utility_matrix(P, parent_units_df, n_children, demand_params,
                                           pu_name, policies, cpi_growth_factor)
-  alpha_full <- match_alpha_to_parent_units(parent_units_df, type_params, n_children)
+  alpha_full <- match_alpha_to_parent_units(parent_units_df, type_params)
   group_rows <- lapply(setNames(nm = names(employment_shifts)),
                        function(g) which(parent_units_df$pc_group == g))
 
@@ -1259,49 +1245,30 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     )
   }
 
-  # Match alpha rows to parent units once per type. Rows of parent_units_list
-  # keep this order for the rest of run_scenario(), so the solver and the final
-  # block reuse these matrices. Types with no rows stay NULL
+  # Precompute per-type solver caches once (row order stays fixed through run_scenario):
+  # matched alpha matrices, price-independent policy terms, and demographic group indices
   alpha_full_list <- list()
+  policy_fixed_list <- list()
+  group_rows_list <- list()
   for (i in seq_along(PARENT_UNIT_NAMES)) {
     pu_name <- PARENT_UNIT_NAMES[i]
     pu_df <- parent_units_list[[pu_name]]
     if (nrow(pu_df) == 0) next
+
     type_params <- demand_params[[pu_name]]
     if (is.null(type_params$alpha)) {
       stop('run_scenario: alpha matrix not found for ', pu_name, '. ',
            'Re-run calibration to generate alpha matrices.')
     }
-    alpha_full_list[[pu_name]] <- match_alpha_to_parent_units(pu_df, type_params, PARENT_UNIT_N_CHILDREN[i])
-  }
-
-  # Budget parts that do not depend on prices (AGI and MAGI by choice, taxes
-  # before the child care credit, transfers, each return's tax inputs), once
-  # per type for this scenario's policies. Same row-order contract as
-  # alpha_full_list; types with no rows stay NULL
-  policy_fixed_list <- list()
-  for (i in seq_along(PARENT_UNIT_NAMES)) {
-    pu_name <- PARENT_UNIT_NAMES[i]
-    pu_df <- parent_units_list[[pu_name]]
-    if (nrow(pu_df) > 0) {
-      policy_fixed_list[[pu_name]] <- prepare_policy_fixed_cache(
-        parent_units_df   = pu_df,
-        n_children        = PARENT_UNIT_N_CHILDREN[i],
-        demand_params     = demand_params,
-        policies          = policies,
-        cpi_growth_factor = supply_params$cpi_factor
-      )
-    }
-  }
-
-  # Row indices of each employment-targeting group, once per type, so the
-  # employment shifts do not search pc_group on every demand evaluation. Same
-  # row-order contract as alpha_full_list; types with no rows or no pc_group
-  # stay NULL. Empty groups are kept as integer(0)
-  group_rows_list <- list()
-  for (pu_name in PARENT_UNIT_NAMES) {
-    pu_df <- parent_units_list[[pu_name]]
-    if (nrow(pu_df) > 0 && 'pc_group' %in% names(pu_df)) {
+    alpha_full_list[[pu_name]] <- match_alpha_to_parent_units(pu_df, type_params)
+    policy_fixed_list[[pu_name]] <- prepare_policy_fixed_cache(
+      parent_units_df   = pu_df,
+      n_children        = PARENT_UNIT_N_CHILDREN[i],
+      demand_params     = demand_params,
+      policies          = policies,
+      cpi_growth_factor = supply_params$cpi_factor
+    )
+    if ('pc_group' %in% names(pu_df)) {
       group_rows_list[[pu_name]] <- setNames(
         lapply(EMPLOYMENT_TARGETING_GROUPS, function(g) which(pu_df$pc_group == g)),
         EMPLOYMENT_TARGETING_GROUPS
@@ -1499,12 +1466,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
           # Compute demand using alpha-based structural model
           {
-            # Remove any existing component columns to avoid duplicates
-            parent_units_clean <- parent_units_list[[pu_name]] %>%
-              select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|transfer|net_income|Y|C|V|p)\\.[0-9]+$'))
-
-            # Same rows as the solver used (only per-choice columns dropped)
-            pc <- compute_policy_components(parent_units_clean, P_eq, n_children, demand_params,
+            pc <- compute_policy_components(parent_units_list[[pu_name]], P_eq, n_children, demand_params,
                                              policies, supply_params$cpi_factor,
                                              fixed = policy_fixed_list[[pu_name]])
 
@@ -1577,8 +1539,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               V_log = V_log_matrix
             )
 
-            parent_units_list[[pu_name]] <- parent_units_clean
-            rm(pc, NI_policy, NI_real_2019, V_utility, p_matrix, V_log_matrix, parent_units_clean)
+            rm(pc, NI_policy, NI_real_2019, V_utility, p_matrix, V_log_matrix)
           }
         }
       }
@@ -1811,9 +1772,6 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         # Same seed for baseline and counterfactual ensures clean comparisons
         seed_for_pu <- if (!is.null(year_seed)) year_seed + i else NULL
 
-        # Defragment heap before large Gumbel expansion allocations
-        gc()
-
         # Budget and log-probability matrices for this type, one row per household
         choice_mats <- final_choice_matrices[[pu_name]]
 
@@ -1842,13 +1800,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             unit_row <- rep(seq_len(n_units), each = n_draws_per_record)
             stopifnot(length(unit_row) == n_total)
 
-            # Choice = argmax over choices of log(p) + Gumbel(0,1) shock. Shocks
-            # are drawn one choice at a time, choice 1 first, with one runif()
-            # call of n_total values per choice -- the same order of random
-            # numbers as when every shock was stored as an epsilon.k column --
-            # and the running best is kept instead of storing the shocks. A
-            # later choice wins only if strictly greater, so ties go to the
-            # lower choice number as before
+            # Draw Gumbel(0,1) shocks one choice at a time (in choice order) and
+            # track the running argmax; strict '>' breaks ties toward lower choices
             V_log <- choice_mats$V_log
             best_util <- rep(-Inf, n_total)
             choices <- integer(n_total)
@@ -1963,15 +1916,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             decoded$employment_choice == 'ft'   ~ parent_units_df$eitc.ft
           )
 
-          # Step 4: Identify columns to keep (non-wide columns)
-          wide_prefixes <- c('u', 'p', 'V', 'epsilon', 'agi', 'taxes', 'gross_ecec_cost', 'subsidy', 'cdctc', 'ctc', 'transfer', 'net_income', 'Y', 'C')
-          wide_pattern <- paste0('^(', paste(wide_prefixes, collapse = '|'), ')\\.\\d+$')
-
-          cols_to_keep <- names(parent_units_df)[!grepl(wide_pattern, names(parent_units_df))]
-
-          # Build result dataframe
+          # Build result dataframe with chosen scalar values
           collapsed <- parent_units_df %>%
-            select(all_of(cols_to_keep)) %>%
             mutate(
               choice            = choices,
               agi               = agi,
@@ -2001,9 +1947,6 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           rm(parent_units_df, collapsed, decoded, pc_sel, choice_mats, unit_row, choices)
           final_choice_matrices[[pu_name]] <- NULL
         }
-
-        # Compact heap between parent unit types to reduce fragmentation
-        gc()
       }
     }
 

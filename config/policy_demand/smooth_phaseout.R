@@ -82,9 +82,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
 
   employment_choices <- catalog$employment_choice
 
-  # Pre-compute copay cap by employment type (AGI varies by employment choice)
+  # Precompute eligibility and copay caps for working states ('none' is ineligible)
   precomputed <- list()
-  for (emp in c('none', 'pt', 'ft')) {
+  for (emp in c('pt', 'ft')) {
     choice_indices <- which(employment_choices == emp)
     if (length(choice_indices) == 0) next
 
@@ -94,12 +94,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
     # threshold, so the schedule is continuous at the threshold (copay = 0)
     income_above_threshold <- pmax(0, agi - FREE_CARE_THRESHOLD * median_income)
 
-    # Work requirement: all parents must be employed
-    is_eligible <- emp != 'none' & secondary_works
-
     precomputed[[emp]] <- list(
       agi = agi,
-      is_eligible = is_eligible,
+      is_eligible = secondary_works,
       max_family_contribution = COPAY_PHASEOUT_RATE * income_above_threshold
     )
   }

@@ -116,7 +116,6 @@ run_simulation_year <- function(sim_ctx, year) {
 
   # Free yc after extracting all fields
   rm(yc)
-  gc()
 
   #---------------------------------
   # Compute employment targeting
@@ -278,15 +277,14 @@ run_simulation_year <- function(sim_ctx, year) {
     sim_ctx$baseline_results[[as.character(year)]] <- baseline_result
   }
 
-  # Baseline rules at baseline prices, on one copy of each household. The
-  # distributional accounting of every counterfactual whose full phase-in
-  # year is this year reads it, so it is built once here and only when needed
+  # Baseline net-income matrix at baseline prices (used by distributional EV)
   runs_distributional <- vapply(counterfactual_ids, function(id) {
     isTRUE(sim_ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
   }, logical(1))
   baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
     compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
-                                 baseline_result$prices, year, demand_params, supply_params$cpi_factor)
+                                 baseline_result$prices, year, demand_params, supply_params$cpi_factor,
+                                 net_income_only = TRUE)
   }
 
   #---------------------
@@ -294,8 +292,6 @@ run_simulation_year <- function(sim_ctx, year) {
   #---------------------
 
   for (scenario_id in counterfactual_ids) {
-    gc()
-
     {
       cat('\n  --- Counterfactual:', scenario_id, '---\n')
 
