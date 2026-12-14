@@ -1337,12 +1337,6 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
         flm_join_keys <- c('hh_id', 'parent_unit_id', 'pseudofamily_id', 'epsilon_id')
         baseline_choices <- baseline_pu$choice
 
-        # Policy's choice for each baseline row (same household and draw)
-        flm_policy_choice_aligned <- baseline_pu %>%
-          select(all_of(flm_join_keys)) %>%
-          inner_join(policy_pu %>% select(all_of(flm_join_keys), choice), by = flm_join_keys) %>%
-          pull(choice)
-
         # Values below are in baseline_pu row order, so they are attached as
         # columns directly (the keys are unique per household and draw)
         flm_baseline_cols <- baseline_pu %>%
@@ -1362,7 +1356,6 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
           mutate(
             mechanical_ni              = extract_matrix_at_choices(pc_mech, 'net_income', unit_idx, baseline_choices),
             welfare_ni_at_k0           = extract_matrix_at_choices(pc_welfare, 'net_income', unit_idx, baseline_choices),
-            baseline_ni_at_k1          = extract_matrix_at_choices(pc_baseline, 'net_income', unit_idx, flm_policy_choice_aligned),
             mechanical_gross_ecec_cost = extract_matrix_at_choices(pc_mech, 'gross_ecec_cost', unit_idx, baseline_choices),
             mechanical_subsidy         = extract_matrix_at_choices(pc_mech, 'subsidy', unit_idx, baseline_choices),
             mechanical_cdctc           = extract_matrix_at_choices(pc_mech, 'cdctc', unit_idx, baseline_choices)
@@ -1371,6 +1364,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
         flm_policy_cols <- policy_pu %>%
           select(
             all_of(flm_join_keys),
+            policy_choice = choice,
             policy_net_income = net_income,
             policy_gross_ecec_cost = gross_ecec_cost,
             policy_subsidy = subsidy,
@@ -1381,6 +1375,10 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
         flm_baseline_cols %>%
           inner_join(flm_policy_cols, by = flm_join_keys) %>%
           mutate(
+            # inner_join keeps baseline row order, and passing the full baseline index
+            # keeps the length check that stops on missing draws
+            baseline_ni_at_k1 = extract_matrix_at_choices(pc_baseline, 'net_income', .env$unit_idx, policy_choice),
+
             parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
 
             baseline_net_ecec_cost = baseline_gross_ecec_cost - baseline_subsidy - baseline_cdctc,
@@ -1414,6 +1412,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
 
           ) %>%
           select(-epsilon_id,
+                 -policy_choice,
                  -per_weight1, -per_weight2,
                  -baseline_gross_ecec_cost, -policy_gross_ecec_cost,
                  -baseline_subsidy, -policy_subsidy,
@@ -1701,8 +1700,16 @@ aggregate_by_group <- function(df, dimension, group_col) {
   #     income changes, ECEC burden, and employment rates
   #----------------------------------------------------------------------------
 
-  # Core income change metrics
-  income_metrics <- df %>%
+  # Weighted mean over families that use paid care. A group with no paid-care
+  # families returns NA, which is what the earlier version produced through a
+  # left_join that found no matching rows.
+  cond_weighted_mean <- function(x, w, paid) {
+    idx <- which(paid)
+    if (length(idx) == 0L) return(NA_real_)
+    weighted.mean(x[idx], w[idx], na.rm = TRUE)
+  }
+
+  result <- df %>%
     group_by(group = .data[[group_col]]) %>%
     summarise(
       n_families = sum(parent_unit_weight),
@@ -1715,12 +1722,31 @@ aggregate_by_group <- function(df, dimension, group_col) {
       avg_total_income_change = weighted.mean(total_net_income_change, parent_unit_weight),
 
       # Income direction fractions
-      frac_mechanical_gain = sum(parent_unit_weight * mechanical_gain) / sum(parent_unit_weight),
-      frac_mechanical_loss = sum(parent_unit_weight * mechanical_loss) / sum(parent_unit_weight),
-      frac_welfare_gain = sum(parent_unit_weight * welfare_gain) / sum(parent_unit_weight),
-      frac_welfare_loss = sum(parent_unit_weight * welfare_loss) / sum(parent_unit_weight),
-      frac_total_gain = sum(parent_unit_weight * total_gain) / sum(parent_unit_weight),
-      frac_total_loss = sum(parent_unit_weight * total_loss) / sum(parent_unit_weight),
+      frac_mechanical_gain = sum(parent_unit_weight * mechanical_gain) / n_families,
+      frac_mechanical_loss = sum(parent_unit_weight * mechanical_loss) / n_families,
+      frac_welfare_gain = sum(parent_unit_weight * welfare_gain) / n_families,
+      frac_welfare_loss = sum(parent_unit_weight * welfare_loss) / n_families,
+      frac_total_gain = sum(parent_unit_weight * total_gain) / n_families,
+      frac_total_loss = sum(parent_unit_weight * total_loss) / n_families,
+
+      # ECEC burden levels (all families)
+      avg_baseline_ecec_burden_level = weighted.mean(baseline_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
+      avg_mechanical_ecec_burden_level = weighted.mean(mechanical_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
+      avg_total_ecec_burden_level = weighted.mean(total_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
+
+      # ECEC burden levels (conditional on using paid ECEC)
+      avg_baseline_ecec_burden_level_cond = cond_weighted_mean(baseline_ecec_burden_level, parent_unit_weight, uses_paid_ecec_baseline),
+      avg_mechanical_ecec_burden_level_cond = cond_weighted_mean(mechanical_ecec_burden_level, parent_unit_weight, uses_paid_ecec_baseline),
+      avg_total_ecec_burden_level_cond = cond_weighted_mean(total_ecec_burden_level, parent_unit_weight, uses_paid_ecec_policy),
+
+      # Fraction using paid ECEC (baseline and policy)
+      frac_using_paid_ecec_baseline = sum(parent_unit_weight * uses_paid_ecec_baseline) / n_families,
+      frac_using_paid_ecec_policy = sum(parent_unit_weight * uses_paid_ecec_policy) / n_families,
+
+      # Employment rates
+      baseline_employment_rate = sum(parent_unit_weight * baseline_working) / n_families,
+      policy_employment_rate = sum(parent_unit_weight * policy_working) / n_families,
+      pp_employment_change = (policy_employment_rate - baseline_employment_rate) * 100,
 
       .groups = 'drop'
     ) %>%
@@ -1732,64 +1758,6 @@ aggregate_by_group <- function(df, dimension, group_col) {
       dimension = dimension,
       .before = group
     )
-
-  # ECEC burden levels (all families)
-  ecec_levels <- df %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      avg_baseline_ecec_burden_level = weighted.mean(baseline_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      avg_mechanical_ecec_burden_level = weighted.mean(mechanical_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      avg_total_ecec_burden_level = weighted.mean(total_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      .groups = 'drop'
-    )
-
-  # ECEC burden levels (conditional on using paid ECEC)
-  ecec_levels_cond_baseline <- df %>%
-    filter(uses_paid_ecec_baseline) %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      avg_baseline_ecec_burden_level_cond = weighted.mean(baseline_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      avg_mechanical_ecec_burden_level_cond = weighted.mean(mechanical_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      frac_using_paid_ecec_baseline = n(),  # placeholder, will compute properly below
-      .groups = 'drop'
-    )
-
-  ecec_levels_cond_policy <- df %>%
-    filter(uses_paid_ecec_policy) %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      avg_total_ecec_burden_level_cond = weighted.mean(total_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      .groups = 'drop'
-    )
-
-  # Fraction using paid ECEC (baseline and policy)
-  paid_ecec_fracs <- df %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      frac_using_paid_ecec_baseline = sum(parent_unit_weight * uses_paid_ecec_baseline) / sum(parent_unit_weight),
-      frac_using_paid_ecec_policy = sum(parent_unit_weight * uses_paid_ecec_policy) / sum(parent_unit_weight),
-      .groups = 'drop'
-    )
-
-  # Employment rates
-  employment_metrics <- df %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      baseline_employment_rate = sum(parent_unit_weight * baseline_working) / sum(parent_unit_weight),
-      policy_employment_rate = sum(parent_unit_weight * policy_working) / sum(parent_unit_weight),
-      .groups = 'drop'
-    ) %>%
-    mutate(
-      pp_employment_change = (policy_employment_rate - baseline_employment_rate) * 100
-    )
-
-  # Combine all metrics
-  result <- income_metrics %>%
-    left_join(ecec_levels, by = 'group') %>%
-    left_join(ecec_levels_cond_baseline %>% select(-frac_using_paid_ecec_baseline), by = 'group') %>%
-    left_join(ecec_levels_cond_policy, by = 'group') %>%
-    left_join(paid_ecec_fracs, by = 'group') %>%
-    left_join(employment_metrics, by = 'group')
 
   return(result)
 }
@@ -1881,7 +1849,6 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         pov_mech_net_ecec <- pov_mech_gross_ecec - pov_mech_subsidy - pov_mech_cdctc
 
         pov_mechanical_delta_childcare <- pov_baseline_net_ecec - pov_mech_net_ecec
-        pov_mechanical_delta_earnings <- 0
         pov_mechanical_delta_taxes <- pov_mech_taxes - pov_baseline_taxes
         # Transfers flow through the income channel (resources), never through
         # the SPM childcare-expense channel
@@ -1901,23 +1868,14 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         pov_baseline_cap_earnings <- get_cap_earnings(baseline_pu, 'employment_choice', pov_baseline_earnings)
         pov_policy_cap_earnings <- get_cap_earnings(policy_pu, 'employment_choice', pov_policy_earnings)
 
-        pov_total_child_weight <- baseline_pu$child_weight.1
-        if ('child_weight.2' %in% names(baseline_pu)) {
-          pov_total_child_weight <- pov_total_child_weight + replace_na(baseline_pu$child_weight.2, 0)
-        }
-
         tibble(
           hh_id = baseline_pu$hh_id,
           parent_unit_id = baseline_pu$parent_unit_id,
           epsilon_id = if ('epsilon_id' %in% names(baseline_pu)) baseline_pu$epsilon_id else NA_integer_,
-          n_children_original = baseline_pu$n_children_original,
           hhm_id1 = if ('hhm_id1' %in% names(baseline_pu)) baseline_pu$hhm_id1 else NA_integer_,
           hhm_id2 = if ('hhm_id2' %in% names(baseline_pu)) baseline_pu$hhm_id2 else NA_integer_,
           primary_caregiver = if ('primary_caregiver' %in% names(baseline_pu)) baseline_pu$primary_caregiver else 1L,
-          child_weight = pov_total_child_weight,
-          per_weight1 = baseline_pu$per_weight1,
           mechanical_delta_childcare = pov_mechanical_delta_childcare,
-          mechanical_delta_earnings = pov_mechanical_delta_earnings,
           mechanical_delta_taxes = pov_mechanical_delta_taxes,
           mechanical_delta_transfer = pov_mechanical_delta_transfer,
           total_delta_childcare = pov_total_delta_childcare,
@@ -1938,45 +1896,32 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
+  xwalk_unique <- pu_spm_xwalk %>%
+    select(hh_id, parent_unit_id, spm_unit_id) %>%
+    distinct(hh_id, parent_unit_id, .keep_all = TRUE)
+
   # Aggregate parent-unit deltas to SPM units
   spm_deltas <- {
-    xwalk_unique <- pu_spm_xwalk %>%
-      select(hh_id, parent_unit_id, spm_unit_id) %>%
-      distinct(hh_id, parent_unit_id, .keep_all = TRUE)
-
     pu_with_spm <- all_pu_deltas %>%
       inner_join(xwalk_unique, by = c('hh_id', 'parent_unit_id'))
 
     if (nrow(pu_with_spm) == 0) {
       tibble()
     } else {
-      spm_group_vars <- c('hh_id', 'spm_unit_id')
-      if ('epsilon_id' %in% names(pu_with_spm)) {
-        spm_group_vars <- c(spm_group_vars, 'epsilon_id')
-      }
-
-      pu_with_spm %>%
-        group_by(across(all_of(spm_group_vars))) %>%
-        summarise(
+      # Use data.table here because grouping creates many small per-draw groups
+      as_tibble(
+        data.table::as.data.table(pu_with_spm)[, list(
           mechanical_delta_childcare = sum(mechanical_delta_childcare),
-          mechanical_delta_earnings = sum(mechanical_delta_earnings),
           mechanical_delta_taxes = sum(mechanical_delta_taxes),
           mechanical_delta_transfer = sum(mechanical_delta_transfer),
           total_delta_childcare = sum(total_delta_childcare),
           total_delta_earnings = sum(total_delta_earnings),
           total_delta_taxes = sum(total_delta_taxes),
           total_delta_transfer = sum(total_delta_transfer),
-          baseline_min_earnings = {
-            x <- baseline_cap_earnings
-            if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE)
-          },
-          policy_min_earnings = {
-            x <- policy_cap_earnings
-            if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE)
-          },
-          total_child_weight = sum(child_weight),
-          .groups = 'drop'
-        )
+          baseline_min_earnings = if (all(is.na(baseline_cap_earnings))) NA_real_ else min(baseline_cap_earnings, na.rm = TRUE),
+          policy_min_earnings = if (all(is.na(policy_cap_earnings))) NA_real_ else min(policy_cap_earnings, na.rm = TRUE)
+        ), keyby = c('hh_id', 'spm_unit_id', 'epsilon_id')]
+      )
     }
   }
 
@@ -2012,12 +1957,25 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
           select(hh_id, parent_unit_id, any_of('epsilon_id'), per_id, earnings_delta)
       )
 
-      pu_to_spm <- pu_spm_xwalk %>%
-        select(hh_id, parent_unit_id, spm_unit_id) %>%
-        distinct(hh_id, parent_unit_id, .keep_all = TRUE)
-
       pu_deltas_with_spm <- pu_deltas_long %>%
-        left_join(pu_to_spm, by = c('hh_id', 'parent_unit_id'))
+        left_join(xwalk_unique, by = c('hh_id', 'parent_unit_id'))
+
+      # Used for both cases below: person earnings changes for one draw of the
+      # preference shocks at a time, and person earnings changes without draws
+      compute_policy_cap <- function(deltas_df) {
+        joined <- spm_parent_earnings %>%
+          left_join(deltas_df, by = c('hh_id', 'spm_unit_id', 'per_id')) %>%
+          mutate(
+            earnings_delta = replace_na(earnings_delta, 0),
+            policy_earnings = pmax(0, baseline_earnings + earnings_delta)
+          )
+
+        as_tibble(
+          data.table::as.data.table(joined)[, list(
+            policy_cap = if (all(policy_earnings == 0)) 0 else min(policy_earnings[policy_earnings > 0])
+          ), keyby = c('hh_id', 'spm_unit_id')]
+        )
+      }
 
       if (cap_has_epsilon) {
         epsilon_ids <- unique(na.omit(spm_deltas$epsilon_id))
@@ -2027,17 +1985,7 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
             filter(epsilon_id == eps_id) %>%
             select(hh_id, spm_unit_id, per_id, earnings_delta)
 
-          spm_parent_earnings %>%
-            left_join(eps_deltas, by = c('hh_id', 'spm_unit_id', 'per_id')) %>%
-            mutate(
-              earnings_delta = replace_na(earnings_delta, 0),
-              policy_earnings = pmax(0, baseline_earnings + earnings_delta)
-            ) %>%
-            group_by(hh_id, spm_unit_id) %>%
-            summarise(
-              policy_cap = if (all(policy_earnings == 0)) 0 else min(policy_earnings[policy_earnings > 0]),
-              .groups = 'drop'
-            ) %>%
+          compute_policy_cap(eps_deltas) %>%
             mutate(epsilon_id = eps_id)
         })
 
@@ -2047,17 +1995,7 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
           group_by(hh_id, spm_unit_id, per_id) %>%
           summarise(earnings_delta = sum(earnings_delta), .groups = 'drop')
 
-        spm_parent_earnings %>%
-          left_join(person_deltas, by = c('hh_id', 'spm_unit_id', 'per_id')) %>%
-          mutate(
-            earnings_delta = replace_na(earnings_delta, 0),
-            policy_earnings = pmax(0, baseline_earnings + earnings_delta)
-          ) %>%
-          group_by(hh_id, spm_unit_id) %>%
-          summarise(
-            policy_cap = if (all(policy_earnings == 0)) 0 else min(policy_earnings[policy_earnings > 0]),
-            .groups = 'drop'
-          )
+        compute_policy_cap(person_deltas)
       }
     }
   }
@@ -2087,7 +2025,6 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         # same source as the cap after it below: SPM records, else model
         baseline_cap = if_else(is.na(computed_policy_cap), coalesce(baseline_min_earnings, min_adult_earnings), min_adult_earnings),
         mechanical_delta_childcare = replace_na(mechanical_delta_childcare, 0),
-        mechanical_delta_earnings = replace_na(mechanical_delta_earnings, 0),
         mechanical_delta_taxes = replace_na(mechanical_delta_taxes, 0),
         mechanical_delta_transfer = replace_na(mechanical_delta_transfer, 0),
         total_delta_childcare = replace_na(total_delta_childcare, 0),
@@ -2134,14 +2071,7 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         total_delta_resources = total_exp_change + total_delta_earnings - total_delta_taxes +
           total_delta_transfer,
         total_resources = spm_resources + total_delta_resources,
-        is_poor_total = (total_resources < spm_threshold),
-
-        lifted_mechanical = is_poor_baseline & !is_poor_mechanical,
-        lifted_total = is_poor_baseline & !is_poor_total,
-        lifted_behavioral = lifted_total & !lifted_mechanical,
-        pushed_mechanical = !is_poor_baseline & is_poor_mechanical,
-        pushed_total = !is_poor_baseline & is_poor_total,
-        pushed_behavioral = pushed_total & !pushed_mechanical
+        is_poor_total = (total_resources < spm_threshold)
       )
   }
 

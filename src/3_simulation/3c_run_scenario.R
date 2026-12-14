@@ -952,15 +952,14 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  solve_employment_shifts <- function(P_prices, V_base_list) {
+  solve_employment_shifts <- function(V_base_list) {
 
     #--------------------------------------------------------------------------
-    # Solves employment shifts for all demographic groups at given prices.
+    # Solves employment shifts for all demographic groups from base utilities.
     # Builds emp0 cache then solves each group independently via uniroot.
     #
     # Params:
-    #   - P_prices (num vec): Price vector (length 4)
-    #   - V_base_list (list): compute_base_utility_list() at P_prices
+    #   - V_base_list (list): compute_base_utility_list() at the prices solved for
     #
     # Returns: (num vec) Named vector of employment shifts by group
     #--------------------------------------------------------------------------
@@ -970,10 +969,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
       if (is.na(target_employment_rates[g]) || target_employment_rates[g] <= 0) next
       shifts[g] <- solve_group_employment_shift(
-        P = P_prices,
         group = g,
         target_rate = target_employment_rates[g],
-        parent_units_list = parent_units_list,
         emp0_cache = emp0_cache,
         tol = 1e-5
       )
@@ -983,8 +980,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  solve_group_employment_shift <- function(P, group, target_rate, parent_units_list,
-                                           emp0_cache,
+  solve_group_employment_shift <- function(group, target_rate, emp0_cache,
                                            bounds = c(-10, 10), tol = 1e-5) {
 
     #--------------------------------------------------------------------------
@@ -992,10 +988,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     # using uniroot. Returns 0 if group is empty or root not found.
     #
     # Params:
-    #   - P (num vec): Price vector (length 4)
     #   - group (chr): Demographic group identifier
     #   - target_rate (dbl): Target employment rate for this group
-    #   - parent_units_list (list): Named list of parent unit dataframes
     #   - emp0_cache (list): Precomputed baseline emp0/weight by group
     #   - bounds (num vec): Initial search bounds for uniroot (length 2)
     #   - tol (dbl): Tolerance for uniroot convergence
@@ -1004,11 +998,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     #--------------------------------------------------------------------------
 
     # If group empty (or zero weight), do nothing.
-    if (is.null(emp0_cache[[group]]) ||
-        length(emp0_cache[[group]]$emp0) == 0 ||
-        sum(emp0_cache[[group]]$weight, na.rm = TRUE) <= 0) {
+    group_cache <- emp0_cache[[group]]
+    if (is.null(group_cache) ||
+        length(group_cache$emp0) == 0 ||
+        sum(group_cache$weight, na.rm = TRUE) <= 0) {
       return(0)
     }
+
+    emp0 <- group_cache$emp0
+    w <- group_cache$weight
+    sum_w <- sum(w)
 
     objective <- function(delta) {
 
@@ -1022,10 +1021,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       # Returns: (dbl) Difference between shifted employment rate and target
       #------------------------------------------------------------------------
 
-      emp0 <- emp0_cache[[group]]$emp0
-      w <- emp0_cache[[group]]$weight
       emp <- emp_prob_with_shift(emp0, delta)
-      (sum(emp * w) / sum(w)) - target_rate
+      (sum(emp * w) / sum_w) - target_rate
     }
 
     # Check if bounds bracket the root
@@ -1055,7 +1052,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
     # Solve using uniroot
     result <- tryCatch(
-      uniroot(objective, interval = bounds, tol = tol),
+      uniroot(objective, interval = bounds, f.lower = f_lower, f.upper = f_upper, tol = tol),
       error = function(e) {
         warning(sprintf('solve_group_employment_shift: uniroot failed for group %s: %s', group, e$message))
         list(root = 0)
@@ -1162,7 +1159,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         } else {
           stage <- 'employment_targeting'
           V_base_list <- compute_base_utility_list(P)
-          employment_shifts <- solve_employment_shifts(P, V_base_list)
+          employment_shifts <- solve_employment_shifts(V_base_list)
         }
       }
 
@@ -1414,7 +1411,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           final_employment_shifts <- baseline_employment_shifts
         } else {
           V_base_list <- compute_base_utility_list(P_candidate)
-          final_employment_shifts <- solve_employment_shifts(P_candidate, V_base_list)
+          final_employment_shifts <- solve_employment_shifts(V_base_list)
         }
       }
 
@@ -1793,12 +1790,12 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             # Replicate each household n_draws_per_record times. Per-choice
             # budgets stay 1x in choice_mats; unit_row maps each draw back to
             # its household row.
+            unit_row <- rep(seq_len(n_units), each = n_draws_per_record)
             df_expanded <- df_expand %>%
-              slice(rep(1:n(), each = n_draws_per_record)) %>%
+              slice(unit_row) %>%
               mutate(epsilon_id = rep(1:n_draws_per_record, times = n_units)) %>%
               relocate(epsilon_id, .after = parent_unit_id)
             n_total <- nrow(df_expanded)
-            unit_row <- rep(seq_len(n_units), each = n_draws_per_record)
             stopifnot(length(unit_row) == n_total)
 
             # Stream Gumbel(0,1) shocks one choice column at a time and track
@@ -1813,36 +1810,22 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             for (col_j in seq_len(n_choices)) {
               eps_j <- -log(-log(runif(n_total)))
               util_j <- V_log[unit_row, col_j] + eps_j
-              better <- util_j > best_util
-              best_util[better] <- util_j[better]
-              choices[better] <- col_j
+              # Most columns improve only a small share of draws; sparse integer
+              # indices avoid scanning full logical masks for both updates.
+              better <- which(util_j > best_util)
+              if (length(better) > 0L) {
+                best_util[better] <- util_j[better]
+                choices[better] <- col_j
+              }
             }
             rm(V_log, best_util, eps_j, util_j, better)
 
             # Adjust ALL weights to preserve aggregates (divide by n_draws_per_record)
-            df_expanded <- df_expanded %>%
-              mutate(
-                child_weight.1 = child_weight.1 / n_draws_per_record
-              )
-
-            if ('child_weight.2' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(child_weight.2 = child_weight.2 / n_draws_per_record)
-            }
-
-            if ('per_weight1' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(per_weight1 = per_weight1 / n_draws_per_record)
-            }
-
-            if ('per_weight2' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(per_weight2 = per_weight2 / n_draws_per_record)
-            }
-
-            if ('per_weight_pc' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(per_weight_pc = per_weight_pc / n_draws_per_record)
+            stopifnot('child_weight.1' %in% names(df_expanded))
+            weight_cols <- c('child_weight.1', 'child_weight.2',
+                             'per_weight1', 'per_weight2', 'per_weight_pc')
+            for (w_col in intersect(weight_cols, names(df_expanded))) {
+              df_expanded[[w_col]] <- df_expanded[[w_col]] / n_draws_per_record
             }
 
             # -- Assertions: weight conservation through Gumbel expansion ----
@@ -1955,37 +1938,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       }
     }
 
-    # Write supply parameters with equilibrium prices
+    # Write supply parameters with equilibrium prices and wages (reusing initial yaml_data)
     {
-      supply_dir <- file.path(scenario_info$paths$output, 'supply')
-      dir.create(supply_dir, recursive = T, showWarnings = F)
-
-      {
-        sectors <- c('unpaid_center_based', 'low_price_center_based',
-                     'high_price_center_based', 'paid_home_based')
-
-        labor_requirements <- list()
-        per_unit_residual <- list()
-        for (i_sp in seq_along(sectors)) {
-          labor_requirements[[sectors[i_sp]]] <- list(
-            no_ba = supply_params$L_req[i_sp, 1],
-            ba    = supply_params$L_req[i_sp, 2]
-          )
-          per_unit_residual[[sectors[i_sp]]] <- supply_params$delta_0[i_sp]
-        }
-
-        yaml_data <- list(
-          labor_requirements = labor_requirements,
-          wages = list(no_ba = supply_params$w[1], ba = supply_params$w[2]),
-          labor_supply = list(no_ba = supply_params$L[1], ba = supply_params$L[2]),
-          elasticities = list(no_ba = supply_params$e[1], ba = supply_params$e[2]),
-          per_unit_residual = per_unit_residual
-        )
-      }
-
-      yaml_data$year <- year
-      if (!is.null(supply_params$M)) yaml_data$labor_cost_multipliers <- setNames(lapply(seq_along(sectors), function(i) list(no_ba = supply_params$M[i, 1], ba = supply_params$M[i, 2])), sectors)
-
       yaml_data$equilibrium_prices <- setNames(
         as.list(result$prices),
         sectors

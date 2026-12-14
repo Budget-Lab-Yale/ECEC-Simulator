@@ -22,11 +22,15 @@ calc_cdctc <- function(expenses, state, tax_room, params) {
   p      <- function(name) params[[name]][status]
 
   # Credit rate: up to three layers, each with own phaseout
-  step <- p('discrete_step')
-  rate <- 0
+  step    <- p('discrete_step')
+  rounded <- which(step > 0)
+  na_step <- which(is.na(step))
+  rate    <- 0
   for (k in 1:3) {
     excess <- pmax(state$agi - p(paste0('young_po_thresh', k)), 0)
-    excess <- if_else(step > 0, ceiling(excess / if_else(step > 0, step, 1)) * step, excess)
+    # Round only rows with a positive step; indexed assignment avoids if_else() on every row
+    excess[rounded] <- ceiling(excess[rounded] / step[rounded]) * step[rounded]
+    excess[na_step] <- NA_real_
     rate   <- rate + pmax(p(paste0('young_rate', k)) - excess * p(paste0('young_po_rate', k)), 0)
   }
   claims <- state$filing_status %in% c(1, 2, 4) & state$n_children > 0
