@@ -1491,7 +1491,23 @@ cat('\nGenerating policy generosity figure...\n')
 
 # Hypothetical: married parents, 1 child, FT care costing $20K/year
 CARE_COST <- 20000
-NMI_HH3   <- 76152  # National median income for household size 3 (84% of 4-person baseline)
+
+# Median income, household size 3 -- run's own threshold for first budget year
+# (2026 -- same year as tax law below). Finalize writes one row per year: 4-person
+# median AGI from tax shells x 0.84, same value policies test against.
+NMI_YEAR <- min(DECADE_YEARS[['Budget Window']])
+nmi_path <- file.path(OUTPUT_ROOT, 'simulation', 'baseline', 'totals', 'levels', 'median_income_thresholds.csv')
+if (!file.exists(nmi_path)) {
+  stop('Median income thresholds not found: ', nmi_path,
+       '\n  Rerun finalize for this run (src/main.R ... --slurm-phase finalize) to write it.')
+}
+NMI_HH3 <- read_csv(nmi_path, show_col_types = FALSE) %>%
+  filter(year == NMI_YEAR) %>%
+  pull(family_size_3)
+if (length(NMI_HH3) != 1 || is.na(NMI_HH3)) {
+  stop('No ', NMI_YEAR, ' row in ', nmi_path, ' -- run must start in ', NMI_YEAR, '.')
+}
+cat(sprintf('  Median income, household size 3 (%d): $%s\n', NMI_YEAR, format(round(NMI_HH3), big.mark = ',')))
 
 # AGI grid
 agi_grid <- seq(0, 250000, by = 1000)
@@ -1570,9 +1586,9 @@ calc_arpa_cdctc <- function(agi) {
   # --- Baseline CDCTC (2026 OBBBA current law, IRC Sec 21) ---
   bl_exp_cap  <- 3000   # $3K per child (unchanged)
   bl_qual_exp <- pmin(CARE_COST, bl_exp_cap)
-  # Rate: starts at 50%, phases down to 35% at $60K, then to 20% at $210K (MFJ)
-  # Tier 1: -1pp per $2K above $30K (MFJ), floor 35%
-  bl_tier1_excess <- ceiling(pmax(agi - 30000, 0) / 2000) * 2000
+  # Rate: starts at 50%, phases down to 35% at $45K, then to 20% at $210K (MFJ)
+  # Tier 1: -1pp per $2K above $15K (all filers, IRC 21(a)(2) as amended by OBBBA), floor 35%
+  bl_tier1_excess <- ceiling(pmax(agi - 15000, 0) / 2000) * 2000
   bl_rate_tier1 <- pmax(0.50 - bl_tier1_excess * 0.000005, 0.35)
   # Tier 2: -1pp per $4K (MFJ) above $150K, floor 20%
   bl_tier2_excess <- ceiling(pmax(agi - 150000, 0) / 4000) * 4000
@@ -1734,7 +1750,7 @@ calc_arpa_cdctc_cc <- function(agi, care_cost) {
 
   # Baseline CDCTC (OBBBA current law, MFJ thresholds)
   bl_qual_exp <- pmin(care_cost, 3000)
-  bl_tier1_excess <- ceiling(pmax(agi - 30000, 0) / 2000) * 2000
+  bl_tier1_excess <- ceiling(pmax(agi - 15000, 0) / 2000) * 2000
   bl_rate_tier1 <- pmax(0.50 - bl_tier1_excess * 0.000005, 0.35)
   bl_tier2_excess <- ceiling(pmax(agi - 150000, 0) / 4000) * 4000
   bl_rate <- pmax(bl_rate_tier1 - bl_tier2_excess * 0.0000025, 0.20)
