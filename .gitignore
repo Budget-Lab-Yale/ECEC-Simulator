@@ -11,3 +11,12 @@ config/supply/
 cache/price_models/price_qrf_models.rds
 slurm/scratch/
 slurm/logs/
+
+# Score runscript -- kept on Bouchet, out of public repo
+config/runscripts/report_runs.csv
+
+# Python bytecode
+__pycache__/
+
+# Memos, results, local build files -- never on GitHub
+local/

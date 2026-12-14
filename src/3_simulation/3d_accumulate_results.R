@@ -142,22 +142,205 @@ compute_child_subsidies <- function(df, child_idx, supply_subsidy, employer_subs
 strip_collapsed_scalars <- function(df) {
 
   #----------------------------------------------------------------------------
-  # Removes collapsed scalar and choice-indexed columns for mechanical
-  # re-computation of policy effects
+  # Removes collapsed scalar columns for mechanical re-computation of policy effects
   #
   # Params:
   #   - df (df): Parent unit data frame with collapsed scalars to strip
   #
-  # Returns: (df) Input df with agi, taxes, subsidy, cdctc, net_income, Y, C,
+  # Returns: (df) Input df with agi, taxes, subsidy, cdctc, ctc, eitc, net_income, Y, C,
   #     ecec_type/hours, and employment_choice columns removed
   #----------------------------------------------------------------------------
 
   df %>%
-    select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|transfer|net_income|Y|C)$'),
-           -matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|transfer|net_income|Y|C)\\.[0-9]+$'),
+    select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|eitc|transfer|net_income|Y|C)$'),
            -matches('^ecec_type\\.[0-9]+$'),
            -matches('^ecec_hours\\.[0-9]+$'),
            -employment_choice)
+}
+
+
+
+#------------------------------------------------------------------------------
+# Per-household budget helpers (1x unique households -> n_units x K matrices)
+#
+# After Gumbel expansion, parent_units repeats each household n_draws times,
+# differing only in epsilon_id and choice. Because tax and subsidy rules depend
+# only on household attributes, we evaluate budgets once per unique household
+# into n_units x K matrices and look up each draw's (household, choice) value
+# via extract_matrix_at_choices().
+#------------------------------------------------------------------------------
+
+map_draws_to_households <- function(pu) {
+
+  #----------------------------------------------------------------------------
+  # Maps each row of an expanded parent unit data frame (one row per household
+  # and draw) to the first copy of its household. Checks that every row is
+  # mapped to a copy of its own household, and stops if not.
+  #
+  # Params:
+  #   - pu (df): Parent units of one type after the Gumbel expansion, with
+  #       hh_id, parent_unit_id, pseudofamily_id and epsilon_id
+  #
+  # Returns: (list) first_rows (int vec): row of pu holding each household's
+  #   first copy; unit_idx (int vec, length nrow(pu)): for each row of pu, the
+  #   position of its household in first_rows
+  #----------------------------------------------------------------------------
+
+  n_total <- nrow(pu)
+  key_cols <- intersect(c('hh_id', 'parent_unit_id', 'pseudofamily_id'), names(pu))
+  check_cols <- c(key_cols, intersect('per_weight1', names(pu)))
+
+  # Every row must land on a copy with the same household key and weight.
+  # Compares stored values only, so a column's class or labels cannot fail it
+  maps_to_own_household <- function(first_rows, unit_idx) {
+    length(unit_idx) == n_total && !anyNA(unit_idx) &&
+      all(vapply(check_cols, function(col) {
+        own <- pu[[col]]
+        mapped <- own[first_rows][unit_idx]
+        attributes(own) <- NULL
+        attributes(mapped) <- NULL
+        identical(own, mapped)
+      }, logical(1)))
+  }
+
+  # No draws: every row is its own household
+  if (!'epsilon_id' %in% names(pu)) {
+    return(list(first_rows = seq_len(n_total), unit_idx = seq_len(n_total)))
+  }
+
+  # Fast path for the standard layout from 3c: each household's draws 1..n_draws
+  # sit in contiguous blocks
+  first_rows <- which(pu$epsilon_id == 1L)
+  n_units <- length(first_rows)
+  if (n_units > 0 && n_total %% n_units == 0) {
+    n_draws <- n_total %/% n_units
+    unit_idx <- rep(seq_len(n_units), each = n_draws)
+    if (identical(as.integer(pu$epsilon_id), rep(seq_len(n_draws), times = n_units)) &&
+        maps_to_own_household(first_rows, unit_idx)) {
+      return(list(first_rows = first_rows, unit_idx = unit_idx))
+    }
+  }
+
+  # Fallback for non-contiguous row orders: deduplicate and match on household key
+  if (length(key_cols) == 0) {
+    stop('map_draws_to_households: parent units have epsilon_id but none of ',
+         'hh_id, parent_unit_id, pseudofamily_id, so draws cannot be matched ',
+         'to households. Check the result passed to the accounting functions.')
+  }
+  key <- do.call(paste, pu[key_cols])
+  first_rows <- which(!duplicated(key))
+  unit_idx <- match(key, key[first_rows])
+  if (!maps_to_own_household(first_rows, unit_idx)) {
+    stop('map_draws_to_households: copies of a household differ in ',
+         paste(check_cols, collapse = ', '), '. The draws of one household ',
+         'should be identical apart from epsilon_id and choice. Check the ',
+         'Gumbel expansion in 3c_run_scenario.R.')
+  }
+  list(first_rows = first_rows, unit_idx = unit_idx)
+}
+
+
+
+tax_unique_households <- function(pu, unit_map, policies, n_children, year) {
+
+  #----------------------------------------------------------------------------
+  # One copy of each household, with collapsed scalars removed and a
+  # scenario's tax policies applied, ready for compute_policy_components()
+  #
+  # Params:
+  #   - pu (df): Expanded parent units of one type (one row per draw)
+  #   - unit_map (list): map_draws_to_households(pu)
+  #   - policies (list): Scenario's policies (load_scenario_policies())
+  #   - n_children (int): 1 or 2
+  #   - year (int): Simulation year
+  #
+  # Returns: (df) One row per household, in the order of unit_map$first_rows
+  #----------------------------------------------------------------------------
+
+  pu[unit_map$first_rows, ] %>%
+    strip_collapsed_scalars() %>%
+    apply_tax_policies(policies, n_children, year)
+}
+
+
+
+extract_matrix_at_choices <- function(pc, column_prefix, unit_idx, choices) {
+
+  #----------------------------------------------------------------------------
+  # Looks up each draw's value at (household_row, choice) from the 1x
+  # n_units x K budget matrices produced by compute_policy_components().
+  # Shared by the accounting functions here and the choice collapse in 3c.
+  #
+  # Params:
+  #   - pc (list): compute_policy_components() on one copy of each household
+  #   - column_prefix (chr): Budget item: 'agi', 'taxes', 'gross_ecec_cost',
+  #       'subsidy', 'cdctc', 'ctc', 'transfer', 'net_income', 'Y', or 'C'
+  #   - unit_idx (int vec): Row of pc's matrices for each draw
+  #       (map_draws_to_households()$unit_idx)
+  #   - choices (int vec): Choice of each draw, same length as unit_idx
+  #
+  # Returns: (num vec) Value at the chosen option, one per draw
+  #----------------------------------------------------------------------------
+
+  mat <- switch(column_prefix,
+    agi             = pc$base$agi_matrix,
+    gross_ecec_cost = pc$base$gross_ecec_cost_matrix,
+    pc[[paste0(column_prefix, '_matrix')]]
+  )
+  if (is.null(mat)) {
+    stop('extract_matrix_at_choices: no matrix for "', column_prefix,
+         '" in the policy components.')
+  }
+  if (length(choices) != length(unit_idx)) {
+    stop('extract_matrix_at_choices: ', length(choices), ' choices for ',
+         length(unit_idx), ' rows of parent units. Check that baseline and ',
+         'policy results hold the same households and draws.')
+  }
+  mat[cbind(unit_idx, choices)]
+}
+
+
+
+compute_household_components <- function(baseline_result, policies, P, year,
+                                         demand_params, cpi_growth_factor,
+                                         net_income_only = FALSE) {
+
+  #----------------------------------------------------------------------------
+  # Evaluates policy rules once per unique baseline household (1x rows) at
+  # prices P, returning the n_units x K budget matrices (pc) and draw-to-unit
+  # index map (unit_map) for each parent unit type. Set net_income_only = TRUE
+  # when only net income is needed (e.g. baseline_pc_list kept across scenarios)
+  # to drop the other matrices and save memory.
+  #
+  # Params:
+  #   - baseline_result (list): Converged baseline result with $parent_units
+  #   - policies (list): Policies whose rules are applied
+  #   - P (num vec): Prices, length 4
+  #   - year (int): Simulation year
+  #   - demand_params (list): Demand model parameters
+  #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
+  #   - net_income_only (lgl): Keep only net_income_matrix in $pc (saves RAM)
+  #
+  # Returns: (list) Per-type list(pc, unit_map) named by PARENT_UNIT_NAMES
+  #----------------------------------------------------------------------------
+
+  components <- list()
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    pu_name <- PARENT_UNIT_NAMES[i]
+    n_children <- PARENT_UNIT_N_CHILDREN[i]
+    baseline_pu <- baseline_result$parent_units[[pu_name]]
+    if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
+
+    unit_map <- map_draws_to_households(baseline_pu)
+    pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
+    pc <- compute_policy_components(pu_unique, P, n_children, demand_params,
+                                    policies, cpi_growth_factor)
+    if (net_income_only) {
+      pc <- list(net_income_matrix = pc$net_income_matrix)
+    }
+    components[[pu_name]] <- list(pc = pc, unit_map = unit_map)
+  }
+  components
 }
 
 
@@ -382,6 +565,10 @@ aggregate_year_employment <- function(result, year) {
     has_secondary <- 'hours_secondary' %in% names(pu_df)
     has_baseline_probs <- all(c('p_employment.pt', 'p_employment.ft') %in% names(pu_df))
 
+    # Caregiver units (no parent; caregiver's work held at observed) are not
+    # parents -- out of parental employment
+    if ('pc_group' %in% names(pu_df)) pu_df <- pu_df %>% filter(is.na(pc_group) | pc_group != 'caregiver')
+    if (nrow(pu_df) == 0) return(tibble())
     parent_data <- pu_df %>%
       mutate(
         is_single_parent = is.na(per_weight2) | is.na(male2),
@@ -586,36 +773,47 @@ select_earnings_for_employment_choice <- function(df, stub) {
 }
 
 
-compute_employer_payroll_tax <- function(df) {
+select_parent_earnings <- function(df) {
 
   #----------------------------------------------------------------------------
-  # Computes employer-side payroll tax (FICA mirror) from employment choice
-  # earnings and the OASI wage base cap
+  # Parents' combined gross earnings in each row's chosen work, floored at
+  # zero. Results w/o
+  # earnings1.{none,pt,ft} (older runs) fall back to unit AGI w/ warning.
   #
   # Params:
-  #   - df (df): Data frame with employment_choice, earnings1/2.{none,pt,ft},
-  #       and oasi_tax_max columns
+  #   - df (df): Parent unit results with employment_choice, earnings1/2.*
+  #
+  # Returns: (num vec) earnings1 + earnings2, one per row
+  #----------------------------------------------------------------------------
+
+  if (!all(paste0('earnings1.', c('none', 'pt', 'ft')) %in% names(df))) {
+    warning('  earnings1.* not found in parent unit results; falling back to AGI for poverty earnings.')
+    return(df$agi)
+  }
+  e1 <- pmax(0, coalesce(select_earnings_for_employment_choice(df, 'earnings1'), 0))
+  e2 <- pmax(0, coalesce(select_earnings_for_employment_choice(df, 'earnings2'), 0))
+  e1 + e2
+}
+
+
+get_employer_payroll_tax <- function(df) {
+
+  #----------------------------------------------------------------------------
+  # Employer's payroll tax on parents' wages in each row's chosen work state,
+  # from the tax shells. Federal revenue counts it on top of household taxes;
+  # self-employment tax is all in household taxes.
+  #
+  # Params:
+  #   - df (df): Data frame with employment_choice and
+  #       employer_payroll_tax.{none,pt,ft}
   #
   # Returns: (num vec) Employer payroll tax amount per row
   #----------------------------------------------------------------------------
 
-  if (!'oasi_tax_max' %in% names(df)) {
-    stop('Fiscal accounting requires oasi_tax_max to compute employer payroll taxes.')
+  if (!'employer_payroll_tax.none' %in% names(df)) {
+    stop('Fiscal accounting requires employer_payroll_tax.{none,pt,ft} (prepare_parent_units()).')
   }
-
-  cap <- df$oasi_tax_max
-  if (length(cap) != nrow(df) || any(!is.finite(cap)) || any(cap <= 0)) {
-    stop('Fiscal accounting encountered invalid oasi_tax_max (must be positive finite for all rows).')
-  }
-
-  e1 <- select_earnings_for_employment_choice(df, 'earnings1')
-  e2 <- select_earnings_for_employment_choice(df, 'earnings2')
-
-  e1 <- pmax(0, coalesce(e1, 0))
-  e2 <- pmax(0, coalesce(e2, 0))
-
-  employer_payroll <- (MEDICARE_TAX_RATE * (e1 + e2)) +
-    (OASI_TAX_RATE * (pmin(e1, cap) + pmin(e2, cap)))
+  employer_payroll <- select_earnings_for_employment_choice(df, 'employer_payroll_tax')
 
   if (any(!is.finite(employer_payroll))) {
     stop('Fiscal accounting produced non-finite employer payroll taxes (unexpected).')
@@ -660,7 +858,7 @@ aggregate_year_fiscal_cost <- function(result, year) {
   }
 
   validate_cols(combined, c('demand_subsidy', 'supply_subsidy', 'employer_subsidy',
-                            'cdctc_cost', 'transfer_cost', 'tax_revenue',
+                            'cdctc_cost', 'ctc_cost', 'eitc_cost', 'transfer_cost', 'tax_revenue',
                             'n_parent_units_weighted',
                             'n_children_weighted'), 'Fiscal aggregation')
 
@@ -679,6 +877,9 @@ aggregate_year_fiscal_cost <- function(result, year) {
       total_cdctc_cost_raw = sum(cdctc_cost),
       total_transfer_cost_raw = sum(transfer_cost),
       total_tax_revenue_raw = sum(tax_revenue),
+      # Memo: child tax, earned income credits are already out of tax revenue
+      total_ctc_cost_raw = sum(ctc_cost),
+      total_eitc_cost_raw = sum(eitc_cost),
       n_parent_units_weighted = sum(n_parent_units_weighted),
       n_children_weighted = sum(n_children_weighted),
       .groups = 'drop'
@@ -691,6 +892,8 @@ aggregate_year_fiscal_cost <- function(result, year) {
       total_cdctc_cost = total_cdctc_cost_raw / 1e9,
       total_transfer_cost = total_transfer_cost_raw / 1e9,
       total_tax_revenue = total_tax_revenue_raw / 1e9,
+      total_ctc_cost = total_ctc_cost_raw / 1e9,
+      total_eitc_cost = total_eitc_cost_raw / 1e9,
 
       # Per-family metrics (using parent unit weight)
       demand_subsidy_per_family = total_demand_subsidy_raw / n_parent_units_weighted,
@@ -712,7 +915,8 @@ aggregate_year_fiscal_cost <- function(result, year) {
       .before = everything()
     ) %>%
     select(-total_demand_subsidy_raw, -total_supply_subsidy_raw, -total_employer_subsidy_raw,
-           -total_cdctc_cost_raw, -total_transfer_cost_raw, -total_tax_revenue_raw)
+           -total_cdctc_cost_raw, -total_transfer_cost_raw, -total_tax_revenue_raw,
+           -total_ctc_cost_raw, -total_eitc_cost_raw)
 }
 
 
@@ -757,7 +961,7 @@ aggregate_year_fiscal_cost_by_age <- function(result, year) {
       mutate(
         parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
         cost_share = 1 / n_children,
-        taxes_revenue = taxes + compute_employer_payroll_tax(pu_df)
+        taxes_revenue = taxes + get_employer_payroll_tax(pu_df)
       )
     if (!'cdctc' %in% names(pu_df)) pu_df$cdctc <- 0
     if (!'transfer' %in% names(pu_df)) pu_df$transfer <- 0
@@ -835,6 +1039,7 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
     return(tibble(sector = character(), hours_choice = character(),
                   demand_subsidy = numeric(), supply_subsidy = numeric(),
                   employer_subsidy = numeric(), cdctc_cost = numeric(),
+                  ctc_cost = numeric(), eitc_cost = numeric(),
                   transfer_cost = numeric(), tax_revenue = numeric(),
                   n_children_weighted = numeric(), n_parent_units_weighted = numeric()))
   }
@@ -843,7 +1048,7 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
     mutate(
       parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
       total_child_weight = child_weight.1 + coalesce(child_weight.2, 0),
-      taxes_revenue = taxes + compute_employer_payroll_tax(parent_units_df)
+      taxes_revenue = taxes + get_employer_payroll_tax(parent_units_df)
     )
 
   # Compute child-specific supply/employer subsidies
@@ -877,7 +1082,7 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
   # transfer column absent in results from runs predating the transfer channel
   if (!'transfer' %in% names(fiscal_data)) fiscal_data$transfer <- 0
 
-  validate_cols(fiscal_data, c('subsidy', 'taxes', 'taxes_revenue', 'cdctc',
+  validate_cols(fiscal_data, c('subsidy', 'taxes', 'taxes_revenue', 'cdctc', 'ctc', 'eitc',
                                'transfer', 'parent_unit_weight', 'total_supply_subsidy',
                                'total_employer_subsidy', 'total_child_weight',
                                'ecec_hours.1'), 'Fiscal aggregation')
@@ -895,6 +1100,8 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
       supply_subsidy = sum(total_supply_subsidy * parent_unit_weight),
       employer_subsidy = sum(total_employer_subsidy * parent_unit_weight),
       cdctc_cost = sum(cdctc * parent_unit_weight),
+      ctc_cost = sum(ctc * parent_unit_weight),
+      eitc_cost = sum(eitc * parent_unit_weight),
       transfer_cost = sum(transfer * parent_unit_weight),
       tax_revenue = sum(taxes_revenue * parent_unit_weight),
       n_parent_units_weighted = sum(parent_unit_weight),
@@ -907,14 +1114,9 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
 
 
 
-compute_mechanical_fiscal_effect <- function(baseline_result, policy_demand_file,
+compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
                                               policy_supply_file, year,
-                                              policy_cdctc_file = 'baseline',
-                                              policy_tax_file = 'baseline',
-                                              policy_transfer_file = 'baseline',
-                                              employer_subsidy_rate = c(0, 0, 0, 0),
-                                              demand_params = NULL,
-                                              cpi_growth_factor = 1.0) {
+                                              employer_subsidy_rate = c(0, 0, 0, 0)) {
 
   #----------------------------------------------------------------------------
   # Computes MECHANICAL fiscal effect: the policy cost if behavior stayed at
@@ -924,14 +1126,11 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policy_demand_file
   # Params:
   #   - baseline_result (list): Baseline simulation result with $converged,
   #       $parent_units, $prices
-  #   - policy_demand_file (chr): Demand policy filename to load
+  #   - mech_pc_list (list): Scenario's rules at baseline prices
+  #       (compute_household_components())
   #   - policy_supply_file (chr): Supply policy filename to load
-  #   - year (int): Simulation year for labeling and tax policy application
-  #   - policy_cdctc_file (chr): CDCTC policy filename (default 'baseline')
-  #   - policy_tax_file (chr): Tax policy filename (default 'baseline')
+  #   - year (int): Simulation year for labeling
   #   - employer_subsidy_rate (num vec): Employer subsidy rate per sector, length 4
-  #   - demand_params (list): Demand model parameters for policy components
-  #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
   #
   # Returns: (df) Tibble with mechanical subsidy/tax deltas in billions,
   #     or empty tibble if not converged
@@ -941,16 +1140,7 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policy_demand_file
     return(tibble())
   }
 
-  # Get baseline prices
-  P_baseline <- baseline_result$prices
-
-  # Load policy functions using unified loaders
-  policy_do_demand <- load_demand_policy(policy_demand_file)
-  supply_policy <- load_supply_policy(policy_supply_file)
-  policy_supply_subsidy <- supply_policy$supply_subsidy
-  policy_do_cdctc <- load_cdctc_policy(policy_cdctc_file)
-  policy_do_tax <- load_policy('policy_tax', policy_tax_file, 'do_tax_policy')
-  policy_do_transfer <- load_transfer_policy(policy_transfer_file)
+  policy_supply_subsidy <- load_supply_policy(policy_supply_file)$supply_subsidy
 
   fiscal_list <- list()
   tax_change_list <- list()
@@ -961,33 +1151,19 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policy_demand_file
     baseline_pu <- baseline_result$parent_units[[pu_name]]
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
 
-    pu_clean <- strip_collapsed_scalars(baseline_pu)
-
-    # Store baseline taxes before tax policy application
-    baseline_taxes_by_emp <- list(
-      none = pu_clean$total_tax.none,
-      pt = pu_clean$total_tax.pt,
-      ft = pu_clean$total_tax.ft
-    )
-
-    pu_clean <- policy_do_tax(pu_clean, n_children = n_children, year = year)
-
-    catalog <- get_choice_catalog(n_children)
-    pc <- compute_policy_components(pu_clean, P_baseline, n_children, demand_params,
-                                     policy_do_demand, policy_do_cdctc, cpi_growth_factor,
-                                     policy_transfer = policy_do_transfer)
-    pu_with_policy <- bind_cols(pu_clean, pc$components)
+    # Precomputed 1x household budget matrices (n_units x K) under the policy
+    # rules at baseline prices; look up each draw's (household, baseline choice)
+    pc <- mech_pc_list[[pu_name]]$pc
+    unit_map <- mech_pc_list[[pu_name]]$unit_map
 
     # Aggregate mechanical fiscal cost
-    mfc_n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
-    fiscal_list[[pu_name]] <- if (!'choice' %in% names(baseline_pu) ||
-                                  !all(paste0('subsidy.', 1:mfc_n_choices) %in% names(pu_with_policy))) {
+    fiscal_list[[pu_name]] <- if (!'choice' %in% names(baseline_pu)) {
       tibble(demand_subsidy = 0, supply_subsidy = 0, employer_subsidy = 0,
              cdctc_cost = 0, transfer_cost = 0, n_children_weighted = 0)
     } else {
-      mfc_policy_subsidy <- extract_selected_values(pu_with_policy, baseline_pu$choice, 'subsidy', mfc_n_choices)
-      mfc_policy_cdctc <- extract_selected_values(pu_with_policy, baseline_pu$choice, 'cdctc', mfc_n_choices)
-      mfc_policy_transfer <- extract_selected_values(pu_with_policy, baseline_pu$choice, 'transfer', mfc_n_choices)
+      mfc_policy_subsidy <- extract_matrix_at_choices(pc, 'subsidy', unit_map$unit_idx, baseline_pu$choice)
+      mfc_policy_cdctc <- extract_matrix_at_choices(pc, 'cdctc', unit_map$unit_idx, baseline_pu$choice)
+      mfc_policy_transfer <- extract_matrix_at_choices(pc, 'transfer', unit_map$unit_idx, baseline_pu$choice)
 
       mfc_combined <- baseline_pu %>%
         mutate(
@@ -1023,13 +1199,8 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policy_demand_file
 
     # Mechanical tax change: policy taxes - baseline taxes at baseline choice
     baseline_choices <- baseline_pu$choice
-    emp_for_choice <- catalog$employment_choice[baseline_choices]
-    baseline_taxes_at_choice <- case_when(
-      emp_for_choice == 'none' ~ baseline_taxes_by_emp$none,
-      emp_for_choice == 'pt'   ~ baseline_taxes_by_emp$pt,
-      emp_for_choice == 'ft'   ~ baseline_taxes_by_emp$ft
-    )
-    policy_taxes_at_choice <- extract_selected_values(pu_with_policy, baseline_choices, 'taxes', nrow(catalog))
+    baseline_taxes_at_choice <- baseline_pu$taxes
+    policy_taxes_at_choice <- extract_matrix_at_choices(pc, 'taxes', unit_map$unit_idx, baseline_choices)
 
     parent_unit_weight <- (baseline_pu$per_weight1 + coalesce(baseline_pu$per_weight2, baseline_pu$per_weight1)) / 2
     tax_change_list[[pu_name]] <- sum((policy_taxes_at_choice - baseline_taxes_at_choice) * parent_unit_weight, na.rm = TRUE)
@@ -1079,11 +1250,8 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policy_demand_file
 
 
 aggregate_year_distributional_impact <- function(baseline_result, policy_result,
-                                                  policy_demand_file, policy_supply_file,
-                                                  policy_cdctc_file = 'baseline',
-                                                  policy_tax_file = 'baseline',
-                                                  policy_transfer_file = 'baseline',
-                                                  year, tax_sim_path = NULL,
+                                                  policies, year, population_agi_stats,
+                                                  mech_pc_list, baseline_pc_list,
                                                   demand_params = NULL,
                                                   cpi_growth_factor = 1.0) {
 
@@ -1095,13 +1263,16 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
   # Params:
   #   - baseline_result (list): Baseline simulation result
   #   - policy_result (list): Policy simulation result
-  #   - policy_demand_file (chr): Demand policy filename to load
-  #   - policy_supply_file (chr): Supply policy filename to load
-  #   - policy_cdctc_file (chr): CDCTC policy filename (default 'baseline')
-  #   - policy_tax_file (chr): Tax policy filename (default 'baseline')
+  #   - policies (list): Scenario's policies (load_scenario_policies())
   #   - year (int): Simulation year for labeling and tax policy application
-  #   - tax_sim_path (chr): Path to Tax-Simulator output for AGI percentiles
+  #   - population_agi_stats (df): AGI percentiles of all nondependent tax
+  #       units, one row, columns p20 ... p99 (load_tax_shells())
+  #   - mech_pc_list (list): Scenario's rules at baseline prices
+  #       (compute_household_components())
+  #   - baseline_pc_list (list): Baseline rules at baseline prices
+  #       (compute_household_components())
   #   - demand_params (list): Demand model parameters for policy components
+  #       at policy prices
   #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
   #
   # Returns: (df) Tibble with distributional impacts by group (income quintile,
@@ -1117,20 +1288,10 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
-  # Get baseline prices for mechanical effect calculation
+  # Baseline prices (behind mech_pc_list) and policy equilibrium prices (for
+  # "welfare at policy prices")
   P_baseline <- baseline_result$prices
-  # Get policy equilibrium prices for "welfare at policy prices" calculation
   P_policy <- policy_result$prices
-
-  # Load policy functions using unified loaders
-  policy_do_demand <- load_demand_policy(policy_demand_file)
-  policy_do_cdctc <- load_cdctc_policy(policy_cdctc_file)
-  policy_do_tax <- load_policy('policy_tax', policy_tax_file, 'do_tax_policy')
-  policy_do_transfer <- load_transfer_policy(policy_transfer_file)
-
-  # Load baseline policy functions for baseline-wide NI computation
-  baseline_do_demand <- load_demand_policy('baseline')
-  baseline_do_cdctc <- load_cdctc_policy('baseline')
 
   # Collect family-level data from all parent unit types first
   # Then aggregate across all families together
@@ -1146,187 +1307,124 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
     if (is.null(policy_pu) || nrow(policy_pu) == 0) next
 
-    pu_stripped <- strip_collapsed_scalars(baseline_pu)
-    catalog <- get_choice_catalog(n_children)
-    pu_for_baseline_wide <- pu_stripped
-
-    # Apply tax policy to modify total_tax.{none,pt,ft} for mechanical/welfare effects
-    # This happens BEFORE compute_base_matrices() so taxes_matrix reflects policy
-    pu_for_mechanical <- policy_do_tax(pu_stripped, n_children = n_children, year = year)
-
-    # Welfare version: same policy rules, but evaluated at policy equilibrium prices
-    pu_for_welfare <- pu_for_mechanical
+    # Precomputed 1x household budget matrices (n_units x K); unit_idx maps
+    # each expanded draw to its household row for (household, choice) lookups
+    unit_map <- mech_pc_list[[pu_name]]$unit_map
+    unit_idx <- unit_map$unit_idx
 
     # Mechanical effect: policy rules at baseline prices
-    pc_mech <- compute_policy_components(pu_for_mechanical, P_baseline, n_children, demand_params,
-                                          policy_do_demand, policy_do_cdctc, cpi_growth_factor,
-                                          policy_transfer = policy_do_transfer)
-    pu_with_mechanical <- bind_cols(pu_for_mechanical, pc_mech$components)
+    pc_mech <- mech_pc_list[[pu_name]]$pc
 
-    # Baseline-wide: baseline rules at baseline prices (for welfare EV at k1)
-    pc_baseline <- compute_policy_components(pu_for_baseline_wide, P_baseline, n_children, demand_params,
-                                              baseline_do_demand, baseline_do_cdctc, cpi_growth_factor)
-    pu_with_baseline_wide <- bind_cols(pu_for_baseline_wide, pc_baseline$components)
+    # Baseline rules at baseline prices (used to evaluate net income at policy choice k1)
+    pc_baseline <- baseline_pc_list[[pu_name]]$pc
 
-    # Welfare: policy rules at policy equilibrium prices
-    pc_welfare <- compute_policy_components(pu_for_welfare, P_policy, n_children, demand_params,
-                                             policy_do_demand, policy_do_cdctc, cpi_growth_factor,
-                                             policy_transfer = policy_do_transfer)
-    pu_with_welfare <- bind_cols(pu_for_welfare, pc_welfare$components)
+    # Welfare: policy rules evaluated at policy equilibrium prices (reuses
+    # pc_mech when the policy did not change market prices)
+    pc_welfare <- if (identical(P_policy, P_baseline)) {
+      pc_mech
+    } else {
+      compute_policy_components(tax_unique_households(baseline_pu, unit_map, policies, n_children, year),
+                                P_policy, n_children, demand_params, policies, cpi_growth_factor)
+    }
 
     # Get family-level data (not aggregated yet)
     family_data_list[[pu_name]] <- {
-      flm_mechanical_pu <- pu_with_mechanical
-      flm_welfare_pu <- pu_with_welfare
-      flm_baseline_wide_pu <- pu_with_baseline_wide
-      flm_n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
-
       if (!'net_income' %in% names(baseline_pu) ||
           !'net_income' %in% names(policy_pu) ||
           !'choice' %in% names(baseline_pu)) {
         tibble()
       } else {
-        flm_net_income_cols <- paste0('net_income.', 1:flm_n_choices)
-        if (!all(flm_net_income_cols %in% names(flm_mechanical_pu)) ||
-            !all(flm_net_income_cols %in% names(flm_welfare_pu)) ||
-            !all(flm_net_income_cols %in% names(flm_baseline_wide_pu))) {
-          tibble()
-        } else {
-          flm_gross_ecec_cost_cols <- paste0('gross_ecec_cost.', 1:flm_n_choices)
-          flm_subsidy_cols <- paste0('subsidy.', 1:flm_n_choices)
-          flm_cdctc_cols <- paste0('cdctc.', 1:flm_n_choices)
+        flm_join_keys <- c('hh_id', 'parent_unit_id', 'pseudofamily_id', 'epsilon_id')
+        baseline_choices <- baseline_pu$choice
 
-          flm_join_keys <- c('hh_id', 'parent_unit_id', 'pseudofamily_id', 'epsilon_id')
-
-          flm_baseline_cols <- baseline_pu %>%
-            select(
-              all_of(flm_join_keys),
-              per_weight1, per_weight2,
-              n_children_original,
-              age1, age2, married1, primary_caregiver,
-              baseline_agi = agi,
-              baseline_net_income = net_income,
-              baseline_gross_ecec_cost = gross_ecec_cost,
-              baseline_subsidy = subsidy,
-              baseline_cdctc = cdctc,
-              baseline_employment_choice = employment_choice
-            )
-
-          flm_policy_cols <- policy_pu %>%
-            select(
-              all_of(flm_join_keys),
-              policy_net_income = net_income,
-              policy_gross_ecec_cost = gross_ecec_cost,
-              policy_subsidy = subsidy,
-              policy_cdctc = cdctc,
-              policy_employment_choice = employment_choice
-            )
-
-          flm_mechanical_ni <- extract_selected_values(
-            flm_mechanical_pu, baseline_pu$choice, 'net_income', flm_n_choices
+        # Values below are in baseline_pu row order, so they are attached as
+        # columns directly (the keys are unique per household and draw)
+        flm_baseline_cols <- baseline_pu %>%
+          select(
+            all_of(flm_join_keys),
+            per_weight1, per_weight2,
+            n_children_original,
+            age1, age2, married1, primary_caregiver,
+            race1, race2, hispanic1, hispanic2, educ1, educ2, educd1, educd2,
+            baseline_agi = agi,
+            baseline_net_income = net_income,
+            baseline_gross_ecec_cost = gross_ecec_cost,
+            baseline_subsidy = subsidy,
+            baseline_cdctc = cdctc,
+            baseline_employment_choice = employment_choice
+          ) %>%
+          mutate(
+            mechanical_ni              = extract_matrix_at_choices(pc_mech, 'net_income', unit_idx, baseline_choices),
+            welfare_ni_at_k0           = extract_matrix_at_choices(pc_welfare, 'net_income', unit_idx, baseline_choices),
+            mechanical_gross_ecec_cost = extract_matrix_at_choices(pc_mech, 'gross_ecec_cost', unit_idx, baseline_choices),
+            mechanical_subsidy         = extract_matrix_at_choices(pc_mech, 'subsidy', unit_idx, baseline_choices),
+            mechanical_cdctc           = extract_matrix_at_choices(pc_mech, 'cdctc', unit_idx, baseline_choices)
           )
 
-          flm_welfare_ni_at_k0 <- extract_selected_values(
-            flm_welfare_pu, baseline_pu$choice, 'net_income', flm_n_choices
+        flm_policy_cols <- policy_pu %>%
+          select(
+            all_of(flm_join_keys),
+            policy_choice = choice,
+            policy_net_income = net_income,
+            policy_gross_ecec_cost = gross_ecec_cost,
+            policy_subsidy = subsidy,
+            policy_cdctc = cdctc,
+            policy_employment_choice = employment_choice
           )
 
-          flm_policy_choice_aligned <- baseline_pu %>%
-            select(all_of(flm_join_keys)) %>%
-            inner_join(policy_pu %>% select(all_of(flm_join_keys), choice), by = flm_join_keys) %>%
-            pull(choice)
+        flm_baseline_cols %>%
+          inner_join(flm_policy_cols, by = flm_join_keys) %>%
+          mutate(
+            # inner_join keeps baseline row order, and passing the full baseline index
+            # keeps the length check that stops on missing draws
+            baseline_ni_at_k1 = extract_matrix_at_choices(pc_baseline, 'net_income', .env$unit_idx, policy_choice),
 
-          flm_baseline_ni_at_k1 <- extract_selected_values(
-            flm_baseline_wide_pu, flm_policy_choice_aligned, 'net_income', flm_n_choices
-          )
+            parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
 
-          flm_mechanical_cols <- baseline_pu %>%
-            select(all_of(flm_join_keys)) %>%
-            mutate(mechanical_ni = flm_mechanical_ni)
+            baseline_net_ecec_cost = baseline_gross_ecec_cost - baseline_subsidy - baseline_cdctc,
+            policy_net_ecec_cost = policy_gross_ecec_cost - policy_subsidy - policy_cdctc,
+            mechanical_net_ecec_cost = mechanical_gross_ecec_cost - mechanical_subsidy - mechanical_cdctc,
 
-          flm_welfare_cols <- baseline_pu %>%
-            select(all_of(flm_join_keys)) %>%
-            mutate(
-              welfare_ni_at_k0 = flm_welfare_ni_at_k0,
-              baseline_ni_at_k1 = flm_baseline_ni_at_k1
-            )
+            baseline_expected_net_income = baseline_net_income,
 
-          flm_mech_gross <- if (all(flm_gross_ecec_cost_cols %in% names(flm_mechanical_pu))) {
-            extract_selected_values(flm_mechanical_pu, baseline_pu$choice, 'gross_ecec_cost', flm_n_choices)
-          } else {
-            rep(NA_real_, nrow(baseline_pu))
-          }
+            total_net_income_change = policy_net_income - baseline_net_income,
+            mechanical_effect = mechanical_ni - baseline_net_income,
 
-          flm_mech_subsidy <- if (all(flm_subsidy_cols %in% names(flm_mechanical_pu))) {
-            extract_selected_values(flm_mechanical_pu, baseline_pu$choice, 'subsidy', flm_n_choices)
-          } else {
-            rep(NA_real_, nrow(baseline_pu))
-          }
+            welfare_effect = 0.5 * (welfare_ni_at_k0 - baseline_net_income)
+                           + 0.5 * (policy_net_income - baseline_ni_at_k1),
 
-          flm_mech_cdctc <- if (all(flm_cdctc_cols %in% names(flm_mechanical_pu))) {
-            extract_selected_values(flm_mechanical_pu, baseline_pu$choice, 'cdctc', flm_n_choices)
-          } else {
-            rep(NA_real_, nrow(baseline_pu))
-          }
+            baseline_ecec_burden_level = if_else(baseline_agi > 0, pmax(baseline_net_ecec_cost, 0) / baseline_agi, NA_real_),
+            mechanical_ecec_burden_level = if_else(baseline_agi > 0, pmax(mechanical_net_ecec_cost, 0) / baseline_agi, NA_real_),
+            total_ecec_burden_level = if_else(baseline_agi > 0, pmax(policy_net_ecec_cost, 0) / baseline_agi, NA_real_),
 
-          flm_ecec_eval_cols <- baseline_pu %>%
-            select(all_of(flm_join_keys)) %>%
-            mutate(
-              mechanical_gross_ecec_cost = flm_mech_gross,
-              mechanical_subsidy = flm_mech_subsidy,
-              mechanical_cdctc = flm_mech_cdctc
-            )
+            uses_paid_ecec_baseline = baseline_net_ecec_cost > 0,
+            uses_paid_ecec_policy = policy_net_ecec_cost > 0,
 
-          flm_baseline_cols %>%
-            inner_join(flm_policy_cols, by = flm_join_keys) %>%
-            inner_join(flm_mechanical_cols, by = flm_join_keys) %>%
-            inner_join(flm_welfare_cols, by = flm_join_keys) %>%
-            inner_join(flm_ecec_eval_cols, by = flm_join_keys) %>%
-            mutate(
-              parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
+            mechanical_gain = mechanical_effect > 0,
+            mechanical_loss = mechanical_effect < 0,
+            welfare_gain = welfare_effect > 0,
+            welfare_loss = welfare_effect < 0,
+            total_gain = total_net_income_change > 0,
+            total_loss = total_net_income_change < 0,
 
-              baseline_net_ecec_cost = baseline_gross_ecec_cost - baseline_subsidy - baseline_cdctc,
-              policy_net_ecec_cost = policy_gross_ecec_cost - policy_subsidy - policy_cdctc,
-              mechanical_net_ecec_cost = mechanical_gross_ecec_cost - mechanical_subsidy - mechanical_cdctc,
+            baseline_working = baseline_employment_choice != 'none',
+            policy_working = policy_employment_choice != 'none'
 
-              baseline_expected_net_income = baseline_net_income,
-
-              total_net_income_change = policy_net_income - baseline_net_income,
-              mechanical_effect = mechanical_ni - baseline_net_income,
-
-              welfare_effect = 0.5 * (welfare_ni_at_k0 - baseline_net_income)
-                             + 0.5 * (policy_net_income - baseline_ni_at_k1),
-
-              baseline_ecec_burden_level = if_else(baseline_agi > 0, pmax(baseline_net_ecec_cost, 0) / baseline_agi, NA_real_),
-              mechanical_ecec_burden_level = if_else(baseline_agi > 0, pmax(mechanical_net_ecec_cost, 0) / baseline_agi, NA_real_),
-              total_ecec_burden_level = if_else(baseline_agi > 0, pmax(policy_net_ecec_cost, 0) / baseline_agi, NA_real_),
-
-              uses_paid_ecec_baseline = baseline_net_ecec_cost > 0,
-              uses_paid_ecec_policy = policy_net_ecec_cost > 0,
-
-              mechanical_gain = mechanical_effect > 0,
-              mechanical_loss = mechanical_effect < 0,
-              welfare_gain = welfare_effect > 0,
-              welfare_loss = welfare_effect < 0,
-              total_gain = total_net_income_change > 0,
-              total_loss = total_net_income_change < 0,
-
-              baseline_working = baseline_employment_choice != 'none',
-              policy_working = policy_employment_choice != 'none'
-
-            ) %>%
-            select(-epsilon_id,
-                   -per_weight1, -per_weight2,
-                   -baseline_gross_ecec_cost, -policy_gross_ecec_cost,
-                   -baseline_subsidy, -policy_subsidy,
-                   -baseline_cdctc, -policy_cdctc,
-                   -mechanical_gross_ecec_cost, -mechanical_subsidy, -mechanical_cdctc,
-                   -baseline_net_income, -policy_net_income,
-                   -mechanical_ni, -welfare_ni_at_k0, -baseline_ni_at_k1,
-                   -baseline_net_ecec_cost, -policy_net_ecec_cost, -mechanical_net_ecec_cost,
-                   -baseline_employment_choice, -policy_employment_choice)
-        }
+          ) %>%
+          select(-epsilon_id,
+                 -policy_choice,
+                 -per_weight1, -per_weight2,
+                 -baseline_gross_ecec_cost, -policy_gross_ecec_cost,
+                 -baseline_subsidy, -policy_subsidy,
+                 -baseline_cdctc, -policy_cdctc,
+                 -mechanical_gross_ecec_cost, -mechanical_subsidy, -mechanical_cdctc,
+                 -baseline_net_income, -policy_net_income,
+                 -mechanical_ni, -welfare_ni_at_k0, -baseline_ni_at_k1,
+                 -baseline_net_ecec_cost, -policy_net_ecec_cost, -mechanical_net_ecec_cost,
+                 -baseline_employment_choice, -policy_employment_choice)
       }
     }
+    rm(pc_welfare)
   }
 
   # Combine all family data across parent unit types
@@ -1336,30 +1434,8 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
-  # Load AGI percentile cutoffs from tax data (dep_status == 0)
-  agi_percentile_cutoffs <- NULL
-  if (!is.null(tax_sim_path)) {
-    agi_percentile_cutoffs <- {
-      tax_file <- file.path(tax_sim_path, 'static', 'detail', paste0(year, '.csv'))
-
-      if (!file.exists(tax_file)) {
-        warning('Tax file not found: ', tax_file, '. Using fallback percentile calculation.')
-        NULL
-      } else {
-        tax_data_agi <- fread(tax_file) %>%
-          tibble() %>%
-          filter(dep_status == 0)
-
-        cutoffs <- wtd.quantile(
-          x      = tax_data_agi$agi,
-          weight = tax_data_agi$weight,
-          probs  = c(0.20, 0.40, 0.60, 0.80, 0.90, 0.95, 0.99)
-        )
-        names(cutoffs) <- c('p20', 'p40', 'p60', 'p80', 'p90', 'p95', 'p99')
-        cutoffs
-      }
-    }
-  }
+  # AGI percentiles of all nondependent tax units
+  agi_percentile_cutoffs <- unlist(as.data.frame(population_agi_stats)[c('p20', 'p40', 'p60', 'p80', 'p90', 'p95', 'p99')])
 
   # Now aggregate across ALL families by group
   results <- aggregate_all_groups(all_families, agi_percentile_cutoffs)
@@ -1450,7 +1526,11 @@ aggregate_all_groups <- function(all_families, agi_percentile_cutoffs = NULL) {
     aggregate_by_group(all_families, 'n_children', 'n_children_group'),
 
     # Parent age
-    aggregate_by_group(all_families, 'parent_age', 'parent_age_group')
+    aggregate_by_group(all_families, 'parent_age', 'parent_age_group'),
+
+    # Primary caregiver race/ethnicity and education
+    aggregate_by_group(all_families, 'race_ethnicity', 'race_eth_group'),
+    aggregate_by_group(all_families, 'parent_education', 'educ_group')
   )
 
   return(results)
@@ -1541,14 +1621,16 @@ assign_demographic_groups <- function(df) {
 
   #----------------------------------------------------------------------------
   # Assigns families to marital status, number of children, and primary
-  # caregiver age groups for distributional analysis
+  # caregiver age, race/ethnicity, education groups for distributional
+  # analysis. Race/ethnicity: Hispanic (HISPAN != 0) first, else IPUMS RACE.
+  # Education: IPUMS EDUC general codes (6 = grade 12, 10 = 4 years college).
   #
   # Params:
   #   - df (df): Family data with married1, n_children_original, age1, age2,
-  #       primary_caregiver columns
+  #       race1, race2, hispanic1, hispanic2, educ1, educ2, educd1, educd2, primary_caregiver
   #
   # Returns: (df) Input df with marital_group, n_children_group,
-  #     parent_age_group columns added
+  #     parent_age_group, race_eth_group, educ_group columns added
   #----------------------------------------------------------------------------
 
   df <- df %>%
@@ -1571,9 +1653,32 @@ assign_demographic_groups <- function(df) {
         pc_age < 35  ~ '3_30-34',
         pc_age < 40  ~ '4_35-39',
         TRUE         ~ '5_40+'
+      ),
+
+      # Primary caregiver race/ethnicity
+      pc_race     = if_else(primary_caregiver == 1, race1, race2),
+      pc_hispanic = if_else(primary_caregiver == 1, hispanic1, hispanic2),
+      race_eth_group = case_when(
+        pc_hispanic == 1      ~ '1_Hispanic',
+        pc_race == 1          ~ '2_White',
+        pc_race == 2          ~ '3_Black',
+        pc_race %in% c(4:6)   ~ '4_Asian or Pacific Islander',
+        TRUE                  ~ '5_Other or multiple'
+      ),
+
+      # Primary caregiver education. Detailed code (EDUCD) moves 12th grade
+      # w/ no diploma (61) to less than high school, < 1 yr college (65) to
+      # some college -- ACS groups then match NSECE within 2 points
+      pc_educ  = if_else(primary_caregiver == 1, educ1, educ2),
+      pc_educd = if_else(primary_caregiver == 1, educd1, educd2),
+      educ_group = case_when(
+        pc_educ <= 5 | pc_educd %in% 61         ~ '1_Less than high school',
+        pc_educ == 6 & !(pc_educd %in% 65)      ~ '2_High school',
+        pc_educ <= 9                            ~ '3_Some college',
+        TRUE          ~ '4_Bachelor\'s or more'
       )
     ) %>%
-    select(-pc_age)
+    select(-pc_age, -pc_race, -pc_hispanic, -pc_educ, -pc_educd)
 
   return(df)
 }
@@ -1595,8 +1700,16 @@ aggregate_by_group <- function(df, dimension, group_col) {
   #     income changes, ECEC burden, and employment rates
   #----------------------------------------------------------------------------
 
-  # Core income change metrics
-  income_metrics <- df %>%
+  # Weighted mean over families that use paid care. A group with no paid-care
+  # families returns NA, which is what the earlier version produced through a
+  # left_join that found no matching rows.
+  cond_weighted_mean <- function(x, w, paid) {
+    idx <- which(paid)
+    if (length(idx) == 0L) return(NA_real_)
+    weighted.mean(x[idx], w[idx], na.rm = TRUE)
+  }
+
+  result <- df %>%
     group_by(group = .data[[group_col]]) %>%
     summarise(
       n_families = sum(parent_unit_weight),
@@ -1609,12 +1722,31 @@ aggregate_by_group <- function(df, dimension, group_col) {
       avg_total_income_change = weighted.mean(total_net_income_change, parent_unit_weight),
 
       # Income direction fractions
-      frac_mechanical_gain = sum(parent_unit_weight * mechanical_gain) / sum(parent_unit_weight),
-      frac_mechanical_loss = sum(parent_unit_weight * mechanical_loss) / sum(parent_unit_weight),
-      frac_welfare_gain = sum(parent_unit_weight * welfare_gain) / sum(parent_unit_weight),
-      frac_welfare_loss = sum(parent_unit_weight * welfare_loss) / sum(parent_unit_weight),
-      frac_total_gain = sum(parent_unit_weight * total_gain) / sum(parent_unit_weight),
-      frac_total_loss = sum(parent_unit_weight * total_loss) / sum(parent_unit_weight),
+      frac_mechanical_gain = sum(parent_unit_weight * mechanical_gain) / n_families,
+      frac_mechanical_loss = sum(parent_unit_weight * mechanical_loss) / n_families,
+      frac_welfare_gain = sum(parent_unit_weight * welfare_gain) / n_families,
+      frac_welfare_loss = sum(parent_unit_weight * welfare_loss) / n_families,
+      frac_total_gain = sum(parent_unit_weight * total_gain) / n_families,
+      frac_total_loss = sum(parent_unit_weight * total_loss) / n_families,
+
+      # ECEC burden levels (all families)
+      avg_baseline_ecec_burden_level = weighted.mean(baseline_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
+      avg_mechanical_ecec_burden_level = weighted.mean(mechanical_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
+      avg_total_ecec_burden_level = weighted.mean(total_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
+
+      # ECEC burden levels (conditional on using paid ECEC)
+      avg_baseline_ecec_burden_level_cond = cond_weighted_mean(baseline_ecec_burden_level, parent_unit_weight, uses_paid_ecec_baseline),
+      avg_mechanical_ecec_burden_level_cond = cond_weighted_mean(mechanical_ecec_burden_level, parent_unit_weight, uses_paid_ecec_baseline),
+      avg_total_ecec_burden_level_cond = cond_weighted_mean(total_ecec_burden_level, parent_unit_weight, uses_paid_ecec_policy),
+
+      # Fraction using paid ECEC (baseline and policy)
+      frac_using_paid_ecec_baseline = sum(parent_unit_weight * uses_paid_ecec_baseline) / n_families,
+      frac_using_paid_ecec_policy = sum(parent_unit_weight * uses_paid_ecec_policy) / n_families,
+
+      # Employment rates
+      baseline_employment_rate = sum(parent_unit_weight * baseline_working) / n_families,
+      policy_employment_rate = sum(parent_unit_weight * policy_working) / n_families,
+      pp_employment_change = (policy_employment_rate - baseline_employment_rate) * 100,
 
       .groups = 'drop'
     ) %>%
@@ -1627,79 +1759,16 @@ aggregate_by_group <- function(df, dimension, group_col) {
       .before = group
     )
 
-  # ECEC burden levels (all families)
-  ecec_levels <- df %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      avg_baseline_ecec_burden_level = weighted.mean(baseline_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      avg_mechanical_ecec_burden_level = weighted.mean(mechanical_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      avg_total_ecec_burden_level = weighted.mean(total_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      .groups = 'drop'
-    )
-
-  # ECEC burden levels (conditional on using paid ECEC)
-  ecec_levels_cond_baseline <- df %>%
-    filter(uses_paid_ecec_baseline) %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      avg_baseline_ecec_burden_level_cond = weighted.mean(baseline_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      avg_mechanical_ecec_burden_level_cond = weighted.mean(mechanical_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      frac_using_paid_ecec_baseline = n(),  # placeholder, will compute properly below
-      .groups = 'drop'
-    )
-
-  ecec_levels_cond_policy <- df %>%
-    filter(uses_paid_ecec_policy) %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      avg_total_ecec_burden_level_cond = weighted.mean(total_ecec_burden_level, parent_unit_weight, na.rm = TRUE),
-      .groups = 'drop'
-    )
-
-  # Fraction using paid ECEC (baseline and policy)
-  paid_ecec_fracs <- df %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      frac_using_paid_ecec_baseline = sum(parent_unit_weight * uses_paid_ecec_baseline) / sum(parent_unit_weight),
-      frac_using_paid_ecec_policy = sum(parent_unit_weight * uses_paid_ecec_policy) / sum(parent_unit_weight),
-      .groups = 'drop'
-    )
-
-  # Employment rates
-  employment_metrics <- df %>%
-    group_by(group = .data[[group_col]]) %>%
-    summarise(
-      baseline_employment_rate = sum(parent_unit_weight * baseline_working) / sum(parent_unit_weight),
-      policy_employment_rate = sum(parent_unit_weight * policy_working) / sum(parent_unit_weight),
-      .groups = 'drop'
-    ) %>%
-    mutate(
-      pp_employment_change = (policy_employment_rate - baseline_employment_rate) * 100
-    )
-
-  # Combine all metrics
-  result <- income_metrics %>%
-    left_join(ecec_levels, by = 'group') %>%
-    left_join(ecec_levels_cond_baseline %>% select(-frac_using_paid_ecec_baseline), by = 'group') %>%
-    left_join(ecec_levels_cond_policy, by = 'group') %>%
-    left_join(paid_ecec_fracs, by = 'group') %>%
-    left_join(employment_metrics, by = 'group')
-
   return(result)
 }
 
 
 
 aggregate_year_poverty_impact <- function(baseline_result, policy_result,
-                                           policy_demand_file,
-                                           policy_cdctc_file = 'baseline',
-                                           policy_tax_file = 'baseline',
-                                           policy_transfer_file = 'baseline',
+                                           mech_pc_list,
                                            year,
                                            aged_spm, pu_spm_xwalk,
-                                           spm_parent_earnings = NULL,
-                                           demand_params = NULL,
-                                           cpi_growth_factor = 1.0) {
+                                           spm_parent_earnings = NULL) {
 
   #----------------------------------------------------------------------------
   # SPM poverty impact analysis with mechanical + behavioral decomposition.
@@ -1709,16 +1778,13 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
   # Params:
   #   - baseline_result (list): Baseline simulation result
   #   - policy_result (list): Policy simulation result
-  #   - policy_demand_file (chr): Demand policy filename to load
-  #   - policy_cdctc_file (chr): CDCTC policy filename (default 'baseline')
-  #   - policy_tax_file (chr): Tax policy filename (default 'baseline')
+  #   - mech_pc_list (list): Scenario's rules at baseline prices
+  #       (compute_household_components())
   #   - year (int): Simulation year
   #   - aged_spm (df): Age-adjusted SPM data with spm_resources, spm_threshold
   #   - pu_spm_xwalk (df): Parent unit to SPM unit crosswalk
   #   - spm_parent_earnings (df): Person-level SPM parent earnings for expense
   #       cap computation, or NULL
-  #   - demand_params (list): Demand model parameters for policy components
-  #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
   #
   # Returns: (df) Tibble with poverty metrics by universe (total, children),
   #     or empty tibble if not converged
@@ -1737,68 +1803,52 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
-  # Get baseline prices for mechanical effect calculation
-  P_baseline <- baseline_result$prices
-
-  # Load policy functions for mechanical effect computation
-  policy_do_demand <- load_demand_policy(policy_demand_file)
-  policy_do_cdctc <- load_cdctc_policy(policy_cdctc_file)
-  policy_do_tax <- load_policy('policy_tax', policy_tax_file, 'do_tax_policy')
-  policy_do_transfer <- load_transfer_policy(policy_transfer_file)
-
   # Collect parent unit-level deltas
   pu_deltas_list <- list()
 
-  for (i in seq_along(PARENT_UNIT_NAMES)) {
-    pu_name <- PARENT_UNIT_NAMES[i]
-    n_children <- PARENT_UNIT_N_CHILDREN[i]
-
+  for (pu_name in PARENT_UNIT_NAMES) {
     baseline_pu <- baseline_result$parent_units[[pu_name]]
     policy_pu <- policy_result$parent_units[[pu_name]]
+    if (is.null(baseline_pu) || nrow(baseline_pu) == 0 ||
+        is.null(policy_pu) || nrow(policy_pu) == 0) next
 
-    # Mechanical effect: policy subsidies at baseline prices
-    pu_for_mechanical <- strip_collapsed_scalars(baseline_pu)
-    catalog <- get_choice_catalog(n_children)
-    pu_for_mechanical <- policy_do_tax(pu_for_mechanical, n_children = n_children, year = year)
-
-    pc <- compute_policy_components(pu_for_mechanical, P_baseline, n_children, demand_params,
-                                     policy_do_demand, policy_do_cdctc, cpi_growth_factor,
-                                     policy_transfer = policy_do_transfer)
-    mechanical_pu <- bind_cols(pu_for_mechanical, pc$components)
+    # Precomputed 1x household budget matrices (n_units x K) under the policy
+    # rules at baseline prices; look up each draw's (household, baseline choice)
+    pc <- mech_pc_list[[pu_name]]$pc
+    unit_map <- mech_pc_list[[pu_name]]$unit_map
 
     # Compute parent unit-level deltas
     pu_deltas_list[[pu_name]] <- {
-      pov_catalog <- get_choice_catalog(n_children)
-      pov_n_choices <- nrow(pov_catalog)
-
       pov_required_scalar <- c('gross_ecec_cost', 'subsidy', 'cdctc', 'taxes', 'agi', 'choice')
       if (!all(pov_required_scalar %in% names(baseline_pu)) ||
-          !all(pov_required_scalar %in% names(policy_pu)) ||
-          !paste0('gross_ecec_cost.', 1) %in% names(mechanical_pu)) {
+          !all(pov_required_scalar %in% names(policy_pu))) {
         tibble()
       } else {
+        # Earnings = parents' gross earnings in chosen work (Anna, 2026-12-07,
+        # was unit AGI -- AGI moves by taxable wages only, misses pre-tax
+        # deductions)
         pov_baseline_net_ecec <- baseline_pu$gross_ecec_cost - baseline_pu$subsidy - baseline_pu$cdctc
-        pov_baseline_earnings <- baseline_pu$agi
+        pov_baseline_earnings <- select_parent_earnings(baseline_pu)
         pov_baseline_taxes <- baseline_pu$taxes
         # transfer column absent in results from runs predating the transfer channel
         pov_baseline_transfer <- if ('transfer' %in% names(baseline_pu)) baseline_pu$transfer else 0
 
         pov_policy_net_ecec <- policy_pu$gross_ecec_cost - policy_pu$subsidy - policy_pu$cdctc
-        pov_policy_earnings <- policy_pu$agi
+        pov_policy_earnings <- select_parent_earnings(policy_pu)
         pov_policy_taxes <- policy_pu$taxes
         pov_policy_transfer <- if ('transfer' %in% names(policy_pu)) policy_pu$transfer else 0
 
         pov_baseline_choices <- baseline_pu$choice
-        pov_mech_gross_ecec <- extract_selected_values(mechanical_pu, pov_baseline_choices, 'gross_ecec_cost', pov_n_choices)
-        pov_mech_subsidy <- extract_selected_values(mechanical_pu, pov_baseline_choices, 'subsidy', pov_n_choices)
-        pov_mech_cdctc <- extract_selected_values(mechanical_pu, pov_baseline_choices, 'cdctc', pov_n_choices)
-        pov_mech_taxes <- extract_selected_values(mechanical_pu, pov_baseline_choices, 'taxes', pov_n_choices)
-        pov_mech_transfer <- extract_selected_values(mechanical_pu, pov_baseline_choices, 'transfer', pov_n_choices)
+        pov_unit_idx <- unit_map$unit_idx
+        pov_mech_gross_ecec <- extract_matrix_at_choices(pc, 'gross_ecec_cost', pov_unit_idx, pov_baseline_choices)
+        pov_mech_subsidy <- extract_matrix_at_choices(pc, 'subsidy', pov_unit_idx, pov_baseline_choices)
+        pov_mech_cdctc <- extract_matrix_at_choices(pc, 'cdctc', pov_unit_idx, pov_baseline_choices)
+        pov_mech_taxes <- extract_matrix_at_choices(pc, 'taxes', pov_unit_idx, pov_baseline_choices)
+        pov_mech_transfer <- extract_matrix_at_choices(pc, 'transfer', pov_unit_idx, pov_baseline_choices)
 
         pov_mech_net_ecec <- pov_mech_gross_ecec - pov_mech_subsidy - pov_mech_cdctc
 
         pov_mechanical_delta_childcare <- pov_baseline_net_ecec - pov_mech_net_ecec
-        pov_mechanical_delta_earnings <- 0
         pov_mechanical_delta_taxes <- pov_mech_taxes - pov_baseline_taxes
         # Transfers flow through the income channel (resources), never through
         # the SPM childcare-expense channel
@@ -1818,23 +1868,14 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         pov_baseline_cap_earnings <- get_cap_earnings(baseline_pu, 'employment_choice', pov_baseline_earnings)
         pov_policy_cap_earnings <- get_cap_earnings(policy_pu, 'employment_choice', pov_policy_earnings)
 
-        pov_total_child_weight <- baseline_pu$child_weight.1
-        if ('child_weight.2' %in% names(baseline_pu)) {
-          pov_total_child_weight <- pov_total_child_weight + replace_na(baseline_pu$child_weight.2, 0)
-        }
-
         tibble(
           hh_id = baseline_pu$hh_id,
           parent_unit_id = baseline_pu$parent_unit_id,
           epsilon_id = if ('epsilon_id' %in% names(baseline_pu)) baseline_pu$epsilon_id else NA_integer_,
-          n_children_original = baseline_pu$n_children_original,
           hhm_id1 = if ('hhm_id1' %in% names(baseline_pu)) baseline_pu$hhm_id1 else NA_integer_,
           hhm_id2 = if ('hhm_id2' %in% names(baseline_pu)) baseline_pu$hhm_id2 else NA_integer_,
           primary_caregiver = if ('primary_caregiver' %in% names(baseline_pu)) baseline_pu$primary_caregiver else 1L,
-          child_weight = pov_total_child_weight,
-          per_weight1 = baseline_pu$per_weight1,
           mechanical_delta_childcare = pov_mechanical_delta_childcare,
-          mechanical_delta_earnings = pov_mechanical_delta_earnings,
           mechanical_delta_taxes = pov_mechanical_delta_taxes,
           mechanical_delta_transfer = pov_mechanical_delta_transfer,
           total_delta_childcare = pov_total_delta_childcare,
@@ -1855,45 +1896,32 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
+  xwalk_unique <- pu_spm_xwalk %>%
+    select(hh_id, parent_unit_id, spm_unit_id) %>%
+    distinct(hh_id, parent_unit_id, .keep_all = TRUE)
+
   # Aggregate parent-unit deltas to SPM units
   spm_deltas <- {
-    xwalk_unique <- pu_spm_xwalk %>%
-      select(hh_id, parent_unit_id, spm_unit_id) %>%
-      distinct(hh_id, parent_unit_id, .keep_all = TRUE)
-
     pu_with_spm <- all_pu_deltas %>%
       inner_join(xwalk_unique, by = c('hh_id', 'parent_unit_id'))
 
     if (nrow(pu_with_spm) == 0) {
       tibble()
     } else {
-      spm_group_vars <- c('hh_id', 'spm_unit_id')
-      if ('epsilon_id' %in% names(pu_with_spm)) {
-        spm_group_vars <- c(spm_group_vars, 'epsilon_id')
-      }
-
-      pu_with_spm %>%
-        group_by(across(all_of(spm_group_vars))) %>%
-        summarise(
+      # Use data.table here because grouping creates many small per-draw groups
+      as_tibble(
+        data.table::as.data.table(pu_with_spm)[, list(
           mechanical_delta_childcare = sum(mechanical_delta_childcare),
-          mechanical_delta_earnings = sum(mechanical_delta_earnings),
           mechanical_delta_taxes = sum(mechanical_delta_taxes),
           mechanical_delta_transfer = sum(mechanical_delta_transfer),
           total_delta_childcare = sum(total_delta_childcare),
           total_delta_earnings = sum(total_delta_earnings),
           total_delta_taxes = sum(total_delta_taxes),
           total_delta_transfer = sum(total_delta_transfer),
-          baseline_min_earnings = {
-            x <- baseline_cap_earnings
-            if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE)
-          },
-          policy_min_earnings = {
-            x <- policy_cap_earnings
-            if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE)
-          },
-          total_child_weight = sum(child_weight),
-          .groups = 'drop'
-        )
+          baseline_min_earnings = if (all(is.na(baseline_cap_earnings))) NA_real_ else min(baseline_cap_earnings, na.rm = TRUE),
+          policy_min_earnings = if (all(is.na(policy_cap_earnings))) NA_real_ else min(policy_cap_earnings, na.rm = TRUE)
+        ), keyby = c('hh_id', 'spm_unit_id', 'epsilon_id')]
+      )
     }
   }
 
@@ -1929,12 +1957,25 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
           select(hh_id, parent_unit_id, any_of('epsilon_id'), per_id, earnings_delta)
       )
 
-      pu_to_spm <- pu_spm_xwalk %>%
-        select(hh_id, parent_unit_id, spm_unit_id) %>%
-        distinct(hh_id, parent_unit_id, .keep_all = TRUE)
-
       pu_deltas_with_spm <- pu_deltas_long %>%
-        left_join(pu_to_spm, by = c('hh_id', 'parent_unit_id'))
+        left_join(xwalk_unique, by = c('hh_id', 'parent_unit_id'))
+
+      # Used for both cases below: person earnings changes for one draw of the
+      # preference shocks at a time, and person earnings changes without draws
+      compute_policy_cap <- function(deltas_df) {
+        joined <- spm_parent_earnings %>%
+          left_join(deltas_df, by = c('hh_id', 'spm_unit_id', 'per_id')) %>%
+          mutate(
+            earnings_delta = replace_na(earnings_delta, 0),
+            policy_earnings = pmax(0, baseline_earnings + earnings_delta)
+          )
+
+        as_tibble(
+          data.table::as.data.table(joined)[, list(
+            policy_cap = if (all(policy_earnings == 0)) 0 else min(policy_earnings[policy_earnings > 0])
+          ), keyby = c('hh_id', 'spm_unit_id')]
+        )
+      }
 
       if (cap_has_epsilon) {
         epsilon_ids <- unique(na.omit(spm_deltas$epsilon_id))
@@ -1944,17 +1985,7 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
             filter(epsilon_id == eps_id) %>%
             select(hh_id, spm_unit_id, per_id, earnings_delta)
 
-          spm_parent_earnings %>%
-            left_join(eps_deltas, by = c('hh_id', 'spm_unit_id', 'per_id')) %>%
-            mutate(
-              earnings_delta = replace_na(earnings_delta, 0),
-              policy_earnings = pmax(0, baseline_earnings + earnings_delta)
-            ) %>%
-            group_by(hh_id, spm_unit_id) %>%
-            summarise(
-              policy_cap = if (all(policy_earnings == 0)) 0 else min(policy_earnings[policy_earnings > 0]),
-              .groups = 'drop'
-            ) %>%
+          compute_policy_cap(eps_deltas) %>%
             mutate(epsilon_id = eps_id)
         })
 
@@ -1964,17 +1995,7 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
           group_by(hh_id, spm_unit_id, per_id) %>%
           summarise(earnings_delta = sum(earnings_delta), .groups = 'drop')
 
-        spm_parent_earnings %>%
-          left_join(person_deltas, by = c('hh_id', 'spm_unit_id', 'per_id')) %>%
-          mutate(
-            earnings_delta = replace_na(earnings_delta, 0),
-            policy_earnings = pmax(0, baseline_earnings + earnings_delta)
-          ) %>%
-          group_by(hh_id, spm_unit_id) %>%
-          summarise(
-            policy_cap = if (all(policy_earnings == 0)) 0 else min(policy_earnings[policy_earnings > 0]),
-            .groups = 'drop'
-          )
+        compute_policy_cap(person_deltas)
       }
     }
   }
@@ -2000,8 +2021,10 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
 
     spm_with_deltas <- spm_with_deltas %>%
       mutate(
+        # Expense cap (lowest parent's earnings) before the policy, from the
+        # same source as the cap after it below: SPM records, else model
+        baseline_cap = if_else(is.na(computed_policy_cap), coalesce(baseline_min_earnings, min_adult_earnings), min_adult_earnings),
         mechanical_delta_childcare = replace_na(mechanical_delta_childcare, 0),
-        mechanical_delta_earnings = replace_na(mechanical_delta_earnings, 0),
         mechanical_delta_taxes = replace_na(mechanical_delta_taxes, 0),
         mechanical_delta_transfer = replace_na(mechanical_delta_transfer, 0),
         total_delta_childcare = replace_na(total_delta_childcare, 0),
@@ -2023,13 +2046,18 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
       }
     }
 
+    # A policy's effect on capped work and care expenses is the change in the
+    # model's cap formula. Measured from Census's own capped amount
+    # (spm_capped_exp) it would include the gap between Census's rule and the
+    # model's, and an unchanged policy would move poverty (2026-12-10)
     spm_with_deltas %>%
       mutate(
+        spm_total_work_exp = pmax(0, spm_childcare_exp) + spm_work_exp,
         mechanical_cap = min_adult_earnings,
         mechanical_childcare_exp = pmax(0, spm_childcare_exp - mechanical_delta_childcare),
         mechanical_total_work_exp = mechanical_childcare_exp + spm_work_exp,
         mechanical_capped_exp = pmin(mechanical_total_work_exp, mechanical_cap),
-        mechanical_exp_change = spm_capped_exp - mechanical_capped_exp,
+        mechanical_exp_change = pmin(spm_total_work_exp, mechanical_cap) - mechanical_capped_exp,
         mechanical_delta_resources = mechanical_exp_change - mechanical_delta_taxes +
           mechanical_delta_transfer,
         mechanical_resources = spm_resources + mechanical_delta_resources,
@@ -2039,18 +2067,11 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         total_childcare_exp = pmax(0, spm_childcare_exp - total_delta_childcare),
         total_total_work_exp = total_childcare_exp + spm_work_exp,
         total_capped_exp = pmin(total_total_work_exp, total_cap),
-        total_exp_change = spm_capped_exp - total_capped_exp,
+        total_exp_change = pmin(spm_total_work_exp, pmax(0, baseline_cap)) - total_capped_exp,
         total_delta_resources = total_exp_change + total_delta_earnings - total_delta_taxes +
           total_delta_transfer,
         total_resources = spm_resources + total_delta_resources,
-        is_poor_total = (total_resources < spm_threshold),
-
-        lifted_mechanical = is_poor_baseline & !is_poor_mechanical,
-        lifted_total = is_poor_baseline & !is_poor_total,
-        lifted_behavioral = lifted_total & !lifted_mechanical,
-        pushed_mechanical = !is_poor_baseline & is_poor_mechanical,
-        pushed_total = !is_poor_baseline & is_poor_total,
-        pushed_behavioral = pushed_total & !pushed_mechanical
+        is_poor_total = (total_resources < spm_threshold)
       )
   }
 

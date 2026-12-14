@@ -108,6 +108,8 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
     policy_demand    = 'baseline',
     policy_supply    = 'baseline',
     policy_cdctc     = 'baseline',
+    policy_ctc       = 'baseline',
+    policy_eitc      = 'baseline',
     policy_tax       = 'baseline',
     policy_transfer  = 'baseline',
     employer_subsidy = 'none',
@@ -148,6 +150,16 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
            compare_fields[[field]], '\n',
            '  Gumbel draw pairing requires identical samples, seed, and price wedge settings.')
     }
+  }
+
+  # Taxes: baseline solved on other tax shells is another baseline
+  src_shells_path <- file.path(src_root, 'metadata', 'tax_shells.yaml')
+  src_shells <- if (file.exists(src_shells_path)) read_yaml(src_shells_path)$shell_id else 'none recorded (run before tax shells)'
+  cur_shells <- read_shell_manifest(get_tax_shell_dir(acs_base_year))$shell_id
+  if (src_shells != cur_shells) {
+    stop('Tax shells differ from baseline interface ', baseline_interface, ':\n',
+         '  interface: ', src_shells, '\n  current:   ', cur_shells, '\n',
+         '  Rerun the baseline (drop -b), or point --tax-shells-dir at the interface\'s shells.')
   }
 
   # n_draws_per_record: newer runs record it as a field; older runs only in the
@@ -251,7 +263,8 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
                                       cpi_chain_factor_2019, cpi_chain_factor_2026,
                                       n_draws_per_record,
                                       wage_growth_factor_2019 = 1.0,
-                                      wage_growth_factor_2026 = 1.0) {
+                                      wage_growth_factor_2026 = 1.0,
+                                      policies) {
 
   #----------------------------------------------------------------------------
   # Loads one year of converged baseline results from a prior run, returning
@@ -271,6 +284,7 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
   #   - n_draws_per_record (int): Epsilon draws per record in the current run
   #   - wage_growth_factor_2019 (dbl): Nominal hourly wage growth factor 2019 -> year
   #   - wage_growth_factor_2026 (dbl): Nominal hourly wage growth factor 2019 -> 2026
+  #   - policies (list): Baseline's policies (load_scenario_policies())
   #
   # Returns: (list) Synthetic baseline result with $converged, $prices, $w,
   #   $employment_shifts, $parent_units, $supply_subsidy
@@ -347,11 +361,11 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
     }
 
     # -- Assertion: aged values must agree (catches vintage mismatches) ----
-    # agi.ft catches macro projection / aging differences; total_tax.ft
-    # additionally catches donor pool differences. Expanded rows carry
+    # agi.ft, payroll_tax.ft catch tax shell differences, earnings1.ft macro
+    # projection / aging differences. Expanded rows carry
     # per_weight1 / n_draws, so the sum over all epsilon rows reproduces the
     # pre-expansion total directly. Tolerance covers CSV float round-tripping.
-    for (check_col in c('agi.ft', 'total_tax.ft')) {
+    for (check_col in c('agi.ft', 'payroll_tax.ft', 'earnings1.ft')) {
       loaded_total   <- sum(loaded[[check_col]] * loaded$per_weight1, na.rm = TRUE)
       prepared_total <- sum(prepared[[check_col]] * prepared$per_weight1, na.rm = TRUE)
       rel_diff <- abs(loaded_total - prepared_total) / max(abs(prepared_total), 1)
@@ -363,6 +377,14 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
       }
     }
 
+    # Return-level tax inputs (stripped before disk output), baseline credits
+    returns <- prepared %>%
+      select(all_of(key_cols), matches('^r[12]_')) %>%
+      mutate(across(all_of(key_cols), as.character))
+    row_match <- match(do.call(paste, lapply(loaded[key_cols], as.character)),
+                       do.call(paste, returns[key_cols]))
+    stopifnot(!anyNA(row_match))
+    loaded <- bind_cols(loaded, returns[row_match, setdiff(names(returns), key_cols)])
     loaded_parent_units[[pu_name]] <- loaded
   }
 
@@ -376,6 +398,12 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
     wage_growth_factor_2019 = wage_growth_factor_2019,
     wage_growth_factor_2026 = wage_growth_factor_2026
   )
+
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    loaded_parent_units[[PARENT_UNIT_NAMES[i]]] <- apply_tax_policies(
+      loaded_parent_units[[PARENT_UNIT_NAMES[i]]], policies, PARENT_UNIT_N_CHILDREN[i], year
+    )
+  }
 
   #-----------------------------------------
   # Load equilibrium prices and wages

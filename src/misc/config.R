@@ -25,24 +25,28 @@ parse_args <- function() {
   acs_interface           <- NULL
   calibration_interface   <- NULL
   baseline_interface      <- NULL  # If set, reuse converged baseline results from prior run
-  use_cached_etrs         <- FALSE
-  use_cached_donors       <- FALSE # If TRUE, use cached donor pool; if FALSE, rebuild
+  output_root_dir         <- NULL  # If set, replaces roots$output in config/default_paths.yaml
+  tax_shells_dir          <- NULL  # If set, replaces the Tax-Shells dependency in config/default_paths.yaml
   calib_sample            <- 100
   sim_sample              <- 100
   n_draws_per_record      <- 10
   seed_offset             <- 0
   setup_only              <- FALSE
+  acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
-  fiscal_npv              <- FALSE # Requires Tax-Simulator data
+  fiscal_npv              <- FALSE # Requires Tax-Simulator-Full-MTR data
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
+  disable_stanford_multipliers <- FALSE # If TRUE, no Stanford labor-cost multipliers (STANFORD_WAGE_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
+  allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
   reference_interface     <- NULL  # If set, produce regression delta CSVs vs this prior run
   calib_target1_name      <- 'part_cost'  # First calibration target elasticity
   calib_target1_value     <- NULL         # Value (NULL = use default from constants.R)
   calib_target2_name      <- 'hours_income'  # Second calibration target elasticity
   calib_target2_value     <- NULL         # Value (NULL = use default -0.05)
+  nsece_year              <- DEFAULT_NSECE_YEAR  # NSECE survey year; sets the paired ACS base year
 
   consume_arg <- function(flag_name) {
 
@@ -83,12 +87,13 @@ parse_args <- function() {
       cat('Warning: --base-year-interface is deprecated and will be ignored.\n')
       cat('         Base year data is now read directly from estimation output.\n')
       cat('         Use --calibration-interface (-C) instead to reuse all estimation data.\n')
-    } else if (arg == '--use-cached-etrs' || arg == '-c') {
-      use_cached_etrs <- TRUE
-      i <- i + 1
-    } else if (arg == '--use-cached-donors' || arg == '-d') {
-      use_cached_donors <- TRUE
-      i <- i + 1
+    } else if (arg %in% c('--use-cached-etrs', '-c', '--use-cached-donors', '-d')) {
+      stop('Error: ', arg, ' was removed with the tax donor match. Taxes now come from the tax-shell folder ',
+           '(Tax-Shells in config/default_paths.yaml, or --tax-shells-dir). Drop the flag and rerun.')
+    } else if (arg == '--output-root') {
+      output_root_dir <- consume_arg('--output-root')
+    } else if (arg == '--tax-shells-dir') {
+      tax_shells_dir <- consume_arg('--tax-shells-dir')
     } else if (arg == '--calib-sample' || arg == '-a') {
       calib_sample <- as.integer(consume_arg('--calib-sample'))
       if (is.na(calib_sample) || calib_sample < 1 || calib_sample > 100) {
@@ -101,6 +106,9 @@ parse_args <- function() {
       }
     } else if (arg == '--setup-only') {
       setup_only <- TRUE
+      i <- i + 1
+    } else if (arg == '--acs-only') {
+      acs_only <- TRUE
       i <- i + 1
     } else if (arg == '--n-draws-per-record' || arg == '-n') {
       n_draws_per_record <- as.integer(consume_arg('--n-draws-per-record'))
@@ -152,10 +160,26 @@ parse_args <- function() {
       if (is.na(calib_target2_value)) {
         stop('Error: --calib-target2-value must be a number')
       }
+    } else if (arg == '--nsece-year') {
+      nsece_year <- as.integer(consume_arg('--nsece-year'))
+      if (is.na(nsece_year) || !(as.character(nsece_year) %in% names(NSECE_ACS_YEAR_PAIRS))) {
+        stop(paste('Error: --nsece-year must be one of:', paste(names(NSECE_ACS_YEAR_PAIRS), collapse = ', ')))
+      }
+    } else if (arg == '--nsece-2024-options') {
+      # Removed 2026-12-07 (Anna): weights, supply options deleted; hours,
+      # calendar_forest retired earlier
+      stop('Error: --nsece-2024-options was removed on 2026-12-07. The 2024 NSECE runs with its survey ',
+           'weights and workforce-file staffing. Drop the flag and rerun.')
     } else if (arg == '--reference' || arg == '-R') {
       reference_interface <- consume_arg('--reference')
     } else if (arg == '--no-price-wedge') {
       disable_price_wedge <- TRUE
+      i <- i + 1
+    } else if (arg == '--no-stanford-multipliers') {
+      disable_stanford_multipliers <- TRUE
+      i <- i + 1
+    } else if (arg == '--allow-old-tax-inputs') {
+      allow_old_tax_inputs <- TRUE
       i <- i + 1
     } else if (arg == '--no-employment-targeting') {
       disable_employment_targeting <- TRUE
@@ -186,24 +210,28 @@ parse_args <- function() {
     acs_interface           = acs_interface,
     calibration_interface   = calibration_interface,
     baseline_interface      = baseline_interface,
-    use_cached_etrs         = use_cached_etrs,
-    use_cached_donors       = use_cached_donors,
+    output_root_dir         = output_root_dir,
+    tax_shells_dir          = tax_shells_dir,
     calib_sample            = calib_sample,
     sim_sample              = sim_sample,
     n_draws_per_record      = n_draws_per_record,
     seed_offset             = seed_offset,
     setup_only              = setup_only,
+    acs_only                = acs_only,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
     slurm_year_index        = slurm_year_index,
     fiscal_npv              = fiscal_npv,
     disable_price_wedge     = disable_price_wedge,
+    disable_stanford_multipliers = disable_stanford_multipliers,
     disable_employment_targeting = disable_employment_targeting,
+    allow_old_tax_inputs    = allow_old_tax_inputs,
     reference_interface     = reference_interface,
     calib_target1_name      = calib_target1_name,
     calib_target1_value     = calib_target1_value,
     calib_target2_name      = calib_target2_name,
-    calib_target2_value     = calib_target2_value
+    calib_target2_value     = calib_target2_value,
+    nsece_year              = nsece_year
   ))
 }
 
@@ -238,16 +266,17 @@ print_usage <- function() {
   cat('                              Prior run must cover all years in the current runscript\n')
   cat('  --base-year-interface, -B   [Deprecated] Now ignored - base year data read from estimation\n')
   cat('                              Use --calibration-interface (-C) instead\n')
-  cat('  --use-cached-etrs, -c       Use cached ETR lookup tables instead of Tax-Simulator data\n')
-  cat('                              Useful when Tax-Simulator data is not available\n')
-  cat('  --use-cached-donors, -d     Use cached donor pool instead of rebuilding from Tax-Simulator\n')
-  cat('                              Default: always rebuild. Cache must exist or will fail loudly\n')
+  cat('  --output-root <path>        Folder for run outputs (default: roots$output in\n')
+  cat('                              config/default_paths.yaml). -N, -A, -C, -b, -R look here too\n')
+  cat('  --tax-shells-dir <path>     Folder of precalculated taxes, with 2019/ and 2024/ subfolders\n')
+  cat('                              (default: Tax-Shells in config/default_paths.yaml)\n')
   cat('  --calib-sample, -a          Percentage of ACS sample for calibration (1-100, default: 100)\n')
   cat('                              Controls sample size for processing + calibration phases\n')
   cat('  --sim-sample                Percentage of ACS sample for simulation (1-100, default: 100)\n')
   cat('                              Must be <= --calib-sample. Sub-samples from calibration data\n')
   cat('  --setup-only                Run processing + calibration only, skip simulation\n')
   cat('                              Useful for verifying setup before launching simulation jobs\n')
+  cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')
@@ -261,19 +290,27 @@ print_usage <- function() {
   cat('  --slurm-year-index <N>      1-based index into years vector (maps to SLURM_ARRAY_TASK_ID)\n')
   cat('                              Required when --slurm-phase is year\n')
   cat('  --fiscal-npv, -f            Enable fiscal NPV and child earnings calculations\n')
-  cat('                              Requires Tax-Simulator data (tax_units files)\n')
+  cat('                              Requires Tax-Simulator-Full-MTR data (tax_units files)\n')
   cat('  --calib-target1-name <name> First calibration target elasticity (default: part_cost)\n')
   cat('                              Valid: part_wage, part_cost, paid_cost, hours_income\n')
   cat('  --calib-target1-value <val> Value for first target (default: from constants.R)\n')
   cat('  --calib-target2-name <name> Second calibration target elasticity (default: hours_income)\n')
   cat('                              Valid: part_wage, part_cost, paid_cost, hours_income\n')
   cat('  --calib-target2-value <val> Value for second target (default: -0.05 for hours_income)\n')
+  cat('  --nsece-year <year>         NSECE survey year to calibrate on (default: 2019)\n')
+  cat('                              2019 pairs with the 2019 ACS; 2024 pairs with the 2024 ACS.\n')
+  cat('                              The ACS year is the model base year (dollars, growth, taxes).\n')
+  cat('                              Pass the same value when reusing a run with -N, -A, or -C\n')
   cat('  --reference, -R             Timestamp of a prior run to compare against (regression deltas)\n')
   cat('                              Produces regression.csv per common scenario in totals/\n')
   cat('  --no-price-wedge            Disable price wedge heterogeneity (set all wedges to 1.0)\n')
   cat('                              Useful for testing or isolating price heterogeneity effects\n')
+  cat('  --no-stanford-multipliers   Drop Stanford labor-cost multipliers (on by default: wage x1.25\n')
+  cat('                              at centers, x1.1 home-based helpers, x0.8 home-based owners)\n')
   cat('  --no-employment-targeting   Disable employment targeting in equilibrium solver\n')
   cat('                              Skips solving for employment-shift deltas\n')
+  cat('  --allow-old-tax-inputs      Run with tax shells and crosswalks older than John Iselin\'s\n')
+  cat('                              newest income run (warns instead of stopping)\n')
   cat('  --help, -h                  Show this help message\n')
   cat('\n')
   cat('Examples:\n')
@@ -284,9 +321,7 @@ print_usage <- function() {
   cat('  Rscript src/main.R -r test -N 202509091920 -A 202509091920  # Reuse NSECE+ACS, run fresh calibration\n')
   cat('  Rscript src/main.R -r test -N 202509091920 -C 202509091920  # Reuse all with explicit NSECE\n')
   cat('  Rscript src/main.R -r test -C 202509091920 -b 202509091920  # Also reuse converged baseline\n')
-  cat('  Rscript src/main.R -r test -c  # Use cached ETRs\n')
-  cat('  Rscript src/main.R -r test -d  # Use cached donor pool (must exist)\n')
-  cat('  Rscript src/main.R -r test -a 10  # Use 10% of ACS for calibration\n')
+  cat('  Rscript src/main.R -r test -A 202509091920 --sim-sample 1  # Quick test on a 100% ACS interface\n')
   cat('  Rscript src/main.R -r test --sim-sample 10  # 100% calibration, 10% simulation\n')
   cat('  Rscript src/main.R -r test --setup-only  # Run processing + calibration only\n')
   cat('  Rscript src/main.R -r test --slurm-phase setup --slurm-scratch slurm/scratch/test\n')
@@ -334,6 +369,28 @@ resolve_interface_hierarchy <- function(nsece_interface, acs_interface, calibrat
 
 
 
+get_dependency_paths <- function() {
+
+  #----------------------------------------------------------------------------
+  # Full path of every data dependency in config/default_paths.yaml. The
+  # --tax-shells-dir override, if any, is stored in default_paths so that
+  # SLURM year jobs (which restore default_paths) read the same folder.
+  #
+  # Params: none (uses default_paths)
+  #
+  # Returns: (list) Named list of paths
+  #----------------------------------------------------------------------------
+
+  paths <- default_paths$dependencies %>%
+    map(.f = ~ file.path(default_paths$roots$input, .x))
+  if (!is.null(default_paths$tax_shells_dir)) {
+    paths$`Tax-Shells` <- default_paths$tax_shells_dir
+  }
+  paths
+}
+
+
+
 get_estimation_info <- function() {
 
   #----------------------------------------------------------------------------
@@ -347,8 +404,7 @@ get_estimation_info <- function() {
   estimation_info <- list()
 
   # Create data dependency paths
-  estimation_info$paths = default_paths$dependencies %>%
-    map(.f = ~ file.path(default_paths$roots$input, .x))
+  estimation_info$paths = get_dependency_paths()
 
   # Create estimation output paths
   estimation_info$paths$output = file.path(output_root, 'estimation')
@@ -391,9 +447,7 @@ get_scenario_info <- function(scenario_id) {
   scenario_info$years = years[1]:years[2]
 
   # Create data dependency paths
-  scenario_info$paths = list()
-  scenario_info$paths = default_paths$dependencies %>%
-    map(.f = ~ file.path(default_paths$roots$input, .x))
+  scenario_info$paths = get_dependency_paths()
 
   # Create output paths (under simulation/ subdirectory)
   scenario_info$paths$output = file.path(output_root, 'simulation', scenario_id)
@@ -409,17 +463,17 @@ get_scenario_info <- function(scenario_id) {
     dir.create(file.path(scenario_info$paths$output, 'totals', 'deltas'), showWarnings = F)
   }
 
-  # Add runtime options
-  scenario_info$options = list(
-    use_cached_etrs = if (exists('use_cached_etrs')) use_cached_etrs else FALSE,
-    use_cached_donors = if (exists('use_cached_donors')) use_cached_donors else FALSE
-  )
-
   # Equilibrium solver functions
   scenario_info$equilibrium = list(
     policy_demand = scenario_info$policy_demand,
     policy_supply = scenario_info$policy_supply
   )
+
+  # Tax credit policies (optional runscript columns; blank = current law)
+  for (column in c('policy_ctc', 'policy_eitc', 'policy_cdctc', 'policy_tax')) {
+    name <- scenario_info[[column]]
+    if (is.null(name) || is.na(name) || name == '') scenario_info[[column]] <- 'baseline'
+  }
 
   # Load wage floor configuration
   wage_floor_name <- scenario_info$wage_floor
@@ -464,6 +518,15 @@ get_scenario_info <- function(scenario_id) {
         covered_sectors = es_config$covered_sectors
       )
     } else {
+      # Dollar subsidy must name its dollar year -- 3b, 3c, slurm.R grow it by
+      # hourly wages from base_year to each simulation year. Old silent default
+      # (2019) misreads a subsidy written in 2024 dollars on 2024 data
+      # (Anna, 2026-12-08)
+      if (is.null(es_config$base_year) || !is.numeric(es_config$base_year) ||
+          length(es_config$base_year) != 1) {
+        stop('Employer subsidy ', es_config_path, ' is a dollar subsidy with no base_year. ',
+             'Add base_year: <year> (the year its dollar amounts are in), for example base_year: 2024.')
+      }
       scenario_info$employer_subsidy_config <- list(
         enabled         = TRUE,
         type            = 'dollar',
@@ -544,18 +607,19 @@ save_run_metadata <- function() {
     acs_interface            = null_or_val(acs_interface),
     calibration_interface    = null_or_val(calibration_interface),
     baseline_interface       = null_or_val(exist_or_default('baseline_interface', NULL)),
-    use_cached_etrs          = use_cached_etrs,
-    use_cached_donors        = use_cached_donors,
     calib_sample             = calib_sample,
     sim_sample               = sim_sample,
     n_draws_per_record       = exist_or_default('n_draws_per_record', 10),
     seed_offset              = exist_or_default('seed_offset', 0),
-    acs_base_year            = '2019 (fixed for alpha matrix matching)',
+    nsece_year               = exist_or_default('nsece_year', DEFAULT_NSECE_YEAR),
+    acs_base_year            = paste(acs_base_year, '(ACS year paired with the NSECE year; model base year)'),
     slurm_phase              = null_or_val(slurm_phase),
     slurm_scratch_dir        = null_or_val(slurm_scratch_dir),
     slurm_year_index         = null_or_val(slurm_year_index),
     fiscal_npv               = fiscal_npv,
     disable_price_wedge      = exist_or_default('disable_price_wedge', FALSE),
+    disable_stanford_multipliers  = exist_or_default('disable_stanford_multipliers', FALSE),
+    allow_old_tax_inputs     = exist_or_default('allow_old_tax_inputs', FALSE),
     calib_target1_name       = exist_or_default('calib_target1_name', 'part_cost'),
     calib_target1_value      = if (exists('calib_target1_value') && !is.null(calib_target1_value)) calib_target1_value else 'default',
     calib_target2_name       = exist_or_default('calib_target2_name', 'hours_income'),
@@ -569,9 +633,7 @@ save_run_metadata <- function() {
     paste('  ', 'input root', ':', default_paths$roots$input),
     paste('  ', 'output root', ':', default_paths$roots$output),
     sapply(names(default_paths$dependencies), function(dep) {
-      full_path <- file.path(default_paths$roots$input,
-                             default_paths$dependencies[[dep]]) %>%
-        gsub('//', '/', .)
+      full_path <- gsub('//', '/', get_dependency_paths()[[dep]])
       paste('  ', dep, ':', full_path)
     })
   )
@@ -620,15 +682,34 @@ source('./src/shared_functions/constants.R')
 if (!interactive()) {
   args <- parse_args()
   list2env(args, envir = environment())
-  acs_base_year <- 2019  # Fixed for alpha matrix matching
+}
+
+# ACS base year: the ACS year paired with the NSECE survey year (2019 -> 2019,
+# 2024 -> 2024; see NSECE_ACS_YEAR_PAIRS in constants.R)
+if (!exists('nsece_year') || is.null(nsece_year)) nsece_year <- DEFAULT_NSECE_YEAR
+acs_base_year <- unname(NSECE_ACS_YEAR_PAIRS[as.character(nsece_year)])
+if (is.na(acs_base_year)) {
+  stop('No ACS year is paired with NSECE year ', nsece_year, '. Add it to NSECE_ACS_YEAR_PAIRS in constants.R.')
 }
 
 # Read runscript
 runscript <- file.path('./config/runscripts/', paste0(runscript_id, '.csv')) %>%
   read_csv(show_col_types = F)
 
-# Instantiate global file roots
+# Instantiate global file roots; command-line overrides go into default_paths so
+# SLURM year and finalize jobs inherit them
 default_paths <- read_yaml('./config/default_paths.yaml')
+if (exists('output_root_dir') && !is.null(output_root_dir)) {
+  default_paths$roots$output <- normalizePath(output_root_dir, mustWork = TRUE)
+}
+if (exists('tax_shells_dir') && !is.null(tax_shells_dir)) {
+  if (!dir.exists(tax_shells_dir)) {
+    stop('--tax-shells-dir: no folder ', tax_shells_dir, '\n',
+         '  Point it at a finished set of tax shells (folder with 2019/ and 2024/ subfolders), or build one: ',
+         'src/tax_shells/README.md.')
+  }
+  default_paths$tax_shells_dir <- normalizePath(tax_shells_dir, mustWork = TRUE)
+}
 
 # Make seed_offset globally accessible for simulation
 seed_offset <<- if (exists('seed_offset')) seed_offset else 0
@@ -639,7 +720,24 @@ if (seed_offset != 0) {
   time_stamp <- paste0(time_stamp, '_seed', seed_offset)
 }
 output_root <- file.path(default_paths$roots$output, time_stamp)
-dir.create(output_root, recursive = T)
 
-# Save run metadata (command line args and runscript) for reproducibility
-save_run_metadata()
+# Save run metadata (command line args and runscript) for reproducibility.
+# SLURM year and finalize jobs write into the setup job's folder
+# (restore_globals_from_config()), so they create none of their own
+if (is.null(slurm_phase) || slurm_phase == 'setup') {
+  # Two runs started in the same minute: the second takes the next free name.
+  # dir.create() reports whether it made the folder, so only one run gets each
+  base_stamp <- time_stamp
+  run_number <- 1
+  dir.create(default_paths$roots$output, recursive = TRUE, showWarnings = FALSE)
+  while (!dir.create(output_root, showWarnings = FALSE)) {
+    run_number <- run_number + 1
+    if (run_number > 50) {
+      stop('Cannot create an output folder like ', output_root, '. Check that roots$output in ',
+           'config/default_paths.yaml (or --output-root) is writable.')
+    }
+    time_stamp  <- paste0(base_stamp, '_', run_number)
+    output_root <- file.path(default_paths$roots$output, time_stamp)
+  }
+  save_run_metadata()
+}

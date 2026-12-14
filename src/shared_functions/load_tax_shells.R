@@ -1,0 +1,137 @@
+get_tax_shell_dir <- function(base_year = acs_base_year) {
+
+  #----------------------------------------------------------------------------
+  # Folder of precalculated taxes (tax shells) for one ACS base year.
+  #
+  # Params:
+  #   - base_year (int): ACS year of the interface, 2019 or 2024
+  #
+  # Returns: (chr) path
+  #----------------------------------------------------------------------------
+
+  file.path(get_dependency_paths()$`Tax-Shells`, base_year)
+}
+
+
+
+read_shell_manifest <- function(shell_dir) {
+
+  #----------------------------------------------------------------------------
+  # Reads a tax-shell folder's manifest: what the shells were built from.
+  #
+  # Params:
+  #   - shell_dir (chr): Tax-shell folder of one base year
+  #
+  # Returns: (list) manifest; $shell_id names this build
+  #----------------------------------------------------------------------------
+
+  path <- file.path(shell_dir, 'manifest.json')
+  if (!file.exists(path)) {
+    stop('No tax shells in ', shell_dir, '\n',
+         'Build them (src/tax_shells/README.md) or point --tax-shells-dir at a finished set ',
+         '(folder with 2019/ and 2024/ subfolders).')
+  }
+  read_yaml(path)
+}
+
+
+
+validate_tax_shells <- function(data_dir, base_year, demand_params_path = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Stops a run whose ACS interface or calibration does not belong to the tax
+  # shells. The shells hold each parent unit's taxes at the earnings 1b gave it
+  # in one ACS interface, so another interface (a different sample, another 1b
+  # run) has different parent units or earnings.
+  #
+  # Params:
+  #   - data_dir (chr): Run's estimation/data folder
+  #   - base_year (int): ACS base year
+  #   - demand_params_path (chr): demand_params YAML to check too, or NULL
+  #
+  # Returns: (chr) the shells' id, invisibly
+  #----------------------------------------------------------------------------
+
+  shell_dir <- get_tax_shell_dir(base_year)
+  manifest  <- read_shell_manifest(shell_dir)
+
+  states_path <- file.path(data_dir, paste0('acs_tax_states_', base_year, '.csv'))
+  found <- if (file.exists(states_path)) unname(tools::md5sum(states_path)) else 'missing'
+  if (found != manifest$interface$md5) {
+    stop('This run\'s ACS data are not the data the tax shells were built on.\n',
+         '  Tax shells: ', shell_dir, ' (', manifest$shell_id, ')\n',
+         '  built on ACS interface ', manifest$interface$run, '\n',
+         '  This run\'s ', basename(states_path), ' has fingerprint ', found, ', shells expect ',
+         manifest$interface$md5, '\n',
+         '  Reuse that interface with -A or -C (a smaller test: add --sim-sample 1, not -a 1),\n',
+         '  or rebuild the shells on this one (src/tax_shells/README.md).')
+  }
+
+  if (!is.null(demand_params_path)) {
+    stamp <- read_yaml(demand_params_path)$tax_shells
+    if (is.null(stamp) || stamp != manifest$shell_id) {
+      stop('Demand parameters were calibrated on other taxes.\n',
+           '  ', demand_params_path, ': ', stamp %||% 'no tax-shell stamp (calibrated before tax shells)', '\n',
+           '  Tax shells now: ', manifest$shell_id, ' (', shell_dir, ')\n',
+           '  Recalibrate: reuse the ACS interface with -A instead of -C.')
+    }
+  }
+
+  cat('Tax shells:', manifest$shell_id, 'in', shell_dir, '\n')
+  invisible(manifest$shell_id)
+}
+
+
+
+write_shell_record <- function(shell_id) {
+
+  #----------------------------------------------------------------------------
+  # Records the tax shells a run used in its metadata folder, where
+  # --baseline-interface reuse checks them.
+  #
+  # Params:
+  #   - shell_id (chr): validate_tax_shells()
+  #
+  # Returns: nothing (side effects only)
+  #----------------------------------------------------------------------------
+
+  dir.create(file.path(output_root, 'metadata'), showWarnings = FALSE)
+  write_yaml(list(shell_id = shell_id, folder = get_tax_shell_dir()),
+             file.path(output_root, 'metadata', 'tax_shells.yaml'))
+}
+
+
+
+load_tax_shells <- function(shell_dir, year) {
+
+  #----------------------------------------------------------------------------
+  # One simulation year's precalculated taxes.
+  #
+  # Params:
+  #   - shell_dir (chr): Tax-shell folder of one base year
+  #   - year (int): Simulation year
+  #
+  # Returns: (list) shells -- one row per parent unit, return slot, work state;
+  #   child_slots -- return slot claiming each child; credit_params -- year's
+  #   credit law; agi_stats -- population AGI median, percentiles
+  #----------------------------------------------------------------------------
+
+  shell_path <- file.path(shell_dir, paste0('shells_', year, '.parquet'))
+  if (!file.exists(shell_path)) {
+    stop('No tax shells for ', year, ': ', shell_path, '\n',
+         'Build that year (src/tax_shells/README.md) or change the runscript\'s years.')
+  }
+
+  # Not named year: data.table would read it as the column
+  target_year <- as.integer(year)
+  agi_stats <- fread(file.path(shell_dir, 'population_agi_stats.csv'))
+  agi_stats <- agi_stats[agi_stats$year == target_year, ]
+  if (nrow(agi_stats) != 1) stop('population_agi_stats.csv has no row for ', year, ': ', shell_dir)
+
+  list(
+    shells        = as.data.table(read_parquet(shell_path)),
+    child_slots   = as.data.table(read_parquet(file.path(shell_dir, 'child_slots.parquet'))),
+    credit_params = load_credit_params(shell_dir, year),
+    agi_stats     = agi_stats
+  )
+}

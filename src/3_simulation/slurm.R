@@ -41,6 +41,11 @@ restore_globals_from_config <- function(run_config) {
                'default_paths', 'random_seed_base', 'seed_offset')) {
     assign(nm, run_config[[nm]], envir = .GlobalEnv)
   }
+
+  # Base year and NSECE year (configs saved before these were recorded
+  # default to the 2019 calibration)
+  assign('acs_base_year', run_config$acs_base_year %||% 2019, envir = .GlobalEnv)
+  assign('nsece_year', run_config$nsece_year %||% 2019, envir = .GlobalEnv)
 }
 
 
@@ -79,6 +84,7 @@ slurm_setup_simulation <- function(scratch_dir) {
     cached_price_wedge   = sim_ctx$cached_price_wedge,
     n_draws_per_record   = n_draws_per_record,
     aging_base_year      = acs_base_year,
+    tax_shell_id         = sim_ctx$tax_shell_id,
     random_seed_base     = random_seed_base,
     seed_offset          = seed_offset,
     sim_sample           = sim_sample,
@@ -101,15 +107,16 @@ slurm_setup_simulation <- function(scratch_dir) {
     random_seed_base   = random_seed_base,
     seed_offset        = seed_offset,
     fiscal_npv         = if (exists('fiscal_npv')) fiscal_npv else FALSE,
-    acs_base_year      = acs_base_year
+    acs_base_year      = acs_base_year,
+    nsece_year         = nsece_year
   )
 
   # Create scratch directory structure
   dir.create(scratch_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(file.path(scratch_dir, 'year_results'), showWarnings = FALSE)
 
-  # Save to disk
-  saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'))
+  # Save scratch handoff files uncompressed for faster setup and worker load
+  saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'), compress = FALSE)
   saveRDS(run_config, file.path(scratch_dir, 'run_config.rds'))
 
   cat('\nSLURM setup complete.\n')
@@ -161,9 +168,9 @@ slurm_run_year <- function(scratch_dir, year_index) {
   # Run the year
   result <- run_year_standalone(year, parallel_ctx, scratch_dir)
 
-  # Save result to scratch dir
+  # Save year result uncompressed to scratch (read once by finalize)
   result_path <- file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
-  saveRDS(result, result_path)
+  saveRDS(result, result_path, compress = FALSE)
 
   cat('\nSLURM year phase complete.\n')
   cat('  Year:', year, '\n')
@@ -269,18 +276,18 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
     macro_projections  = ctx$macro_projections,
     base_supply_params = ctx$base_supply_params,
     base_demand_params = ctx$base_demand_params,
-    baseline_info      = baseline_info,
     cached_price_wedge = ctx$cached_price_wedge,
     year               = year,
     aging_base_year    = ctx$aging_base_year,
-    seed_offset        = seed_offset
+    seed_offset        = seed_offset,
+    tax_shell_id       = ctx$tax_shell_id
   )
   supply_params     <- yc$supply_params
   demand_params     <- yc$demand_params
   parent_units_list <- yc$parent_units_list
   year_seed         <- yc$year_seed
-  donor_pool        <- yc$donor_pool
-  tax_sim_path      <- yc$tax_sim_path
+  credit_params        <- yc$credit_params
+  population_agi_stats <- yc$population_agi_stats
   aged_spm                 <- yc$aged_spm
   aged_spm_parent_earnings <- yc$aged_spm_parent_earnings
   median_income_lookup     <- yc$median_income_lookup
@@ -307,7 +314,7 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   target_emp_rates <- NULL
   if (employment_targeting_enabled) {
     baseline_emp_rates_2019 <- compute_baseline_employment_rates(parent_units_list)
-    demand_base_year <- as.integer(demand_params$year %||% 2019)
+    demand_base_year <- as.integer(demand_params$calibration_year %||% 2019)
 
     growth_factor <- get_employment_rate_growth_factor(
       macro_projections = ctx$macro_projections,
@@ -340,7 +347,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       cpi_chain_factor_2026 = cpi_chain_factor_2026,
       n_draws_per_record    = ctx$n_draws_per_record,
       wage_growth_factor_2019 = wage_growth_factor_2019,
-      wage_growth_factor_2026 = wage_growth_factor_2026
+      wage_growth_factor_2026 = wage_growth_factor_2026,
+      policies                = load_scenario_policies(baseline_info, credit_params)
     )
 
     # Port the source run's baseline outputs (record-level parent units,
@@ -361,7 +369,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       n_draws_per_record = ctx$n_draws_per_record,
       year_seed          = year_seed,
       macro_projections  = ctx$macro_projections,
-      target_employment_rates = target_emp_rates
+      target_employment_rates = target_emp_rates,
+      credit_params      = credit_params
     )
   }
 
@@ -370,8 +379,11 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   if (!use_baseline_interface &&
       baseline_result$converged && employment_targeting_enabled &&
       !is.null(baseline_result$employment_shifts) && !is.null(target_emp_rates)) {
-    do_demand_policy <- load_demand_policy(baseline_info$equilibrium$policy_demand)
-    do_cdctc_policy <- load_cdctc_policy(baseline_info$policy_cdctc %||% 'baseline')
+    baseline_policies <- load_scenario_policies(baseline_info, credit_params)
+    diag_units <- Map(function(pu_name, n_children) {
+      apply_tax_policies(parent_units_list[[pu_name]], baseline_policies, n_children, year)
+    }, PARENT_UNIT_NAMES, PARENT_UNIT_N_CHILDREN)
+    names(diag_units) <- PARENT_UNIT_NAMES
 
     eq_output_dir <- file.path(baseline_info$paths$output, 'models', 'equilibrium')
     dir.create(eq_output_dir, showWarnings = FALSE, recursive = TRUE)
@@ -381,11 +393,10 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       achieved_rates[g] <- compute_group_employment_rate(
         P = baseline_result$prices,
         group = g,
-        parent_units_list = parent_units_list,
+        parent_units_list = diag_units,
         demand_params = demand_params,
         employment_shifts = baseline_result$employment_shifts,
-        policy_demand = do_demand_policy,
-        policy_cdctc = do_cdctc_policy,
+        policies = baseline_policies,
         cpi_growth_factor = supply_params$cpi_factor
       )
     }
@@ -427,12 +438,24 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
 
   counterfactual_results <- list()
 
+  # Baseline net-income matrix at baseline prices (used by distributional EV;
+  # built once here before baseline parent units go to disk)
+  runs_distributional <- vapply(counterfactual_ids, function(id) {
+    isTRUE(ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
+  }, logical(1))
+  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
+    compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
+                                 baseline_result$prices, year, demand_params, supply_params$cpi_factor,
+                                 net_income_only = TRUE)
+  }
+
   # B2: Write baseline parent_units to disk before counterfactual (~2-3GB + fragmentation relief)
   baseline_pu_path <- NULL
   if (!is.null(scratch_dir) && length(counterfactual_ids) > 0) {
     baseline_pu_path <- file.path(scratch_dir, 'year_results',
                                    paste0('baseline_pu_', year, '.rds'))
-    saveRDS(baseline_result$parent_units, baseline_pu_path)
+    # Not compressed: read once per counterfactual, then deleted
+    saveRDS(baseline_result$parent_units, baseline_pu_path, compress = FALSE)
     baseline_result$parent_units <- NULL
 
     # B3: Strip unnecessary fields from baseline_result
@@ -443,11 +466,9 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
     baseline_result$target_delta <- NULL
     baseline_result$value <- NULL
     baseline_result$max_abs_delta_gap_paid <- NULL
-    gc()
   }
 
   for (scenario_id in counterfactual_ids) {
-    gc()
     counterfactual_results[[scenario_id]] <- run_counterfactual_standalone(
       scenario_id              = scenario_id,
       scenario_info            = counterfactual_infos[[scenario_id]],
@@ -459,7 +480,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       baseline_summaries       = baseline_summaries,
       aged_spm                 = aged_spm,
       aged_spm_parent_earnings = aged_spm_parent_earnings,
-      tax_sim_path             = tax_sim_path,
+      credit_params            = credit_params,
+      population_agi_stats     = population_agi_stats,
       n_draws_per_record       = ctx$n_draws_per_record,
       year_seed                = year_seed,
       years_to_run             = ctx$years_to_run,
@@ -469,9 +491,11 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       macro_projections        = ctx$macro_projections,
       target_employment_rates  = target_emp_rates,
       baseline_employment_shifts = baseline_result$employment_shifts,
-      run_fiscal_npv           = run_fiscal_npv
+      run_fiscal_npv           = run_fiscal_npv,
+      baseline_pc_list         = baseline_pc_list
     )
   }
+  rm(baseline_pc_list)
 
   # Clean up temporary baseline parent_units file
   if (!is.null(baseline_pu_path) && file.exists(baseline_pu_path)) {
@@ -493,18 +517,20 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
                                           parent_units_list, baseline_result,
                                           baseline_summaries,
                                           aged_spm, aged_spm_parent_earnings,
-                                          tax_sim_path, n_draws_per_record,
+                                          credit_params, population_agi_stats,
+                                          n_draws_per_record,
                                           year_seed, years_to_run,
                                           pu_spm_xwalk = NULL,
                                           baseline_pu_path = NULL,
                                           baseline_info, macro_projections,
                                           target_employment_rates = NULL,
                                           baseline_employment_shifts = NULL,
-                                          run_fiscal_npv = FALSE) {
+                                          run_fiscal_npv = FALSE,
+                                          baseline_pc_list = NULL) {
 
   #----------------------------------------------------------------------------
   # Processes a single counterfactual scenario as a pure function for parallel
-  # execution. Computes mechanical fiscal effects, runs equilibrium, and
+  # execution. Runs equilibrium, computes mechanical fiscal effects, and
   # aggregates allocation, employment, fiscal, child earnings, distributional,
   # and poverty results.
   #
@@ -520,7 +546,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   #   - baseline_summaries (list): Aggregated baseline summary tibbles
   #   - aged_spm (df): Aged SPM unit data for poverty calculations
   #   - aged_spm_parent_earnings (df): Parent earnings linked to SPM units
-  #   - tax_sim_path (chr): Path to tax simulator output
+  #   - credit_params (list): Year's credit law (load_tax_shells())
+  #   - population_agi_stats (df): Population AGI percentiles (load_tax_shells())
   #   - n_draws_per_record (int): Number of Gumbel draws per household record
   #   - year_seed (int): Random seed for this year
   #   - years_to_run (int vec): Full vector of simulation years
@@ -532,6 +559,9 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   #   - target_employment_rates (num vec): Target employment rates by group
   #   - baseline_employment_shifts (list): Employment shifts from baseline
   #   - run_fiscal_npv (logical): Whether to compute fiscal NPV
+  #   - baseline_pc_list (list): Baseline rules at baseline prices
+  #       (compute_household_components()); NULL when no counterfactual runs
+  #       distributional impact this year
   #
   # Returns: (list) Named list of result summary tibbles including allocation,
   #   employment, fiscal_cost, mechanical_fiscal, child_earnings, distributional,
@@ -539,13 +569,7 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   #----------------------------------------------------------------------------
 
   cat('\n  --- Counterfactual:', scenario_id, '---\n')
-
-  # Load baseline parent_units from disk if offloaded (B2 memory optimization)
-  baseline_pu_loaded <- FALSE
-  if (is.null(baseline_result$parent_units) && !is.null(baseline_pu_path)) {
-    baseline_result$parent_units <- readRDS(baseline_pu_path)
-    baseline_pu_loaded <- TRUE
-  }
+  policies <- load_scenario_policies(scenario_info, credit_params)
 
   result_summaries <- list(
     converged                    = FALSE,
@@ -569,7 +593,42 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   distributional_year <- years_to_run[dist_idx]
   is_distributional_year <- (year == distributional_year)
 
-  # Compute MECHANICAL effect first
+  # Run full equilibrium (use INITIAL_PRICES - no warm-starting in parallel)
+  result <- run_scenario(
+    scenario_info      = scenario_info,
+    supply_params      = supply_params,
+    demand_params      = demand_params,
+    parent_units_list  = parent_units_list,
+    year               = year,
+    initial_prices     = if (baseline_result$converged && !is.null(baseline_result$prices)) baseline_result$prices else INITIAL_PRICES,
+    n_draws_per_record = n_draws_per_record,
+    year_seed          = year_seed,
+    macro_projections  = macro_projections,
+    target_employment_rates = target_employment_rates,
+    baseline_employment_shifts = baseline_employment_shifts,
+    credit_params      = credit_params,
+    solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices
+  )
+
+  result_summaries$converged <- result$converged
+
+  # Load baseline parent_units from disk if offloaded (B2 memory optimization).
+  # Nothing before this point reads them, so they stay on disk during the solve
+  baseline_pu_loaded <- FALSE
+  if (is.null(baseline_result$parent_units) && !is.null(baseline_pu_path)) {
+    baseline_result$parent_units <- readRDS(baseline_pu_path)
+    baseline_pu_loaded <- TRUE
+  }
+
+  # Scenario's rules at baseline prices, on one copy of each household.
+  # Shared by the mechanical, distributional and poverty accounting, and
+  # built after the solve so it is not held in memory during it
+  mech_pc_list <- if (baseline_result$converged) {
+    compute_household_components(baseline_result, policies, baseline_result$prices,
+                                 year, demand_params, supply_params$cpi_factor)
+  }
+
+  # MECHANICAL effect (policy cost with no behavioral response)
   if (baseline_result$converged) {
     if (isTRUE(scenario_info$employer_subsidy_config$enabled)) {
       config <- scenario_info$employer_subsidy_config
@@ -592,36 +651,14 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
 
     mechanical_effect <- compute_mechanical_fiscal_effect(
       baseline_result       = baseline_result,
-      policy_demand_file    = scenario_info$equilibrium$policy_demand,
+      mech_pc_list          = mech_pc_list,
       policy_supply_file    = scenario_info$equilibrium$policy_supply,
       year                  = year,
-      policy_cdctc_file     = scenario_info$policy_cdctc %||% 'baseline',
-      policy_tax_file       = scenario_info$policy_tax %||% 'baseline',
-      policy_transfer_file  = scenario_info$policy_transfer %||% 'baseline',
-      employer_subsidy_rate = employer_subsidy_rate,
-      demand_params         = demand_params,
-      cpi_growth_factor     = supply_params$cpi_factor
+      employer_subsidy_rate = employer_subsidy_rate
     )
 
     result_summaries$mechanical_fiscal <- mechanical_effect
   }
-
-  # Run full equilibrium (use INITIAL_PRICES - no warm-starting in parallel)
-  result <- run_scenario(
-    scenario_info      = scenario_info,
-    supply_params      = supply_params,
-    demand_params      = demand_params,
-    parent_units_list  = parent_units_list,
-    year               = year,
-    initial_prices     = if (baseline_result$converged && !is.null(baseline_result$prices)) baseline_result$prices else INITIAL_PRICES,
-    n_draws_per_record = n_draws_per_record,
-    year_seed          = year_seed,
-    macro_projections  = macro_projections,
-    target_employment_rates = target_employment_rates,
-    baseline_employment_shifts = baseline_employment_shifts
-  )
-
-  result_summaries$converged <- result$converged
 
   # Aggregate scenario results
   scenario_allocation <- aggregate_year_allocation(result, year)
@@ -675,13 +712,11 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     distributional_impact <- aggregate_year_distributional_impact(
       baseline_result    = baseline_result,
       policy_result      = result,
-      policy_demand_file = scenario_info$equilibrium$policy_demand,
-      policy_supply_file = scenario_info$equilibrium$policy_supply,
-      policy_cdctc_file  = scenario_info$policy_cdctc %||% 'baseline',
-      policy_tax_file    = scenario_info$policy_tax %||% 'baseline',
-      policy_transfer_file = scenario_info$policy_transfer %||% 'baseline',
+      policies           = policies,
       year               = year,
-      tax_sim_path       = tax_sim_path,
+      population_agi_stats = population_agi_stats,
+      mech_pc_list       = mech_pc_list,
+      baseline_pc_list   = baseline_pc_list,
       demand_params      = demand_params,
       cpi_growth_factor  = supply_params$cpi_factor
     )
@@ -706,16 +741,11 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
       poverty_impact <- aggregate_year_poverty_impact(
         baseline_result        = baseline_result,
         policy_result          = result,
-        policy_demand_file     = scenario_info$equilibrium$policy_demand,
-        policy_cdctc_file      = scenario_info$policy_cdctc %||% 'baseline',
-        policy_tax_file        = scenario_info$policy_tax %||% 'baseline',
-        policy_transfer_file   = scenario_info$policy_transfer %||% 'baseline',
+        mech_pc_list           = mech_pc_list,
         year                   = year,
         aged_spm               = aged_spm,
         pu_spm_xwalk           = pu_spm_xwalk,
-        spm_parent_earnings    = aged_spm_parent_earnings,
-        demand_params          = demand_params,
-        cpi_growth_factor      = supply_params$cpi_factor
+        spm_parent_earnings    = aged_spm_parent_earnings
       )
 
       if (nrow(poverty_impact) > 0) {
@@ -739,9 +769,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     baseline_result$parent_units <- NULL
   }
 
-  # Free full scenario result to reduce heap fragmentation between counterfactuals
-  rm(result)
-  gc()
+  # Free full scenario result and budget matrices before next counterfactual
+  rm(result, mech_pc_list)
 
   result_summaries
 }

@@ -1,9 +1,9 @@
 prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_params,
-                                  base_demand_params, baseline_info, cached_price_wedge,
-                                  year, aging_base_year, seed_offset) {
+                                  base_demand_params, cached_price_wedge,
+                                  year, aging_base_year, seed_offset, tax_shell_id = NULL) {
 
   #----------------------------------------------------------------------------
-  # Prepares all year-level data: age microdata, growth factors, tax params,
+  # Prepares all year-level data: age microdata, growth factors, taxes,
   # parent units, simulation variables. Shared by 3b and slurm year handlers.
   #
   # Params:
@@ -11,14 +11,14 @@ prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_par
   #   - macro_projections (df): Macro projection table
   #   - base_supply_params (list): Base supply-side parameters
   #   - base_demand_params (list): Base demand-side parameters
-  #   - baseline_info (list): Baseline scenario info (paths, options, law)
   #   - cached_price_wedge (df): Pre-computed price wedge cache
   #   - year (int): Simulation year
   #   - aging_base_year (int): Base year for aging microdata
   #   - seed_offset (int): Seed offset for random number generation
+  #   - tax_shell_id (chr): Tax shells the run was set up with; NULL = unchecked
   #
   # Returns: (list) supply_params, demand_params, parent_units_list,
-  #   donor_pool, tax_sim_path, aged_spm, aged_spm_parent_earnings,
+  #   credit_params, population_agi_stats, aged_spm, aged_spm_parent_earnings,
   #   median_income_lookup, year_seed
   #----------------------------------------------------------------------------
 
@@ -65,18 +65,21 @@ prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_par
     }
   }
 
-  # Supply params with growth factors
+  # Supply params with growth factors. Factors run from the model base year
+  # (the ACS year, aging_base_year) to the simulation year; the '_2019' in
+  # variable and column names below means 'from the base year'.
   supply_params <- base_supply_params
-  supply_params$nominal_wage_factor <- get_hourly_wage_growth_factor(macro_projections, 2019, year)
-  supply_params$cpi_factor <- get_cpi_growth_factor(macro_projections, 2019, year)
-  cpi_chain_factor_2019 <- get_chained_cpi_growth_factor(macro_projections, 2019, year)
+  supply_params$nominal_wage_factor <- get_hourly_wage_growth_factor(macro_projections, aging_base_year, year)
+  supply_params$cpi_factor <- get_cpi_growth_factor(macro_projections, aging_base_year, year)
+  cpi_chain_factor_2019 <- get_chained_cpi_growth_factor(macro_projections, aging_base_year, year)
 
   # -- Assertions: growth factors are economically plausible ----
-  # CPI and wages grow over time. If these are <= 1.0 for years after 2019,
-  # either the wrong base year was passed, or macro_projections has bad data.
-  # (Deflation is theoretically possible but hasn't happened in the US since
-  # the Great Depression — if these fire, it's almost certainly a bug.)
-  if (year > 2019) {
+  # CPI and wages grow over time. If these are <= 1.0 for years after the
+  # base year, either the wrong base year was passed, or macro_projections
+  # has bad data. (Deflation is theoretically possible but hasn't happened
+  # in the US since the Great Depression — if these fire, it's almost
+  # certainly a bug.)
+  if (year > aging_base_year) {
     stopifnot(supply_params$cpi_factor > 1.0)
     stopifnot(supply_params$nominal_wage_factor > 1.0)
   }
@@ -85,78 +88,31 @@ prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_par
     stopifnot(supply_params$cpi_factor < 3.0)
     stopifnot(supply_params$nominal_wage_factor < 3.0)
   }
-  cpi_chain_factor_2026 <- get_chained_cpi_growth_factor(macro_projections, 2019, 2026)
+  cpi_chain_factor_2026 <- get_chained_cpi_growth_factor(macro_projections, aging_base_year, 2026)
 
   # Nominal wage growth factors for wage-indexed transfer/UBI policies
   # (same gdp_wages / agg_hours_index series that updates care worker wages)
   wage_growth_factor_2019 <- supply_params$nominal_wage_factor
-  wage_growth_factor_2026 <- get_hourly_wage_growth_factor(macro_projections, 2019, 2026)
+  wage_growth_factor_2026 <- get_hourly_wage_growth_factor(macro_projections, aging_base_year, 2026)
 
   demand_params <- base_demand_params
 
-  # Tax parameters
-  tax_sim_path <- baseline_info$paths$`Tax-Simulator`
-  use_cached_donors <- baseline_info$options$use_cached_donors
-
-  if (use_cached_donors) {
-    # -- Inlined: load_donor_pool_cache() ---
-    donor_pool_result <- {
-      cache_file <- file.path('./cache/donor_pools', paste0('donor_pool_', year, '.rds'))
-      if (file.exists(cache_file)) {
-        readRDS(cache_file)
-      } else {
-        NULL
-      }
-    }
-    if (is.null(donor_pool_result)) {
-      stop(paste0(
-        'FATAL: --use-cached-donors flag set but cache does not exist for year ', year, '.\n',
-        '       Expected cache file: ./cache/donor_pools/donor_pool_', year, '.rds\n',
-        '       Either run without --use-cached-donors to rebuild, or check cache path.'
-      ))
-    }
-    donor_pool <- donor_pool_result$donors
-    pct_thresholds <- donor_pool_result$pct_thresholds
-  } else {
-    donor_pool_result <- tax_sim_path %>%
-      file.path('static/detail', paste0(year, '.csv')) %>%
-      prepare_donor_pool(year)
-    donor_pool <- donor_pool_result$donors
-    pct_thresholds <- donor_pool_result$pct_thresholds
-    # -- Inlined: save_donor_pool_cache() ---
-    {
-      cache_dir <- './cache/donor_pools'
-      if (!dir.exists(cache_dir)) {
-        dir.create(cache_dir, recursive = TRUE)
-      }
-      cache_file <- file.path(cache_dir, paste0('donor_pool_', year, '.rds'))
-      saveRDS(donor_pool_result, cache_file)
-    }
+  # Precalculated taxes, credit law, population AGI statistics
+  shell_dir  <- get_tax_shell_dir(aging_base_year)
+  if (!is.null(tax_shell_id) && read_shell_manifest(shell_dir)$shell_id != tax_shell_id) {
+    stop('The tax shells in ', shell_dir, ' changed since this run was set up (', tax_shell_id, ' then). Start a new run.')
   }
-
-  # -- Inlined: load_emtr_thresholds() ---
-  wage_thresholds <- {
-    threshold_file <- file.path(tax_sim_path, 'static', 'supplemental',
-                                 paste0('percentiles_', year, '.csv'))
-    thresholds <- read_csv(threshold_file, show_col_types = FALSE) %>%
-      filter(year == !!year) %>%
-      select(percentile, wages)
-    thresholds
-  }
-
-  tax_max <- baseline_info$law$tax_max %>%
-    filter(year == !!year) %>%
-    pull(oasi_tax_max)
+  tax_shells <- load_tax_shells(shell_dir, year)
+  credit_params <- tax_shells$credit_params
+  # Reforms stated in 2026 dollars grow with chained CPI after 2026
+  credit_params$inflation_2026 <- max(cpi_chain_factor_2019 / cpi_chain_factor_2026, 1)
 
   # Prepare parent units
   prepared <- prepare_parent_units(
     parent_units       = aged_hh$parent_units,
     children           = aged_hh$children,
     households         = aged_hh$households,
-    donor_pool         = donor_pool,
-    pct_thresholds     = pct_thresholds,
-    wage_thresholds    = wage_thresholds,
-    tax_max            = tax_max,
+    tax_shells         = tax_shells,
     cached_price_wedge = cached_price_wedge
   )
 
@@ -194,20 +150,19 @@ prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_par
 
   # Median income thresholds
   # -- Inlined: compute_median_income_by_family_size() ---
+  # Demand-policy income tests divide unit AGI by this median (Harris,
+  # 2026-12-10, MAGI median of 2026-12-08 reverted). Median AGI of 4-person
+  # filers over all returns, from the tax shells' population_agi_stats.csv
   median_income_lookup <- {
     adjustment_factors <- c('1' = 0.52, '2' = 0.68, '3' = 0.84, '4' = 1.00, '5' = 1.16)
 
-    four_person_filers <- donor_pool %>%
-      filter(filer == 1, n_persons == 4)
-
-    mask <- !is.na(four_person_filers$agi) & !is.na(four_person_filers$weight)
-    x <- four_person_filers$agi[mask]
-    w <- four_person_filers$weight[mask]
-    ord <- order(x)
-    x <- x[ord]
-    w <- w[ord]
-    cw <- cumsum(w) / sum(w)
-    baseline_median <- x[which(cw >= 0.5)[1]]
+    baseline_median <- tax_shells$agi_stats$median_agi_4
+    if (!is.finite(baseline_median) || baseline_median <= 0) {
+      stop('Median AGI of 4-person filers missing or invalid (', format(baseline_median),
+           ') in population_agi_stats.csv: ', shell_dir)
+    }
+    cat(sprintf('  Median income: 4-person filer AGI, all returns $%s\n',
+                format(round(baseline_median), big.mark = ',')))
 
     baseline_median * adjustment_factors
   }
@@ -237,8 +192,8 @@ prepare_year_context <- function(sim_base_hh, macro_projections, base_supply_par
     supply_params            = supply_params,
     demand_params            = demand_params,
     parent_units_list        = parent_units_list,
-    donor_pool               = donor_pool,
-    tax_sim_path             = tax_sim_path,
+    credit_params            = credit_params,
+    population_agi_stats     = tax_shells$agi_stats,
     aged_spm                 = aged_spm,
     aged_spm_parent_earnings = aged_spm_parent_earnings,
     median_income_lookup     = median_income_lookup,

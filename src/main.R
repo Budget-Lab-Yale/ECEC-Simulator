@@ -46,19 +46,22 @@ if (interactive()) {
   acs_interface            <- NULL
   calibration_interface    <- NULL
   baseline_interface       <- NULL  # Set to reuse converged baseline results from prior run
-  use_cached_etrs          <- F
-  use_cached_donors        <- F  # Set to TRUE to use cached donor pool
+  output_root_dir          <- NULL  # Set to write outputs outside the production folder
+  tax_shells_dir           <- NULL  # Set to read precalculated taxes from another folder
   calib_sample             <- 100
   sim_sample               <- 100
-  acs_base_year            <- 2019  # Fixed for alpha matrix matching
+  nsece_year               <- 2019  # NSECE survey year; the paired ACS year is set in config.R
   n_draws_per_record       <- 1
   seed_offset              <- 0
   setup_only               <- F
+  acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
-  fiscal_npv               <- F  # Requires Tax-Simulator data
+  fiscal_npv               <- F  # Requires Tax-Simulator-Full-MTR data
+  allow_old_tax_inputs     <- F  # TRUE: run even if John Iselin promoted newer income run
   disable_price_wedge      <- F  # Set to TRUE to disable price heterogeneity
+  disable_stanford_multipliers  <- F  # Set to TRUE to drop Stanford labor-cost multipliers
   disable_employment_targeting <- F  # Set to TRUE to skip employment targeting
   calib_target1_name       <- 'part_cost'  # First calibration target elasticity
   calib_target1_value      <- NULL         # Value (NULL = use default)
@@ -86,6 +89,12 @@ library(Hmisc)
 if (requireNamespace('sampleSelection', quietly = TRUE)) library(sampleSelection)
 library(ranger)
 library(openxlsx)
+library(arrow, exclude = 'duration')  # parquet tax shells
+# Row maxima in the choice probabilities and the child care credit; called as
+# matrixStats:: and not attached, so it masks nothing
+if (!requireNamespace('matrixStats', quietly = TRUE)) {
+  stop('Package matrixStats is not installed. Install it with install.packages(\'matrixStats\') and rerun.')
+}
 
 # Parse command line arguments and source all functions
 source('./src/misc/config.R')
@@ -95,6 +104,18 @@ walk(
                         '4_output/report_figures_child_ubi.R',
                         '4_output/report_figures_thresh85.R')) source(file.path('./src/', .x))
 )
+
+# Tax shells, crosswalks must come from John Iselin's newest production income
+# run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
+# --acs-only runs come before the shells exist
+if ((is.null(slurm_phase) || slurm_phase == 'setup') && !isTRUE(acs_only)) {
+  # A missing shell folder stops here, not after an hour of processing
+  read_shell_manifest(get_tax_shell_dir(acs_base_year))
+  check_tax_inputs_current(
+    shell_dir = get_tax_shell_dir(acs_base_year),
+    allow_old = isTRUE(allow_old_tax_inputs)
+  )
+}
 
 
 #------------------------------------------------------------------------------
@@ -261,7 +282,7 @@ interfaces <- resolve_interface_hierarchy(nsece_interface, acs_interface, calibr
 
 if (is.null(interfaces$nsece)) {
   cat('No NSECE interface specified. Generating NSECE estimation data with interface', time_stamp, '\n')
-  run_nsece_processing()
+  run_nsece_processing(nsece_year, stanford_multipliers = !disable_stanford_multipliers)
 } else {
   cat('Copying NSECE data from interface', interfaces$nsece, '\n')
   copy_interface('nsece', interfaces$nsece, time_stamp)
@@ -273,11 +294,20 @@ if (is.null(interfaces$nsece)) {
 
 if (is.null(interfaces$acs)) {
   cat('No ACS interface specified. Generating ACS data with interface', time_stamp, '\n')
-  run_acs_processing()
+  run_acs_processing(nsece_year)
   gc()
 } else {
   cat('Copying ACS data from interface', interfaces$acs, '\n')
   copy_interface('acs', interfaces$acs, time_stamp)
+}
+
+
+# Exit early if --acs-only flag was passed
+if (acs_only) {
+  cat('\n--acs-only flag set. NSECE and ACS processing complete.\n')
+  cat('Output:', output_root, '\n')
+  cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
+  quit(status = 0)
 }
 
 
@@ -296,7 +326,7 @@ if (is.null(interfaces$acs)) {
 
 if (is.null(interfaces$calibration)) {
   cat('No calibration interface specified. Running calibration with interface', time_stamp, '\n')
-  run_calibration()
+  run_calibration(nsece_year)
   gc()
 } else {
   cat('Copying calibration data from interface', interfaces$calibration, '\n')
@@ -326,7 +356,7 @@ if (setup_only) {
 cat('\nECEC Simulator starting...\n')
 cat('Runscript ID:', runscript_id, '\n')
 cat('Interface:', time_stamp, '\n')
-cat('Base Year:', acs_base_year, '\n')
+cat('Base Year:', acs_base_year, '(NSECE', nsece_year, ')\n')
 cat('\n')
 
 # Run simulation or save SLURM setup context
