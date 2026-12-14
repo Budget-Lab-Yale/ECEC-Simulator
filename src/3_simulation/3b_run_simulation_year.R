@@ -278,6 +278,17 @@ run_simulation_year <- function(sim_ctx, year) {
     sim_ctx$baseline_results[[as.character(year)]] <- baseline_result
   }
 
+  # Baseline rules at baseline prices, on one copy of each household. The
+  # distributional accounting of every counterfactual whose full phase-in
+  # year is this year reads it, so it is built once here and only when needed
+  runs_distributional <- vapply(counterfactual_ids, function(id) {
+    isTRUE(sim_ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
+  }, logical(1))
+  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
+    compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
+                                 baseline_result$prices, year, demand_params, supply_params$cpi_factor)
+  }
+
   #---------------------
   # Run counterfactuals
   #---------------------
@@ -300,43 +311,6 @@ run_simulation_year <- function(sim_ctx, year) {
 
       run_fiscal_npv <- exists('fiscal_npv') && fiscal_npv
       baseline_year_result <- sim_ctx$baseline_results[[as.character(year)]]
-
-      # Compute MECHANICAL effect first (policy cost with no behavioral response)
-      if (baseline_result$converged) {
-        # Compute employer subsidy rate for mechanical effect
-        # Rate = L_req %*% subsidy ($/hour of care by sector)
-        if (isTRUE(scenario_info$employer_subsidy_config$enabled)) {
-          config <- scenario_info$employer_subsidy_config
-          if (config$type == 'percentage') {
-            # Percentage-based: use baseline wages to compute dollar equivalent
-            dollar_equiv <- baseline_result$w * config$rate
-            employer_subsidy_rate <- as.vector(supply_params$L_req %*% dollar_equiv)
-          } else {
-            # Dollar-based: adjust for inflation
-            subsidy_base_year <- config$base_year %||% 2019
-            subsidy_growth_factor <- get_hourly_wage_growth_factor(sim_ctx$macro_projections, subsidy_base_year, year)
-            adjusted_subsidy <- config$subsidy * subsidy_growth_factor
-            employer_subsidy_rate <- as.vector(supply_params$L_req %*% adjusted_subsidy)
-          }
-          # Zero out uncovered sectors
-          covered <- config$covered_sectors %||% seq_along(employer_subsidy_rate)
-          employer_subsidy_rate[!seq_along(employer_subsidy_rate) %in% covered] <- 0
-        } else {
-          employer_subsidy_rate <- c(0, 0, 0, 0)
-        }
-
-        mechanical_effect <- compute_mechanical_fiscal_effect(
-          baseline_result       = baseline_result,
-          policies              = policies,
-          policy_supply_file    = scenario_info$equilibrium$policy_supply,
-          year                  = year,
-          employer_subsidy_rate = employer_subsidy_rate,
-          demand_params         = demand_params,
-          cpi_growth_factor     = supply_params$cpi_factor
-        )
-
-        accumulate(scenario_id, list(mechanical_fiscal = mechanical_effect))
-      }
 
       # Run full equilibrium for counterfactual
       initial_prices_cf <- sim_ctx$prev_counterfactual_prices[[scenario_id]]
@@ -366,6 +340,49 @@ run_simulation_year <- function(sim_ctx, year) {
       # Update warm start for next year
       if (result$converged) {
         sim_ctx$prev_counterfactual_prices[[scenario_id]] <- result$prices
+      }
+
+      # Scenario's rules at baseline prices, on one copy of each household.
+      # Shared by the mechanical, distributional and poverty accounting, and
+      # built after the solve so it is not held in memory during it
+      mech_pc_list <- if (baseline_result$converged) {
+        compute_household_components(baseline_result, policies, baseline_result$prices,
+                                     year, demand_params, supply_params$cpi_factor)
+      }
+
+      # MECHANICAL effect (policy cost with no behavioral response)
+      if (baseline_result$converged) {
+        # Compute employer subsidy rate for mechanical effect
+        # Rate = L_req %*% subsidy ($/hour of care by sector)
+        if (isTRUE(scenario_info$employer_subsidy_config$enabled)) {
+          config <- scenario_info$employer_subsidy_config
+          if (config$type == 'percentage') {
+            # Percentage-based: use baseline wages to compute dollar equivalent
+            dollar_equiv <- baseline_result$w * config$rate
+            employer_subsidy_rate <- as.vector(supply_params$L_req %*% dollar_equiv)
+          } else {
+            # Dollar-based: adjust for inflation
+            subsidy_base_year <- config$base_year %||% 2019
+            subsidy_growth_factor <- get_hourly_wage_growth_factor(sim_ctx$macro_projections, subsidy_base_year, year)
+            adjusted_subsidy <- config$subsidy * subsidy_growth_factor
+            employer_subsidy_rate <- as.vector(supply_params$L_req %*% adjusted_subsidy)
+          }
+          # Zero out uncovered sectors
+          covered <- config$covered_sectors %||% seq_along(employer_subsidy_rate)
+          employer_subsidy_rate[!seq_along(employer_subsidy_rate) %in% covered] <- 0
+        } else {
+          employer_subsidy_rate <- c(0, 0, 0, 0)
+        }
+
+        mechanical_effect <- compute_mechanical_fiscal_effect(
+          baseline_result       = baseline_result,
+          mech_pc_list          = mech_pc_list,
+          policy_supply_file    = scenario_info$equilibrium$policy_supply,
+          year                  = year,
+          employer_subsidy_rate = employer_subsidy_rate
+        )
+
+        accumulate(scenario_id, list(mechanical_fiscal = mechanical_effect))
       }
 
       # Aggregate scenario results
@@ -431,9 +448,10 @@ run_simulation_year <- function(sim_ctx, year) {
           baseline_result    = baseline_year_result,
           policy_result      = result,
           policies           = policies,
-          baseline_policies  = load_scenario_policies(baseline_info, credit_params),
           year               = year,
           population_agi_stats = population_agi_stats,
+          mech_pc_list       = mech_pc_list,
+          baseline_pc_list   = baseline_pc_list,
           demand_params      = demand_params,
           cpi_growth_factor  = supply_params$cpi_factor
         )
@@ -459,13 +477,11 @@ run_simulation_year <- function(sim_ctx, year) {
           poverty_impact <- aggregate_year_poverty_impact(
             baseline_result        = baseline_year_result,
             policy_result          = result,
-            policies               = policies,
+            mech_pc_list           = mech_pc_list,
             year                   = year,
             aged_spm               = aged_spm,
             pu_spm_xwalk           = sim_ctx$sim_base_hh$pu_spm_xwalk,
-            spm_parent_earnings    = aged_spm_parent_earnings,
-            demand_params          = demand_params,
-            cpi_growth_factor      = supply_params$cpi_factor
+            spm_parent_earnings    = aged_spm_parent_earnings
           )
 
           if (nrow(poverty_impact) > 0) {
@@ -482,8 +498,12 @@ run_simulation_year <- function(sim_ctx, year) {
           scenario_info   = scenario_info
         )
       }
+
+      # Free this counterfactual's budget matrices before the next solve
+      rm(mech_pc_list)
     }
   }
+  rm(baseline_pc_list)
 
   return(sim_ctx)
 }

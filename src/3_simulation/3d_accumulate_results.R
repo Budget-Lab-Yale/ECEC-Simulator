@@ -170,9 +170,11 @@ strip_collapsed_scalars <- function(df) {
 # are identical except for epsilon_id and the choice made under that draw;
 # the weights are already divided by n_draws on every copy. A household's
 # taxes, credits, subsidy, transfer and income under each of the K choices
-# therefore do not depend on the draw. The mechanical, distributional and
-# poverty accounting below compute the n_units x K budget matrices on one
-# copy of each household, then read each draw's value at that draw's choice.
+# therefore do not depend on the draw. compute_household_components() builds
+# the n_units x K budget matrices on one copy of each household. The callers
+# in 3b and slurm.R build each set once per year (baseline rules) or once per
+# counterfactual (the scenario's rules), and the mechanical, distributional
+# and poverty accounting read each draw's value at that draw's choice.
 #
 # This rests on two facts about the policy files in config/ (policy_demand,
 # policy_tax, policy_transfer, cdctc, policy_ctc, policy_eitc) and the shared
@@ -312,6 +314,48 @@ extract_matrix_at_choices <- function(pc, column_prefix, unit_idx, choices) {
          'policy results hold the same households and draws.')
   }
   mat[cbind(unit_idx, choices)]
+}
+
+
+
+compute_household_components <- function(baseline_result, policies, P, year,
+                                         demand_params, cpi_growth_factor) {
+
+  #----------------------------------------------------------------------------
+  # Budget matrices for one set of policy rules at one price vector, computed
+  # on one copy of each baseline household. The caller builds each set once
+  # and passes it to the mechanical, distributional and poverty accounting,
+  # which read each draw's value at its choice with extract_matrix_at_choices()
+  #
+  # Params:
+  #   - baseline_result (list): Converged baseline result with $parent_units
+  #   - policies (list): Policies whose rules are applied
+  #       (load_scenario_policies())
+  #   - P (num vec): Prices, length 4
+  #   - year (int): Simulation year
+  #   - demand_params (list): Demand model parameters
+  #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
+  #
+  # Returns: (list) One entry per parent unit type present in the baseline,
+  #   named as in PARENT_UNIT_NAMES, each a list of pc
+  #   (compute_policy_components() output) and unit_map
+  #   (map_draws_to_households() output)
+  #----------------------------------------------------------------------------
+
+  components <- list()
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    pu_name <- PARENT_UNIT_NAMES[i]
+    n_children <- PARENT_UNIT_N_CHILDREN[i]
+    baseline_pu <- baseline_result$parent_units[[pu_name]]
+    if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
+
+    unit_map <- map_draws_to_households(baseline_pu)
+    pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
+    pc <- compute_policy_components(pu_unique, P, n_children, demand_params,
+                                    policies, cpi_growth_factor)
+    components[[pu_name]] <- list(pc = pc, unit_map = unit_map)
+  }
+  components
 }
 
 
@@ -1085,11 +1129,9 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
 
 
 
-compute_mechanical_fiscal_effect <- function(baseline_result, policies,
+compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
                                               policy_supply_file, year,
-                                              employer_subsidy_rate = c(0, 0, 0, 0),
-                                              demand_params = NULL,
-                                              cpi_growth_factor = 1.0) {
+                                              employer_subsidy_rate = c(0, 0, 0, 0)) {
 
   #----------------------------------------------------------------------------
   # Computes MECHANICAL fiscal effect: the policy cost if behavior stayed at
@@ -1099,12 +1141,11 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policies,
   # Params:
   #   - baseline_result (list): Baseline simulation result with $converged,
   #       $parent_units, $prices
-  #   - policies (list): Scenario's policies (load_scenario_policies())
+  #   - mech_pc_list (list): Scenario's rules at baseline prices
+  #       (compute_household_components())
   #   - policy_supply_file (chr): Supply policy filename to load
-  #   - year (int): Simulation year for labeling and tax policy application
+  #   - year (int): Simulation year for labeling
   #   - employer_subsidy_rate (num vec): Employer subsidy rate per sector, length 4
-  #   - demand_params (list): Demand model parameters for policy components
-  #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
   #
   # Returns: (df) Tibble with mechanical subsidy/tax deltas in billions,
   #     or empty tibble if not converged
@@ -1113,9 +1154,6 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policies,
   if (!baseline_result$converged || is.null(baseline_result$parent_units)) {
     return(tibble())
   }
-
-  # Get baseline prices
-  P_baseline <- baseline_result$prices
 
   policy_supply_subsidy <- load_supply_policy(policy_supply_file)$supply_subsidy
 
@@ -1128,13 +1166,9 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policies,
     baseline_pu <- baseline_result$parent_units[[pu_name]]
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
 
-    # Scenario's rules at baseline prices, evaluated once per household and
-    # read at each draw's baseline choice (see map_draws_to_households())
-    unit_map <- map_draws_to_households(baseline_pu)
-    pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
-    pc <- compute_policy_components(pu_unique, P_baseline, n_children, demand_params,
-                                     policies, cpi_growth_factor)
-    rm(pu_unique)
+    # Scenario's rules at baseline prices, read at each draw's baseline choice
+    pc <- mech_pc_list[[pu_name]]$pc
+    unit_map <- mech_pc_list[[pu_name]]$unit_map
 
     # Aggregate mechanical fiscal cost
     fiscal_list[[pu_name]] <- if (!'choice' %in% names(baseline_pu)) {
@@ -1181,7 +1215,6 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policies,
     baseline_choices <- baseline_pu$choice
     baseline_taxes_at_choice <- baseline_pu$taxes
     policy_taxes_at_choice <- extract_matrix_at_choices(pc, 'taxes', unit_map$unit_idx, baseline_choices)
-    rm(pc)
 
     parent_unit_weight <- (baseline_pu$per_weight1 + coalesce(baseline_pu$per_weight2, baseline_pu$per_weight1)) / 2
     tax_change_list[[pu_name]] <- sum((policy_taxes_at_choice - baseline_taxes_at_choice) * parent_unit_weight, na.rm = TRUE)
@@ -1231,8 +1264,8 @@ compute_mechanical_fiscal_effect <- function(baseline_result, policies,
 
 
 aggregate_year_distributional_impact <- function(baseline_result, policy_result,
-                                                  policies, baseline_policies,
-                                                  year, population_agi_stats,
+                                                  policies, year, population_agi_stats,
+                                                  mech_pc_list, baseline_pc_list,
                                                   demand_params = NULL,
                                                   cpi_growth_factor = 1.0) {
 
@@ -1244,11 +1277,16 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
   # Params:
   #   - baseline_result (list): Baseline simulation result
   #   - policy_result (list): Policy simulation result
-  #   - policies, baseline_policies (list): load_scenario_policies()
+  #   - policies (list): Scenario's policies (load_scenario_policies())
   #   - year (int): Simulation year for labeling and tax policy application
   #   - population_agi_stats (df): AGI percentiles of all nondependent tax
   #       units, one row, columns p20 ... p99 (load_tax_shells())
+  #   - mech_pc_list (list): Scenario's rules at baseline prices
+  #       (compute_household_components())
+  #   - baseline_pc_list (list): Baseline rules at baseline prices
+  #       (compute_household_components())
   #   - demand_params (list): Demand model parameters for policy components
+  #       at policy prices
   #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
   #
   # Returns: (df) Tibble with distributional impacts by group (income quintile,
@@ -1264,9 +1302,9 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
-  # Get baseline prices for mechanical effect calculation
+  # Baseline prices (behind mech_pc_list) and policy equilibrium prices (for
+  # "welfare at policy prices")
   P_baseline <- baseline_result$prices
-  # Get policy equilibrium prices for "welfare at policy prices" calculation
   P_policy <- policy_result$prices
 
   # Collect family-level data from all parent unit types first
@@ -1287,30 +1325,23 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     # choice (see map_draws_to_households()). Stored scalars on the results
     # cannot stand in for any of the three: each holds a scenario's own rules
     # at its own choice, and these are rules crossed with the other choice
-    unit_map <- map_draws_to_households(baseline_pu)
+    unit_map <- mech_pc_list[[pu_name]]$unit_map
     unit_idx <- unit_map$unit_idx
 
-    # Tax policies: scenario's, baseline's
-    pu_policy_rules <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
-    pu_baseline_rules <- tax_unique_households(baseline_pu, unit_map, baseline_policies, n_children, year)
-
     # Mechanical effect: policy rules at baseline prices
-    pc_mech <- compute_policy_components(pu_policy_rules, P_baseline, n_children, demand_params,
-                                          policies, cpi_growth_factor)
+    pc_mech <- mech_pc_list[[pu_name]]$pc
 
     # Baseline-wide: baseline rules at baseline prices (for welfare EV at k1)
-    pc_baseline <- compute_policy_components(pu_baseline_rules, P_baseline, n_children, demand_params,
-                                              baseline_policies, cpi_growth_factor)
+    pc_baseline <- baseline_pc_list[[pu_name]]$pc
 
     # Welfare: policy rules at policy equilibrium prices. Same inputs as the
     # mechanical matrices when the policy left prices unchanged
     pc_welfare <- if (identical(P_policy, P_baseline)) {
       pc_mech
     } else {
-      compute_policy_components(pu_policy_rules, P_policy, n_children, demand_params,
-                                policies, cpi_growth_factor)
+      compute_policy_components(tax_unique_households(baseline_pu, unit_map, policies, n_children, year),
+                                P_policy, n_children, demand_params, policies, cpi_growth_factor)
     }
-    rm(pu_policy_rules, pu_baseline_rules)
 
     # Get family-level data (not aggregated yet)
     family_data_list[[pu_name]] <- {
@@ -1410,7 +1441,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
                  -baseline_employment_choice, -policy_employment_choice)
       }
     }
-    rm(pc_mech, pc_welfare, pc_baseline)
+    rm(pc_welfare)
   }
 
   # Combine all family data across parent unit types
@@ -1782,12 +1813,10 @@ aggregate_by_group <- function(df, dimension, group_col) {
 
 
 aggregate_year_poverty_impact <- function(baseline_result, policy_result,
-                                           policies,
+                                           mech_pc_list,
                                            year,
                                            aged_spm, pu_spm_xwalk,
-                                           spm_parent_earnings = NULL,
-                                           demand_params = NULL,
-                                           cpi_growth_factor = 1.0) {
+                                           spm_parent_earnings = NULL) {
 
   #----------------------------------------------------------------------------
   # SPM poverty impact analysis with mechanical + behavioral decomposition.
@@ -1797,14 +1826,13 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
   # Params:
   #   - baseline_result (list): Baseline simulation result
   #   - policy_result (list): Policy simulation result
-  #   - policies (list): Scenario's policies (load_scenario_policies())
+  #   - mech_pc_list (list): Scenario's rules at baseline prices
+  #       (compute_household_components())
   #   - year (int): Simulation year
   #   - aged_spm (df): Age-adjusted SPM data with spm_resources, spm_threshold
   #   - pu_spm_xwalk (df): Parent unit to SPM unit crosswalk
   #   - spm_parent_earnings (df): Person-level SPM parent earnings for expense
   #       cap computation, or NULL
-  #   - demand_params (list): Demand model parameters for policy components
-  #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
   #
   # Returns: (df) Tibble with poverty metrics by universe (total, children),
   #     or empty tibble if not converged
@@ -1823,27 +1851,17 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
-  # Get baseline prices for mechanical effect calculation
-  P_baseline <- baseline_result$prices
-
   # Collect parent unit-level deltas
   pu_deltas_list <- list()
 
-  for (i in seq_along(PARENT_UNIT_NAMES)) {
-    pu_name <- PARENT_UNIT_NAMES[i]
-    n_children <- PARENT_UNIT_N_CHILDREN[i]
-
+  for (pu_name in PARENT_UNIT_NAMES) {
     baseline_pu <- baseline_result$parent_units[[pu_name]]
     policy_pu <- policy_result$parent_units[[pu_name]]
 
-    # Mechanical effect: policy rules at baseline prices, evaluated once per
-    # household and read at each draw's baseline choice (see
-    # map_draws_to_households())
-    unit_map <- map_draws_to_households(baseline_pu)
-    pu_unique <- tax_unique_households(baseline_pu, unit_map, policies, n_children, year)
-    pc <- compute_policy_components(pu_unique, P_baseline, n_children, demand_params,
-                                     policies, cpi_growth_factor)
-    rm(pu_unique)
+    # Mechanical effect: policy rules at baseline prices, read at each draw's
+    # baseline choice
+    pc <- mech_pc_list[[pu_name]]$pc
+    unit_map <- mech_pc_list[[pu_name]]$unit_map
 
     # Compute parent unit-level deltas
     pu_deltas_list[[pu_name]] <- {
@@ -1925,7 +1943,6 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
         )
       }
     }
-    rm(pc)
   }
 
   # Combine all parent unit deltas
