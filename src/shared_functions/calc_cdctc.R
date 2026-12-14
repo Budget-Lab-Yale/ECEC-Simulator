@@ -11,7 +11,7 @@ calc_cdctc <- function(expenses, state, tax_room, params) {
   #   - expenses (matrix): n_units x n_choices care cost net of subsidies for
   #       children this return claims
   #   - state (list): The return, vectors over units -- agi, earned_limit,
-  #       filer, filing_status, n_children
+  #       filing_status, n_children
   #   - tax_room (num vec): Liability this credit may offset
   #   - params (list): One year's CDCTC law (load_credit_params()$cdctc)
   #
@@ -30,7 +30,7 @@ calc_cdctc <- function(expenses, state, tax_room, params) {
     rate   <- rate + pmax(p(paste0('young_rate', k)) - excess * p(paste0('young_po_rate', k)), 0)
   }
   claims <- state$filing_status %in% c(1, 2, 4) & state$n_children > 0
-  rate   <- rate * claims * state$filer
+  rate   <- rate * claims
 
   limit  <- pmin(pmin(state$n_children, p('n_dep_limit')) * p('exp_limit'), pmax(state$earned_limit, 0))
 

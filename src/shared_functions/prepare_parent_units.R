@@ -226,8 +226,7 @@ pivot_tax_shells <- function(shells) {
   # Tax shells as one row per parent unit. Columns r1_*, r2_* describe the
   # unit's two possible returns (r2_filing_status 0 = no second return);
   # r1_<name>.<work state> varies by work state. Unit totals -- AGI, MAGI,
-  # payroll taxes -- have no prefix. Income tax before credits and
-  # nonrefundable credits are set to zero in work states without a return.
+  # payroll taxes -- have no prefix.
   #
   # Params:
   #   - shells (df): load_tax_shells()$shells
@@ -240,17 +239,13 @@ pivot_tax_shells <- function(shells) {
       'n_dep_ctc_age17', 'n_dep_ctc_newborn', 'n_dep_odc', 'n_dep_cdctc', 'n_dep_eitc', 'dep_ssn_ok'),
     names(shells)
   )
-  state_cols  <- c('agi', 'filer', 'liab_bc', 'liab_other', 'nonref_before_cdctc', 'nonref_before_ctc',
+  state_cols  <- c('agi', 'liab_bc', 'liab_other', 'nonref_before_cdctc', 'nonref_before_ctc',
                    'nonref_after_ctc', 'liab_pr_ctc_base', 'earned_inc', 'earned_limit', 'inv_inc')
   keys <- c('hh_id', 'parent_unit_id')
 
   long <- as.data.table(copy(shells))
   long[, `:=`(
-    liab_other   = (liab_niit + liab_surtax - other_ref) * filer,
-    liab_bc      = liab_bc * filer,
-    nonref_before_cdctc = nonref_before_cdctc * filer,
-    nonref_before_ctc   = nonref_before_ctc * filer,
-    nonref_after_ctc    = nonref_after_ctc * filer,
+    liab_other   = liab_niit + liab_surtax - other_ref,
     # Child care credit counts care costs up to the lower earner's earnings
     earned_limit = fifelse(filing_status == 2, pmin(earned_inc1, earned_inc2), earned_inc1)
   )]

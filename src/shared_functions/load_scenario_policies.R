@@ -86,10 +86,9 @@ apply_tax_policies <- function(parent_units_df, policies, n_children, year) {
         liab_pr_ctc_base = state('liab_pr_ctc_base')
       )
 
-      # Non-filers claim nothing
-      files <- state('filer') > 0
-      eitc  <- policies$eitc(returns) * files
-      ctc   <- policies$ctc(returns, eitc) * files
+      # Every return with filing_status > 0 claims what the tax code provides (100% takeup)
+      eitc  <- policies$eitc(returns)
+      ctc   <- policies$ctc(returns, eitc)
       if (any(!is.finite(eitc)) || any(!is.finite(as.matrix(ctc)))) {
         stop('apply_tax_policies: credits are not finite for return slot ', slot, ', work state ', emp,
              '. Check the scenario\'s policy_eitc, policy_ctc files.')

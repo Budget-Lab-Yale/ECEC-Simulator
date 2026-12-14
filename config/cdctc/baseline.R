@@ -13,7 +13,7 @@ do_cdctc_policy <- function(expenses, state, tax_room, params) {
   #   - expenses (matrix): n_units x n_choices care cost net of subsidies for
   #       children the return claims, choices of one work state
   #   - state (list): The return in that work state -- AGI, earnings limit,
-  #       filer, filing status, children (calc_cdctc())
+  #       filing status, children (calc_cdctc())
   #   - tax_room (num vec): Liability left for this credit
   #   - params (list): Year's law -- ctc, eitc, cdctc (load_credit_params())
   #

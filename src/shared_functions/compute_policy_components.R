@@ -233,9 +233,9 @@ compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, sub
 
       plain <- pre_care$plain[[emp]][[slot]]
 
-      # With it: returns that claim a child and file
+      # With it: returns that claim a child
       claims  <- Reduce(`+`, lapply(child_slot, function(x) as.integer(x == slot)))
-      rows    <- which(claims > 0 & state('filer') > 0 & static('filing_status') > 0)
+      rows    <- which(claims > 0 & static('filing_status') > 0)
       if (length(rows) == 0) next
 
       expenses <- net_cost[rows, cols, drop = FALSE]
@@ -256,7 +256,6 @@ compute_tax_matrices <- function(parent_units_df, catalog, n_children, base, sub
         state = list(
           agi           = state('agi')[rows],
           earned_limit  = state('earned_limit')[rows],
-          filer         = state('filer')[rows],
           filing_status = static('filing_status')[rows],
           # Count the unit's modeled children under 5 claimed on this return
           n_children    = claims[rows]
