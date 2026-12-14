@@ -210,12 +210,15 @@ t2 <- tribble(
 write_data('ecec-subsidies/tab02-policy-designs', t2)
 
 # Table 3 -- budget cost by decade: net, direct, tax effect ($B), net share of GDP
+# Period labels from run's budget window (meta.csv)
+bw0     <- read_sheet('meta')$budget_window_start
+PERIODS <- sprintf('%s (FY%d-%d)', c('Budget Window', 'Second Decade', 'Third Decade'), bw0 + c(0, 10, 20), bw0 + c(9, 19, 29))
 t3 <- read_sheet('T3') %>%
   pivot_longer(-Scenario, names_to = 'col', values_to = 'v') %>%
   mutate(
-    period = case_when(grepl('Budget Window', col) ~ 'Budget Window (FY2026-2035)',
-                       grepl('Second Decade', col) ~ 'Second Decade (FY2036-2045)',
-                       TRUE                        ~ 'Third Decade (FY2046-2055)'),
+    period = case_when(grepl('Budget Window', col) ~ PERIODS[1],
+                       grepl('Second Decade', col) ~ PERIODS[2],
+                       TRUE                        ~ PERIODS[3]),
     part   = case_when(grepl('^Net', col) ~ 'Net', grepl('^Direct', col) ~ 'Direct Subsidy Costs',
                        grepl('^Tax', col) ~ 'Effects on Tax Revenue', TRUE ~ 'gdp')
   ) %>%

@@ -289,7 +289,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   fit_heckman <- function(data, suffix, include_married, fit_rows = NULL) {
 
     #--------------------------------------------------------------------------
-    # Fit a Heckman two-step selection model for hourly earnings imputation.
+    # Fit a Heckman selection model by maximum likelihood for hourly earnings imputation.
     # Estimates selection into employment and outcome (log hourly earnings),
     # then returns exponentiated unconditional predictions with variance.
     #
