@@ -19,6 +19,8 @@ Calibration must be rerun after a rebuild. A run that reuses older demand parame
 
 ## Steps
 
+Anyone in the pi_nrs36 group can run the build from their own clone. Every input in `config/tax_shells.yaml` is in a group-readable folder, and the calculator's Python is a shared environment. When the calculator commit changes, rebuild that environment on a login node with `src/tax_shells/make_env.sh <env_dir>`, and set `calculator.python` to the `<env_dir>/python` it writes. Put `<env_dir>` and the finished shells under the shared `model_data/ECEC-Simulator` folder, not in a personal folder.
+
 `launch.sh <work_dir> <script.py> [arguments]` runs a step with the calculator's Python, on CPU. Submit everything but step 1 as Slurm jobs. `<work_dir>` holds intermediate files, and `<data>` is the ACS run's `estimation/data` folder.
 
 | Step | Command | Needs |

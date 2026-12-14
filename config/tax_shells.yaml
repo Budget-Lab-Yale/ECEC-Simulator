@@ -6,7 +6,8 @@
 calculator:
   repo: '/nfs/roberts/project/pi_nrs36/jar335/Repositories/tax-simulator-gpu'
   commit: '0db9c8a72926f9044c3c25ed13c7c07ae3ed2bc6'
-  python: '/nfs/roberts/project/pi_nrs36/jar335/Repositories/tax-simulator-gpu/.venv/bin/python'
+  # Shared env from src/tax_shells/make_env.sh (group-readable); rebuild when commit changes
+  python: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/tax_env/0db9c8a72926/python'
   draw_seed: 76
 
 # Affordability-Index income run: each ACS tax unit's federal return.
@@ -20,7 +21,8 @@ affordability_index:
 # dollar input by this file's per-record growth, base-year weights held fixed
 tax_data:
   vintage: '2026111310_rebuild_issue33'
-  dir: '/nfs/roberts/project/pi_nrs36/agr55/nsece_evidence/acspuf/taxdata_2026111310'
+  # John Iselin's copy (group-readable); not yet in shared model_data/Tax-Data
+  dir: '/nfs/roberts/project/pi_nrs36/ji252/model_data_local/Tax-Data/v1/2026111310_rebuild_issue33/baseline'
 
 # Simulation years by ACS base year
 years:

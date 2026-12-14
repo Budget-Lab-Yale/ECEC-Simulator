@@ -61,7 +61,9 @@ def pin(work_dir, config):
                      'Delete that folder and rerun.')
     else:
         target.mkdir(parents=True)
-        archive = subprocess.Popen(['git', '-C', repo, 'archive', commit], stdout=subprocess.PIPE)
+        # safe.directory: repo belongs to another user, git refuses it otherwise
+        archive = subprocess.Popen(['git', '-c', f'safe.directory={repo}', '-C', repo, 'archive', commit],
+                                   stdout=subprocess.PIPE)
         subprocess.run(['tar', '-x', '-C', str(target)], stdin=archive.stdout, check=True)
         if archive.wait() != 0:
             sys.exit(f'git archive of {commit} from {repo} failed')

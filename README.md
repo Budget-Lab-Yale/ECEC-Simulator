@@ -271,6 +271,8 @@ Each scenario also gets an Excel workbook with formatted summary tables.
 
 The distributional impact tables (`aggregate_all_groups()` in `3d_accumulate_results.R`) break families out by income quintile (tax-filer and parent cutoffs), AGI bracket, marital status, number of children, and the primary caregiver's age, race and ethnicity, and education. Race and ethnicity: Hispanic first, then White, Black, Asian or Pacific Islander, and other or multiple (ACS `HISPAN`, `RACE`). Education: less than high school, high school, some college, bachelor's or more (ACS `EDUC`, with `EDUCD` moving 12th grade with no diploma to less than high school and less than one year of college to some college, so the groups match the NSECE within 2 points). These groups are for reporting only. The care-choice model does not use them.
 
+`Rscript src/4_output/report_figures.R <timestamp> [out_dir]` builds the report's figures and tables from a finished run of the score runscript. It writes to `<run>/figures/`, or to `out_dir` when given. Besides the PNG files and the budget and NPV CSVs, it writes `report_data/`, one CSV per report table and figure (`T1`, `F1` to `F9`, `T3`, `T4`). Those files have the sheet names and columns of the published data download (`TBL-Data-ECEC-Subsidies-202604.xlsx`), and they keep its label "Provider Tax Credit" for the `wage_subsidy` scenario. On run `202608172156`, the files match the published download in every sheet except `F1` and `F2`. Those two plot the subsidy schedules for a hypothetical family, and the script sets the three-person median income at $76,152 (`NMI_HH3`), while the published figures imply about $93,000.
+
 ## SLURM Parallelization
 
 Simulation years can be processed in parallel via SLURM job arrays:
