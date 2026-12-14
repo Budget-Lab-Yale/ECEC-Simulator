@@ -21,8 +21,11 @@ affordability_index:
 # dollar input by this file's per-record growth, base-year weights held fixed
 tax_data:
   vintage: '2026111310_rebuild_issue33'
-  # John Iselin's copy (group-readable); not yet in shared model_data/Tax-Data
+  # John Iselin's copy (group-readable), years 2017-2026 only; not yet in shared model_data/Tax-Data
   dir: '/nfs/roberts/project/pi_nrs36/ji252/model_data_local/Tax-Data/v1/2026111310_rebuild_issue33/baseline'
+  # growth.py output for this vintage (built by John Ricco from full run, 2015-2075). Copy
+  # growth_<base>.csv from here into <work_dir> instead of step 2 -- dir above lacks years past 2026
+  growth: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/tax_growth/2026111310_rebuild_issue33'
 
 # Simulation years by ACS base year
 years:

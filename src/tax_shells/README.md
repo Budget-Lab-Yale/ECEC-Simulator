@@ -32,6 +32,8 @@ Anyone in the pi_nrs36 group can run the build from their own clone. Every input
 | 5. Shells for one year (a Slurm array over years) | `launch.sh <work_dir> build_year.py $PWD/config/tax_shells.yaml <work_dir> <base> <year>` | 32 GB, 15 minutes |
 | 6. Companion files and manifest | `launch.sh <work_dir> finish.py $PWD/config/tax_shells.yaml <work_dir> <base> <data> <run id>` | 8 GB, 10 minutes |
 
+Step 2 reads Tax-Data for every year from the base year to 2055. The copy of vintage `2026111310_rebuild_issue33` in `tax_data.dir` has years only through 2026, so for that vintage skip step 2 and copy `growth_<base>.csv` from `tax_data.growth` into `<work_dir>`. John Ricco built those files from the full run, and their hashes match his build's manifest. Growth depends only on the Tax-Data vintage and the base year, so the files stay valid when John Iselin promotes a new income run on the same vintage. A new vintage needs all its years and a new step 2.
+
 `<base>` is 2019 or 2024. Years are 2019 and 2024 to 2055 for base 2019, and 2024 to 2055 for base 2024. The finished folders are `<work_dir>/shells/2019` and `<work_dir>/shells/2024`. Copy them into one folder and point `Tax-Shells` in `config/default_paths.yaml` (or `--tax-shells-dir`) at it.
 
 ## Parity checks
