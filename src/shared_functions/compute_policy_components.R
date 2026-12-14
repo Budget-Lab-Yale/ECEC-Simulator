@@ -123,13 +123,12 @@ prepare_policy_fixed_cache <- function(parent_units_df, n_children, demand_param
                                        cpi_growth_factor = 1.0) {
 
   #----------------------------------------------------------------------------
-  # The parts of compute_policy_components() that do not depend on prices,
-  # computed once for one type's parent units under one scenario's policies:
-  # AGI and MAGI by choice, the Other Paid care cost, taxes and child tax
-  # credit before any child care credit, cash transfers, and each return's
-  # tax inputs (prepare_tax_slots()). Valid only for these rows in this order
-  # and these policies; rebuild it after apply_tax_policies() or a change of
-  # scenario.
+  # Precomputes everything in compute_policy_components() that does not depend
+  # on market prices: AGI/MAGI matrices, exogenous Other Paid care costs,
+  # pre-care taxes/CTC, cash transfers, and per-return tax inputs. Built once
+  # per parent unit type before the solver runs so L-BFGS-B only recomputes
+  # price-dependent care costs, subsidies, and CDCTC on each evaluation.
+  # Tied to this exact row order and policy set; rebuild if either changes.
   #
   # Params:
   #   - parent_units_df (df): Parent units after apply_tax_policies(), with
@@ -238,18 +237,14 @@ compute_pre_care_taxes <- function(parent_units_df, catalog) {
 prepare_tax_slots <- function(parent_units_df, catalog, n_children, pre_care) {
 
   #----------------------------------------------------------------------------
-  # For each work state and return slot where some return claims a child:
-  # the choices of that work state, the returns that claim a child, and those
-  # returns' tax inputs, read from parent_units_df once so that
-  # compute_tax_matrices() can reuse them at every price. Work state is the
-  # outer loop and slot the inner, the order compute_tax_matrices() adds
-  # the slots up in.
+  # Extracts and packs each (work state, tax-return slot) slice of tax inputs
+  # once so compute_tax_matrices() does not re-slice parent_units_df on every
+  # price evaluation. Only keeps slots where at least one return claims a child
+  # (and can therefore claim CDCTC).
   #
-  # Also holds two sums in the exact order stack_credits() computes them --
-  # liability less the credits ahead of the child tax credit, and the child
-  # tax credit plus the other-dependent credit -- and a flag for returns
-  # whose inputs allow compute_tax_matrices() to test whether a child care
-  # credit leaves the later credits unchanged.
+  # Also precomputes room_before_cdctc, ctc_total, and shortcut_ok in the same
+  # arithmetic order as stack_credits(), letting compute_tax_matrices() skip
+  # stack_credits() for returns with plenty of tax liability.
   #
   # Params:
   #   - parent_units_df (df): Parent units after apply_tax_policies()
@@ -324,8 +319,8 @@ prepare_tax_slots <- function(parent_units_df, catalog, n_children, pre_care) {
         eitc              = state('eitc')[rows],
         plain_tax         = plain_tax,
         plain_ctc         = plain_ctc,
-        # As stack_credits() computes them: (liab_bc - nonref_before_ctc) -
-        # cdctc_nonref, and ctc_qc + ctc_odc
+        # Precomputed in stack_credits()'s exact subtraction order for the
+        # liability-headroom check in compute_tax_matrices()
         room_before_cdctc = liab_bc - nonref_before_ctc,
         ctc_total         = ctc_total,
         # Finite, non-negative credit inputs, finite taxes without the credit
@@ -349,13 +344,11 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
   # the child care credit depends on the care choice; where it uses up
   # liability, the child tax credit and the credits after it are recomputed.
   #
-  # Skips stack_credits() for returns whose largest nonrefundable CDCTC (c)
-  # still leaves enough tax liability to cover every downstream credit:
-  #   (liab_bc - nonref_before_ctc) - c >= ctc_qc + ctc_odc
-  #   ((liab_bc - nonref_before_ctc) - c) - (ctc_qc + ctc_odc) >= nonref_after_ctc
-  #   liab_bc - c >= nonref_before_ctc
-  # Because these use the exact subtraction order of stack_credits(), holding
-  # at max c guarantees bit-identical taxes/CTC to pre_care for all choices.
+  # Most families have enough tax liability that their nonrefundable CDCTC
+  # cannot crowd out CTC or other downstream credits. We test each return's
+  # largest CDCTC across choices against three headroom inequalities (matching
+  # stack_credits()'s exact subtraction order) and only re-run stack_credits()
+  # for returns where liability is tight; everyone else keeps pre_care taxes/CTC.
   #
   # Params:
   #   - base (list): compute_base_matrices()
@@ -411,10 +404,13 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
     nonref <- credit$nonref
 
     if (isTRUE(min(nonref) >= 0)) {
-      # Largest credit over the choices, per return (exact; no NA here)
+      # Largest nonrefundable CDCTC across choices for each return (no NAs here)
       row_max <- matrixStats::rowMaxs(nonref)
 
-      # All credits >= 0: a positive row sum is a positive largest credit
+      # Most families have enough tax liability that even their largest CDCTC
+      # (c_max) cannot crowd out CTC or other nonrefundable credits. Check all
+      # three headroom inequalities in stack_credits()'s exact subtraction order
+      # and only re-run stack_credits() where liability is tight.
       used <- which(row_max > 0)
       c_max <- row_max[used]
       room  <- ts$room_before_cdctc[used] - c_max

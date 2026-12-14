@@ -874,9 +874,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   compute_base_utility_list <- function(P_prices) {
 
     #--------------------------------------------------------------------------
-    # Computes compute_base_utility_matrix() at P_prices for every parent unit
-    # type with rows, so the employment-shift solve and the demand that
-    # follows it at the same prices share one budget and utility calculation.
+    # Computes base choice utility (before employment shifts) at P_prices for
+    # every non-empty parent unit type, so solving employment shifts and
+    # computing demand at the same prices share one budget evaluation.
     #
     # Params:
     #   - P_prices (num vec): Price vector (length 4)
@@ -1149,12 +1149,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     stage <- 'start'
 
     tryCatch({
-      # Compute employment shifts if targeting is enabled
-      # For baseline: solve for shifts at current P (nested optimization)
-      # For policy: use fixed baseline_employment_shifts
-      # When solving, utility at P is computed once and shared by the solve
-      # and the demand below; otherwise V_base_list stays NULL and demand
-      # computes it per type
+      # Compute employment shifts if targeting is enabled:
+      # baseline solves for shifts at the current prices P, while policy runs
+      # hold baseline_employment_shifts fixed. When solving, compute base
+      # utility V_base once at P and share it between solve_employment_shifts()
+      # and get_total_demand() below so we do not evaluate budgets twice at P.
       employment_shifts <- NULL
       V_base_list <- NULL
       if (!is.null(target_employment_rates)) {
@@ -1245,8 +1244,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     )
   }
 
-  # Precompute per-type solver caches once (row order stays fixed through run_scenario):
-  # matched alpha matrices, price-independent policy terms, and demographic group indices
+  # Precompute everything that does not depend on market prices before L-BFGS-B
+  # runs (matched alphas, price-independent tax/income matrices, and group row
+  # indices). Parent-unit row order stays fixed through the solve, so reusing
+  # these avoids repeating the same setup on every optimizer evaluation.
   alpha_full_list <- list()
   policy_fixed_list <- list()
   group_rows_list <- list()
@@ -1406,7 +1407,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       P_candidate <- c(0, optim_result$par)
 
       # Compute employment shifts at final prices (if targeting enabled),
-      # sharing utility at P_candidate with the demand below as the objective does
+      # sharing V_base at P_candidate with get_total_demand() below
       V_base_list <- NULL
       if (!is.null(target_employment_rates)) {
         if (!is.null(baseline_employment_shifts)) {
@@ -1454,11 +1455,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       Qd_final <- Qd_candidate
       supply_final <- supply_candidate
 
-      # Compute equilibrium budgets and choice utilities (including employment
-      # shifts) for each type. These stay as n_units x n_choices matrices in
-      # final_choice_matrices, one row per household; the discrete-choice
-      # collapse below reads them by row index rather than from per-choice
-      # columns copied onto every draw.
+      # Compute equilibrium budgets and choice log-probabilities once per unique
+      # household and keep them on the side as n_units x n_choices matrices.
+      # Keeping 1x matrices instead of bolting up to 675 wide choice columns
+      # onto every Gumbel draw keeps memory small; the collapse step looks up
+      # each draw's chosen column by (household_row, choice).
       for (i in seq_along(PARENT_UNIT_NAMES)) {
         pu_name <- PARENT_UNIT_NAMES[i]
         n_children <- PARENT_UNIT_N_CHILDREN[i]
@@ -1789,9 +1790,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               set.seed(seed_for_pu)
             }
 
-            # Expand dataframe by n_draws_per_record. Only household columns are
-            # copied; the per-choice budgets stay in choice_mats, one row per
-            # household, and unit_row maps each draw back to its household row
+            # Replicate each household n_draws_per_record times. Per-choice
+            # budgets stay 1x in choice_mats; unit_row maps each draw back to
+            # its household row.
             df_expanded <- df_expand %>%
               slice(rep(1:n(), each = n_draws_per_record)) %>%
               mutate(epsilon_id = rep(1:n_draws_per_record, times = n_units)) %>%
@@ -1800,8 +1801,12 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             unit_row <- rep(seq_len(n_units), each = n_draws_per_record)
             stopifnot(length(unit_row) == n_total)
 
-            # Draw Gumbel(0,1) shocks one choice at a time (in choice order) and
-            # track the running argmax; strict '>' breaks ties toward lower choices
+            # Stream Gumbel(0,1) shocks one choice column at a time and track
+            # the running argmax instead of allocating an n_total x n_choices
+            # shock matrix (up to 675 columns). Drawing in choice order keeps
+            # RAM tiny while consuming the exact same RNG sequence across
+            # scenarios (Common Random Numbers); strict '>' breaks ties toward
+            # the lower choice index.
             V_log <- choice_mats$V_log
             best_util <- rep(-Inf, n_total)
             choices <- integer(n_total)

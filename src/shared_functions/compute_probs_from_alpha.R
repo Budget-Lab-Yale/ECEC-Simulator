@@ -24,7 +24,9 @@ compute_probs_from_alpha <- function(alpha, V) {
 
   K <- ncol(V)
 
-  # Full alpha matrix, zero column for choice 1 first
+  # Choice 1 is the reference choice (alpha = 0). Accept either K-1 columns
+  # (calibration format, auto-prepending the zero column) or K columns
+  # (simulation format, where match_alpha_to_parent_units() already prepended it).
   alpha_full <- if (ncol(alpha) == K - 1L) {
     cbind(0, alpha)
   } else if (ncol(alpha) == K) {
@@ -37,7 +39,8 @@ compute_probs_from_alpha <- function(alpha, V) {
   # Compute log-unnormalized probabilities
   log_unnorm <- alpha_full + V
 
-  # Numerically stable softmax: subtract row max before exp
+  # Numerically stable softmax: subtract each row's max before exp().
+  # matrixStats::rowMaxs() computes row maxima in C instead of R's slow apply().
   row_max <- matrixStats::rowMaxs(log_unnorm)
   exp_shifted <- exp(log_unnorm - row_max)
   Z <- rowSums(exp_shifted)
@@ -45,8 +48,9 @@ compute_probs_from_alpha <- function(alpha, V) {
   # Normalize
   result <- exp_shifted / Z
 
-  # Only scan the full matrix for NaN/Inf if a row max is non-finite
-  # (with a finite max, every exp() is in [0, 1] and Z >= 1, so all probs are finite)
+  # Skip scanning the full n x K matrix for NaN/Inf when every row max is finite:
+  # if max_k is finite, every shifted exp() is in [0, 1] with at least one 1,
+  # so Z >= 1 and every resulting probability is guaranteed finite.
   if (!all(is.finite(row_max))) {
     bad_rows <- rowSums(!is.finite(result)) > 0
     if (any(bad_rows)) {

@@ -161,12 +161,13 @@ strip_collapsed_scalars <- function(df) {
 
 
 #------------------------------------------------------------------------------
-# Per-household budget helpers (1x unique rows instead of 10x draws)
+# Per-household budget helpers (1x unique households -> n_units x K matrices)
 #
-# Expanded parent_units rows repeat each household n_draws times, differing
-# only in epsilon_id and choice. Assuming policy functions are row-independent
-# (they do not read epsilon_id, choice, or weights), budgets are evaluated once
-# per household and indexed at each draw's choice via extract_matrix_at_choices().
+# After Gumbel expansion, parent_units repeats each household n_draws times,
+# differing only in epsilon_id and choice. Because tax and subsidy rules depend
+# only on household attributes, we evaluate budgets once per unique household
+# into n_units x K matrices and look up each draw's (household, choice) value
+# via extract_matrix_at_choices().
 #------------------------------------------------------------------------------
 
 map_draws_to_households <- function(pu) {
@@ -207,8 +208,8 @@ map_draws_to_households <- function(pu) {
     return(list(first_rows = seq_len(n_total), unit_idx = seq_len(n_total)))
   }
 
-  # Usual layout, from the expansion in 3c: a household's draws 1 ... n_draws
-  # sit in consecutive rows
+  # Fast path for the standard layout from 3c: each household's draws 1..n_draws
+  # sit in contiguous blocks
   first_rows <- which(pu$epsilon_id == 1L)
   n_units <- length(first_rows)
   if (n_units > 0 && n_total %% n_units == 0) {
@@ -220,7 +221,7 @@ map_draws_to_households <- function(pu) {
     }
   }
 
-  # Any other row order: match rows on the household key
+  # Fallback for non-contiguous row orders: deduplicate and match on household key
   if (length(key_cols) == 0) {
     stop('map_draws_to_households: parent units have epsilon_id but none of ',
          'hh_id, parent_unit_id, pseudofamily_id, so draws cannot be matched ',
@@ -266,9 +267,9 @@ tax_unique_households <- function(pu, unit_map, policies, n_children, year) {
 extract_matrix_at_choices <- function(pc, column_prefix, unit_idx, choices) {
 
   #----------------------------------------------------------------------------
-  # Reads each draw's value at its own choice from budget matrices computed
-  # once per household, without building per-choice columns on the expanded
-  # rows. Also used by the discrete-choice collapse in run_scenario() (3c).
+  # Looks up each draw's value at (household_row, choice) from the 1x
+  # n_units x K budget matrices produced by compute_policy_components().
+  # Shared by the accounting functions here and the choice collapse in 3c.
   #
   # Params:
   #   - pc (list): compute_policy_components() on one copy of each household
@@ -305,10 +306,11 @@ compute_household_components <- function(baseline_result, policies, P, year,
                                          net_income_only = FALSE) {
 
   #----------------------------------------------------------------------------
-  # Computes budget matrices once per unique baseline household for one set of
-  # policy rules at prices P, returning pc and unit_map per parent unit type.
-  # Set net_income_only = TRUE (e.g. for baseline_pc_list kept across solves)
-  # to drop all matrices except net_income_matrix.
+  # Evaluates policy rules once per unique baseline household (1x rows) at
+  # prices P, returning the n_units x K budget matrices (pc) and draw-to-unit
+  # index map (unit_map) for each parent unit type. Set net_income_only = TRUE
+  # when only net income is needed (e.g. baseline_pc_list kept across scenarios)
+  # to drop the other matrices and save memory.
   #
   # Params:
   #   - baseline_result (list): Converged baseline result with $parent_units
@@ -1149,7 +1151,8 @@ compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
     baseline_pu <- baseline_result$parent_units[[pu_name]]
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
 
-    # Scenario's rules at baseline prices, read at each draw's baseline choice
+    # Precomputed 1x household budget matrices (n_units x K) under the policy
+    # rules at baseline prices; look up each draw's (household, baseline choice)
     pc <- mech_pc_list[[pu_name]]$pc
     unit_map <- mech_pc_list[[pu_name]]$unit_map
 
@@ -1304,18 +1307,19 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0) next
     if (is.null(policy_pu) || nrow(policy_pu) == 0) next
 
-    # Reuse 1x household budget matrices and read each draw at its cross-scenario choice
+    # Precomputed 1x household budget matrices (n_units x K); unit_idx maps
+    # each expanded draw to its household row for (household, choice) lookups
     unit_map <- mech_pc_list[[pu_name]]$unit_map
     unit_idx <- unit_map$unit_idx
 
     # Mechanical effect: policy rules at baseline prices
     pc_mech <- mech_pc_list[[pu_name]]$pc
 
-    # Baseline-wide: baseline rules at baseline prices (for welfare EV at k1)
+    # Baseline rules at baseline prices (used to evaluate net income at policy choice k1)
     pc_baseline <- baseline_pc_list[[pu_name]]$pc
 
-    # Welfare: policy rules at policy equilibrium prices. Same inputs as the
-    # mechanical matrices when the policy left prices unchanged
+    # Welfare: policy rules evaluated at policy equilibrium prices (reuses
+    # pc_mech when the policy did not change market prices)
     pc_welfare <- if (identical(P_policy, P_baseline)) {
       pc_mech
     } else {
@@ -1840,8 +1844,8 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     if (is.null(baseline_pu) || nrow(baseline_pu) == 0 ||
         is.null(policy_pu) || nrow(policy_pu) == 0) next
 
-    # Mechanical effect: policy rules at baseline prices, read at each draw's
-    # baseline choice
+    # Precomputed 1x household budget matrices (n_units x K) under the policy
+    # rules at baseline prices; look up each draw's (household, baseline choice)
     pc <- mech_pc_list[[pu_name]]$pc
     unit_map <- mech_pc_list[[pu_name]]$unit_map
 
