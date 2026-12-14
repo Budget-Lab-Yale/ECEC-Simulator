@@ -9,42 +9,13 @@
 #   - write_price_deltas(), compute_base_matrices(), build_final_components()
 #   - compute_group_employment_rate()
 #   - crra_utility(), compute_V_crra()
-# extract_selected_values() is file-scope but now called only in this file;
-# 3d reads chosen values with extract_matrix_at_choices() instead.
+# The discrete-choice collapse reads chosen values straight from the budget
+# matrices with extract_matrix_at_choices() (3d), one row per household,
+# rather than from per-choice columns on the expanded draws.
 #
 # match_alpha_to_parent_units() is file-scope so get_demand_prob_matrix() can
 # fall back to it; run_scenario() calls it once per type.
 #------------------------------------------------------------------------------
-
-
-
-extract_selected_values <- function(df, choices, column_prefix, n_choices) {
-
-  #----------------------------------------------------------------------------
-  # Extracts the value from the selected choice column for each row.
-  # Uses matrix indexing on {prefix}.1 ... {prefix}.n columns.
-  #
-  # Params:
-  #   - df (df): Parent units dataframe with wide-format columns
-  #   - choices (int vec): Integer vector of selected choice indices per row
-  #   - column_prefix (chr): Prefix for wide columns (e.g. 'agi', 'taxes')
-  #   - n_choices (int): Number of choices (columns {prefix}.1 ... {prefix}.n)
-  #
-  # Returns: (num vec) Values from the selected choice column for each row
-  #----------------------------------------------------------------------------
-
-  n_units <- nrow(df)
-  col_names <- paste0(column_prefix, '.', 1:n_choices)
-
-  # Extract as matrix for efficient indexing
-  value_matrix <- as.matrix(df[, col_names])
-
-  # Extract value at selected choice for each row
-  # Use matrix indexing: cbind(row_indices, col_indices)
-  values <- value_matrix[cbind(1:n_units, choices)]
-
-  return(values)
-}
 
 
 
@@ -1350,6 +1321,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     # Track employment shifts for return value
     final_employment_shifts <- NULL
 
+    # Per-type budget and log-probability matrices at equilibrium prices,
+    # filled when a solution is found and read by the discrete-choice collapse
+    final_choice_matrices <- list()
+
     if (converged_optimizer || objective_near_zero) {
       # Prepend 0 for unpaid sector
       P_candidate <- c(0, optim_result$par)
@@ -1400,8 +1375,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       Qd_final <- Qd_candidate
       supply_final <- supply_candidate
 
-      # Update parent units with equilibrium utilities (including employment shifts)
-      # (collapse_to_discrete() will take argmax downstream)
+      # Compute equilibrium budgets and choice utilities (including employment
+      # shifts) for each type. These stay as n_units x n_choices matrices in
+      # final_choice_matrices, one row per household; the discrete-choice
+      # collapse below reads them by row index rather than from per-choice
+      # columns copied onto every draw.
       for (i in seq_along(PARENT_UNIT_NAMES)) {
         pu_name <- PARENT_UNIT_NAMES[i]
         n_children <- PARENT_UNIT_N_CHILDREN[i]
@@ -1417,10 +1395,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|transfer|net_income|Y|C|V|p)\\.[0-9]+$'))
 
             pc <- compute_policy_components(parent_units_clean, P_eq, n_children, demand_params,
-                                             policies, supply_params$cpi_factor)
-            df_with_policy <- bind_cols(parent_units_clean, pc$components)
-
-            n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
+                                             policies, supply_params$cpi_factor,
+                                             choice_columns = FALSE)
 
             type_params <- demand_params[[pu_name]]
 
@@ -1486,18 +1462,33 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               stopifnot(sd(p_matrix[, 1]) > 0)
             }
 
-            p_df <- as_tibble(p_matrix, .name_repair = 'minimal')
-            names(p_df) <- paste0('p.', 1:n_choices)
-
             # For discrete choice simulation with Gumbel shocks:
             # argmax(V + epsilon) has same distribution as drawing from p
             # when V = log(p) (up to an additive constant)
             V_log_matrix <- log(pmax(p_matrix, LOG_PROB_FLOOR))
 
-            V_df <- as_tibble(V_log_matrix, .name_repair = 'minimal')
-            names(V_df) <- paste0('V.', 1:n_choices)
+            # Keep only the budget matrices the collapse reads, in the list
+            # layout extract_matrix_at_choices() expects, plus log probabilities
+            final_choice_matrices[[pu_name]] <- list(
+              pc = list(
+                base = list(
+                  agi_matrix             = pc$base$agi_matrix,
+                  gross_ecec_cost_matrix = pc$base$gross_ecec_cost_matrix
+                ),
+                taxes_matrix      = pc$taxes_matrix,
+                subsidy_matrix    = pc$subsidy_matrix,
+                cdctc_matrix      = pc$cdctc_matrix,
+                ctc_matrix        = pc$ctc_matrix,
+                transfer_matrix   = pc$transfer_matrix,
+                net_income_matrix = pc$net_income_matrix,
+                Y_matrix          = pc$Y_matrix,
+                C_matrix          = pc$C_matrix
+              ),
+              V_log = V_log_matrix
+            )
 
-            parent_units_list[[pu_name]] <- bind_cols(df_with_policy, V_df, p_df)
+            parent_units_list[[pu_name]] <- parent_units_clean
+            rm(pc, NI_policy, NI_real_2019, V_utility, p_matrix, V_log_matrix, parent_units_clean)
           }
         }
       }
@@ -1524,6 +1515,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       }
       supply_final <- list(w = NULL, L = NULL, actual_delta = NULL, target_delta = NULL)
     }
+
+    # Matched alpha is not needed past this point: the solver closures and the
+    # equilibrium block above were its last readers
+    rm(alpha_full_list)
 
     result_list <- list(
       prices       = P_eq,
@@ -1729,7 +1724,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         # Defragment heap before large Gumbel expansion allocations
         gc()
 
-        # Expand dataframe with Gumbel-distributed epsilon shocks
+        # Budget and log-probability matrices for this type, one row per household
+        choice_mats <- final_choice_matrices[[pu_name]]
+
+        # Expand households by draw and pick each draw's choice under
+        # Gumbel-distributed epsilon shocks
         {
           df_expand <- result$parent_units[[pu_name]]
 
@@ -1742,18 +1741,35 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               set.seed(seed_for_pu)
             }
 
-            # Expand dataframe by n_draws_per_record
+            # Expand dataframe by n_draws_per_record. Only household columns are
+            # copied; the per-choice budgets stay in choice_mats, one row per
+            # household, and unit_row maps each draw back to its household row
             df_expanded <- df_expand %>%
               slice(rep(1:n(), each = n_draws_per_record)) %>%
               mutate(epsilon_id = rep(1:n_draws_per_record, times = n_units)) %>%
               relocate(epsilon_id, .after = parent_unit_id)
-
-            # Draw Gumbel(0,1) shocks column-by-column to avoid large contiguous
-            # allocation (full matrix can exceed 1.9GB for c2plus with 10 draws)
             n_total <- nrow(df_expanded)
-            for (eps_j in seq_len(n_choices)) {
-              df_expanded[[paste0('epsilon.', eps_j)]] <- -log(-log(runif(n_total)))
+            unit_row <- rep(seq_len(n_units), each = n_draws_per_record)
+            stopifnot(length(unit_row) == n_total)
+
+            # Choice = argmax over choices of log(p) + Gumbel(0,1) shock. Shocks
+            # are drawn one choice at a time, choice 1 first, with one runif()
+            # call of n_total values per choice -- the same order of random
+            # numbers as when every shock was stored as an epsilon.k column --
+            # and the running best is kept instead of storing the shocks. A
+            # later choice wins only if strictly greater, so ties go to the
+            # lower choice number as before
+            V_log <- choice_mats$V_log
+            best_util <- rep(-Inf, n_total)
+            choices <- integer(n_total)
+            for (col_j in seq_len(n_choices)) {
+              eps_j <- -log(-log(runif(n_total)))
+              util_j <- V_log[unit_row, col_j] + eps_j
+              better <- util_j > best_util
+              best_util[better] <- util_j[better]
+              choices[better] <- col_j
             }
+            rm(V_log, best_util, eps_j, util_j, better)
 
             # Adjust ALL weights to preserve aggregates (divide by n_draws_per_record)
             df_expanded <- df_expanded %>%
@@ -1806,24 +1822,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           }
         }
 
-        # Collapse wide-format choice data to discrete scalar values
+        # Collapse to the chosen option's scalar values
         {
           parent_units_df <- result$parent_units[[pu_name]]
-          n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
-
-          # Step 1: Compute choice as argmax of V.* + epsilon.* (stochastic discrete choice)
-          # Process column-by-column to avoid large contiguous matrix allocations
-          n_rows <- nrow(parent_units_df)
-          best_util <- rep(-Inf, n_rows)
-          choices <- integer(n_rows)
-          for (col_j in seq_len(n_choices)) {
-            util_j <- parent_units_df[[paste0('V.', col_j)]] +
-                       parent_units_df[[paste0('epsilon.', col_j)]]
-            better <- util_j > best_util
-            best_util[better] <- util_j[better]
-            choices[better] <- col_j
-          }
-          rm(best_util, util_j, better)
 
           # Decode choice indices to human-readable columns
           {
@@ -1844,22 +1845,24 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             }
           }
 
-          # Step 3: Extract scalar values for selected choice
-          agi <- extract_selected_values(parent_units_df, choices, 'agi', n_choices)
-          taxes <- extract_selected_values(parent_units_df, choices, 'taxes', n_choices)
-          gross_ecec_cost <- extract_selected_values(parent_units_df, choices, 'gross_ecec_cost', n_choices)
-          subsidy <- extract_selected_values(parent_units_df, choices, 'subsidy', n_choices)
-          cdctc <- extract_selected_values(parent_units_df, choices, 'cdctc', n_choices)
-          ctc <- extract_selected_values(parent_units_df, choices, 'ctc', n_choices)
-          transfer <- extract_selected_values(parent_units_df, choices, 'transfer', n_choices)
-          net_income <- extract_selected_values(parent_units_df, choices, 'net_income', n_choices)
+          # Step 3: Extract scalar values for selected choice, reading each
+          # draw's household row (unit_row) of the budget matrices
+          pc_sel <- choice_mats$pc
+          agi <- extract_matrix_at_choices(pc_sel, 'agi', unit_row, choices)
+          taxes <- extract_matrix_at_choices(pc_sel, 'taxes', unit_row, choices)
+          gross_ecec_cost <- extract_matrix_at_choices(pc_sel, 'gross_ecec_cost', unit_row, choices)
+          subsidy <- extract_matrix_at_choices(pc_sel, 'subsidy', unit_row, choices)
+          cdctc <- extract_matrix_at_choices(pc_sel, 'cdctc', unit_row, choices)
+          ctc <- extract_matrix_at_choices(pc_sel, 'ctc', unit_row, choices)
+          transfer <- extract_matrix_at_choices(pc_sel, 'transfer', unit_row, choices)
+          net_income <- extract_matrix_at_choices(pc_sel, 'net_income', unit_row, choices)
 
           # -- Assertions: extraction correctness ----
           # Accounting identity must survive extraction (catches extracting
-          # from the wrong column prefix, or choices indexing the wrong row)
+          # from the wrong matrix, or choices indexing the wrong row)
           # (income is MAGI, not extracted agi, since 2026-12-04 -- check via Y, C)
-          Y_sel <- extract_selected_values(parent_units_df, choices, 'Y', n_choices)
-          C_sel <- extract_selected_values(parent_units_df, choices, 'C', n_choices)
+          Y_sel <- extract_matrix_at_choices(pc_sel, 'Y', unit_row, choices)
+          C_sel <- extract_matrix_at_choices(pc_sel, 'C', unit_row, choices)
           stopifnot(all(abs(C_sel - (gross_ecec_cost - subsidy - cdctc)) < 1e-4))
           stopifnot(all(abs(net_income - (Y_sel - C_sel)) < 1e-4))
 
@@ -1905,7 +1908,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           }
 
           result$parent_units[[pu_name]] <- collapsed
-          rm(parent_units_df, collapsed, decoded)
+          rm(parent_units_df, collapsed, decoded, pc_sel, choice_mats, unit_row, choices)
+          final_choice_matrices[[pu_name]] <- NULL
         }
 
         # Compact heap between parent unit types to reduce fragmentation

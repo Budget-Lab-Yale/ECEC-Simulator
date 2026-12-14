@@ -283,8 +283,8 @@ extract_matrix_at_choices <- function(pc, column_prefix, unit_idx, choices) {
 
   #----------------------------------------------------------------------------
   # Reads each draw's value at its own choice from budget matrices computed
-  # once per household. Same values as extract_selected_values() on the
-  # per-choice columns of the expanded rows, without building those columns.
+  # once per household, without building per-choice columns on the expanded
+  # rows. Also used by the discrete-choice collapse in run_scenario() (3c).
   #
   # Params:
   #   - pc (list): compute_policy_components() on one copy of each household
