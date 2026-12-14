@@ -31,6 +31,11 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
   #   in wide format
   #----------------------------------------------------------------------------
 
+  if (!all(c('job_absent1', 'job_absent2') %in% names(parent_units))) {
+    stop('parent_units lack job_absent1/job_absent2 (second-parent job-absent flag, added 2026-12-11). ',
+         'Interface built before that date -- rerun ACS processing (1b) without -C.')
+  }
+
   parent_units <- parent_units %>%
     mutate(
       hours_pc = if_else(primary_caregiver == 1, hours1, hours2),
@@ -38,8 +43,21 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
       weeks_pc = if_else(primary_caregiver == 1, weeks1, weeks2),
       weeks_pc = replace_na(weeks_pc, 0),
       hours_secondary = if_else(primary_caregiver == 1, hours2, hours1),
+      # Demand-policy work test, second parent: single parent, at work last
+      # week (hours > 0), or has job but not at work (leave, illness,
+      # vacation; Anna, 2026-12-11 -- 96.3% work next year in CPS ASEC
+      # linked years)
+      secondary_works = is.na(hours_secondary) | hours_secondary > 0 |
+        if_else(primary_caregiver == 1, job_absent2, job_absent1) %in% 1L,
       earnings_pc = if_else(primary_caregiver == 1, earnings1, earnings2)
     )
+
+  # One row per unit ('none' record): second parents passing work test only as job-absent
+  leave_only <- parent_units %>%
+    filter(employment_choice == 'none', !is.na(hours_secondary), hours_secondary == 0, secondary_works)
+  cat('  Second parents absent from job (pass demand-policy work test):', nrow(leave_only), 'units,',
+      round(sum(if_else(leave_only$primary_caregiver == 1, leave_only$per_weight2, leave_only$per_weight1), na.rm = TRUE)),
+      'weighted\n')
 
   # Filter to children aged 0-4 and assign within-family index
   # Explicit ordering required for deterministic pseudofamily_id construction
@@ -150,7 +168,7 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
                   pc_male, pc_married, per_weight_pc, pc_age, pc_age_bin, pc_group,
                   age1, age2, married1, married2,
                   race1, race2, hispanic1, hispanic2, educ1, educ2, educd1, educd2,
-                  hours_secondary, region, any_of(c('caregiver_unit', 'employment_observed')),
+                  hours_secondary, secondary_works, region, any_of(c('caregiver_unit', 'employment_observed')),
                   starts_with('child_id.'), starts_with('child_age.'), starts_with('child_weight.'),
                   starts_with('child_slot.')),
       names_from  = employment_choice,
