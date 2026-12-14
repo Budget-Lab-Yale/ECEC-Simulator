@@ -9,6 +9,9 @@
 #   - write_price_deltas(), compute_base_matrices(), build_final_components()
 #   - extract_selected_values(), compute_group_employment_rate()
 #   - crra_utility(), compute_V_crra()
+#
+# match_alpha_to_parent_units() is file-scope so get_demand_prob_matrix() can
+# fall back to it; run_scenario() calls it once per type.
 #------------------------------------------------------------------------------
 
 
@@ -335,9 +338,69 @@ compute_V_crra <- function(consumption, beta, rho) {
 
 
 
+match_alpha_to_parent_units <- function(parent_units_df, type_params, n_children) {
+
+  #----------------------------------------------------------------------------
+  # Matches the calibrated alpha rows to the rows of parent_units_df on
+  # (hh_id, parent_unit_id, pseudofamily_id) and returns the full alpha matrix
+  # in parent_units_df row order, with the zero column for choice 1 already
+  # prepended. A missing pseudofamily_id on either side is taken to be 1.
+  # Stops on duplicate keys on either side or on a parent unit with no alpha.
+  #
+  # Params:
+  #   - parent_units_df (df): Parent units dataframe for a single type
+  #   - type_params (list): Demand parameters for this type (alpha, row_ids)
+  #   - n_children (int): Number of children (1 or 2)
+  #
+  # Returns: (dbl matrix) n_units x n_choices alpha matrix, first column 0
+  #----------------------------------------------------------------------------
+
+  alpha <- type_params$alpha
+  row_ids <- type_params$row_ids
+  n_rows <- nrow(parent_units_df)
+
+  # Join keys as character, one string per row (separator never in an id)
+  make_keys <- function(df) {
+    pseudofamily_id <- if ('pseudofamily_id' %in% names(df)) df[['pseudofamily_id']] else rep(1L, nrow(df))
+    paste(as.character(df[['hh_id']]),
+          as.character(df[['parent_unit_id']]),
+          as.character(pseudofamily_id),
+          sep = '\037')
+  }
+  alpha_keys <- make_keys(row_ids)
+  pu_keys <- make_keys(parent_units_df)
+
+  # Validate key uniqueness to avoid ambiguous matches
+  if (anyDuplicated(alpha_keys) > 0) {
+    stop('match_alpha_to_parent_units: alpha row_ids contain duplicate keys. ',
+         'This would create an ambiguous match.')
+  }
+  if (anyDuplicated(pu_keys) > 0) {
+    stop('match_alpha_to_parent_units: parent_units_df contains duplicate keys. ',
+         'This indicates duplicated rows for (hh_id, parent_unit_id, pseudofamily_id).')
+  }
+
+  # Find the alpha row for each parent unit
+  alpha_idx <- match(pu_keys, alpha_keys)
+
+  n_unmatched <- sum(is.na(alpha_idx))
+  if (n_unmatched > 0) {
+    stop(sprintf(
+      'match_alpha_to_parent_units: %d of %d rows have no matching alpha. ',
+      n_unmatched, n_rows
+    ), 'Check that calibration data covers all simulation households.')
+  }
+
+  # Reorder alpha to parent_units_df row order and prepend the choice-1 zero column
+  cbind(0, alpha[alpha_idx, , drop = FALSE])
+}
+
+
+
 get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params,
                                    pu_name = NULL, policies,
-                                   cpi_growth_factor = 1.0, employment_shifts = NULL) {
+                                   cpi_growth_factor = 1.0, employment_shifts = NULL,
+                                   alpha_full = NULL) {
 
   #----------------------------------------------------------------------------
   # Returns probability matrix using alpha-based model: p = exp(alpha + V) / Z.
@@ -353,6 +416,8 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
   #   - policies (list): load_scenario_policies()
   #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
   #   - employment_shifts (num vec): Named vector of shifts by group (or NULL)
+  #   - alpha_full (dbl matrix): match_alpha_to_parent_units() for exactly
+  #       these rows, or NULL to match here
   #
   # Returns: (matrix) n_units x n_choices probability matrix
   #----------------------------------------------------------------------------
@@ -420,84 +485,13 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
     }
   }
 
-  # Match alpha matrix rows to parent_units_df rows by row_ids
-  {
-    alpha <- type_params$alpha
-    row_ids <- type_params$row_ids
-    n_rows <- nrow(parent_units_df)
-
-    # Extract keys from parent_units_df
-    has_pseudofamily <- 'pseudofamily_id' %in% names(parent_units_df)
-
-    if (has_pseudofamily) {
-      pu_keys <- parent_units_df %>%
-        select(hh_id, parent_unit_id, pseudofamily_id) %>%
-        mutate(row_idx = row_number())
-    } else {
-      # For types without pseudofamily_id, use default value of 1
-      pu_keys <- parent_units_df %>%
-        select(hh_id, parent_unit_id) %>%
-        mutate(pseudofamily_id = 1L, row_idx = row_number())
-    }
-
-    # Convert row_ids to tibble for joining
-    row_ids_tbl <- tibble(row_ids) %>%
-      mutate(alpha_idx = row_number())
-
-    # Handle case where row_ids may not have pseudofamily_id
-    if (!('pseudofamily_id' %in% names(row_ids_tbl))) {
-      row_ids_tbl$pseudofamily_id <- 1L
-    }
-
-    # Ensure type consistency for join keys (coerce to character)
-    pu_keys <- pu_keys %>%
-      mutate(
-        hh_id = as.character(hh_id),
-        parent_unit_id = as.character(parent_unit_id),
-        pseudofamily_id = as.character(pseudofamily_id)
-      )
-    row_ids_tbl <- row_ids_tbl %>%
-      mutate(
-        hh_id = as.character(hh_id),
-        parent_unit_id = as.character(parent_unit_id),
-        pseudofamily_id = as.character(pseudofamily_id)
-      )
-
-    # Validate key uniqueness to avoid many-to-many joins (silent row expansion)
-    dup_alpha <- row_ids_tbl %>%
-      count(hh_id, parent_unit_id, pseudofamily_id) %>%
-      filter(n > 1)
-    if (nrow(dup_alpha) > 0) {
-      stop('match_alpha_to_parent_units: alpha row_ids contain duplicate keys. ',
-           'This would create an ambiguous match.')
-    }
-    dup_pu <- pu_keys %>%
-      count(hh_id, parent_unit_id, pseudofamily_id) %>%
-      filter(n > 1)
-    if (nrow(dup_pu) > 0) {
-      stop('match_alpha_to_parent_units: parent_units_df contains duplicate keys. ',
-           'This indicates duplicated rows for (hh_id, parent_unit_id, pseudofamily_id).')
-    }
-
-    # Match: find alpha_idx for each parent_units_df row
-    matched <- pu_keys %>%
-      left_join(row_ids_tbl, by = c('hh_id', 'parent_unit_id', 'pseudofamily_id'))
-
-    # Check for unmatched rows (should not happen if data is consistent)
-    n_unmatched <- sum(is.na(matched$alpha_idx))
-    if (n_unmatched > 0) {
-      stop(sprintf(
-        'match_alpha_to_parent_units: %d of %d rows have no matching alpha. ',
-        n_unmatched, n_rows
-      ), 'Check that calibration data covers all simulation households.')
-    }
-
-    # Reorder alpha matrix to match parent_units_df row ordering
-    alpha_matrix <- alpha[matched$alpha_idx, , drop = FALSE]
+  # Match alpha rows to parent_units_df rows, unless the caller already did
+  if (is.null(alpha_full)) {
+    alpha_full <- match_alpha_to_parent_units(parent_units_df, type_params, n_children)
   }
 
   # Compute probabilities: p = exp(alpha + V) / Z
-  compute_probs_from_alpha(alpha_matrix, V_matrix)
+  compute_probs_from_alpha(alpha_full, V_matrix, includes_ref_col = TRUE)
 }
 
 
@@ -900,7 +894,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         pu_name = pu_name_emp,
         policies = policies,
         cpi_growth_factor = supply_params$cpi_factor,
-        employment_shifts = NULL
+        employment_shifts = NULL,
+        alpha_full = alpha_full_list[[pu_name_emp]]
       )
 
       working_mask_emp <- get_working_choice_mask(n_children_emp)
@@ -1039,7 +1034,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
   get_total_demand <- function(P, parent_units_df, n_children, demand_params = NULL,
-                               pu_name = NULL, cpi_growth_factor = 1.0, employment_shifts = NULL) {
+                               pu_name = NULL, cpi_growth_factor = 1.0, employment_shifts = NULL,
+                               alpha_full = NULL) {
 
     #--------------------------------------------------------------------------
     # Aggregates demand by market sector using Qd = colSums(W * (p %*% H)).
@@ -1053,6 +1049,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     #   - pu_name (chr): Parent unit type name (e.g. 'c1_p1')
     #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
     #   - employment_shifts (num vec): Named vector of shifts by group (or NULL)
+    #   - alpha_full (dbl matrix): Matched alpha for these rows, or NULL
     #
     # Returns: (num vec) Demand hours by sector (length 4)
     #--------------------------------------------------------------------------
@@ -1065,7 +1062,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     p_matrix <- get_demand_prob_matrix(P, parent_units_df, n_children, demand_params,
                                        pu_name, policies,
                                        cpi_growth_factor = cpi_growth_factor,
-                                       employment_shifts = employment_shifts)
+                                       employment_shifts = employment_shifts,
+                                       alpha_full = alpha_full)
 
     # Child 1: probability * hours, weighted by child_weight.1, summed by sector
     W1 <- parent_units_df[['child_weight.1']]
@@ -1141,7 +1139,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             P, parent_units_list[[pu_name]], n_children,
             demand_params, pu_name,
             cpi_growth_factor = supply_params$cpi_factor,
-            employment_shifts = employment_shifts
+            employment_shifts = employment_shifts,
+            alpha_full = alpha_full_list[[pu_name]]
           )
           if (any(!is.finite(Qd_i)) || any(Qd_i < 0)) {
             stop('Non-finite or negative Qd returned by get_total_demand().')
@@ -1211,6 +1210,20 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       n_children = n_children_eff,
       year       = year
     )
+  }
+
+  # Match alpha rows to parent units once per type. Rows of parent_units_list
+  # keep this order for the rest of run_scenario(), so the solver and the final
+  # block reuse these matrices. Types with no rows or no alpha stay NULL, and
+  # get_demand_prob_matrix() then matches (or raises its usual error) itself.
+  alpha_full_list <- list()
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    pu_name <- PARENT_UNIT_NAMES[i]
+    pu_df <- parent_units_list[[pu_name]]
+    type_params <- demand_params[[pu_name]]
+    if (nrow(pu_df) > 0 && !is.null(type_params$alpha)) {
+      alpha_full_list[[pu_name]] <- match_alpha_to_parent_units(pu_df, type_params, PARENT_UNIT_N_CHILDREN[i])
+    }
   }
 
   # Apply wage floor config
@@ -1358,7 +1371,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           Qd_candidate <- Qd_candidate + get_total_demand(P_candidate, parent_units_list[[pu_name]], n_children,
                                                           demand_params, pu_name,
                                                           cpi_growth_factor = supply_params$cpi_factor,
-                                                          employment_shifts = final_employment_shifts)
+                                                          employment_shifts = final_employment_shifts,
+                                                          alpha_full = alpha_full_list[[pu_name]])
         }
       }
 
@@ -1454,75 +1468,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               }
             }
 
-            # Match alpha matrix rows to parent_units_df rows
-            {
-              alpha <- type_params$alpha
-              row_ids <- type_params$row_ids
-              n_rows <- nrow(parent_units_list[[pu_name]])
-
-              has_pseudofamily <- 'pseudofamily_id' %in% names(parent_units_list[[pu_name]])
-
-              if (has_pseudofamily) {
-                pu_keys <- parent_units_list[[pu_name]] %>%
-                  select(hh_id, parent_unit_id, pseudofamily_id) %>%
-                  mutate(row_idx = row_number())
-              } else {
-                pu_keys <- parent_units_list[[pu_name]] %>%
-                  select(hh_id, parent_unit_id) %>%
-                  mutate(pseudofamily_id = 1L, row_idx = row_number())
-              }
-
-              row_ids_tbl <- tibble(row_ids) %>%
-                mutate(alpha_idx = row_number())
-
-              if (!('pseudofamily_id' %in% names(row_ids_tbl))) {
-                row_ids_tbl$pseudofamily_id <- 1L
-              }
-
-              pu_keys <- pu_keys %>%
-                mutate(
-                  hh_id = as.character(hh_id),
-                  parent_unit_id = as.character(parent_unit_id),
-                  pseudofamily_id = as.character(pseudofamily_id)
-                )
-              row_ids_tbl <- row_ids_tbl %>%
-                mutate(
-                  hh_id = as.character(hh_id),
-                  parent_unit_id = as.character(parent_unit_id),
-                  pseudofamily_id = as.character(pseudofamily_id)
-                )
-
-              dup_alpha <- row_ids_tbl %>%
-                count(hh_id, parent_unit_id, pseudofamily_id) %>%
-                filter(n > 1)
-              if (nrow(dup_alpha) > 0) {
-                stop('match_alpha_to_parent_units: alpha row_ids contain duplicate keys. ',
-                     'This would create an ambiguous match.')
-              }
-              dup_pu <- pu_keys %>%
-                count(hh_id, parent_unit_id, pseudofamily_id) %>%
-                filter(n > 1)
-              if (nrow(dup_pu) > 0) {
-                stop('match_alpha_to_parent_units: parent_units_df contains duplicate keys. ',
-                     'This indicates duplicated rows for (hh_id, parent_unit_id, pseudofamily_id).')
-              }
-
-              matched <- pu_keys %>%
-                left_join(row_ids_tbl, by = c('hh_id', 'parent_unit_id', 'pseudofamily_id'))
-
-              n_unmatched <- sum(is.na(matched$alpha_idx))
-              if (n_unmatched > 0) {
-                stop(sprintf(
-                  'match_alpha_to_parent_units: %d of %d rows have no matching alpha. ',
-                  n_unmatched, n_rows
-                ), 'Check that calibration data covers all simulation households.')
-              }
-
-              alpha_matrix <- alpha[matched$alpha_idx, , drop = FALSE]
-            }
-
-            # Compute probabilities: p = exp(alpha + V) / Z
-            p_matrix <- compute_probs_from_alpha(alpha_matrix, V_utility)
+            # Compute probabilities: p = exp(alpha + V) / Z, with alpha
+            # matched to these rows once after apply_tax_policies()
+            p_matrix <- compute_probs_from_alpha(alpha_full_list[[pu_name]], V_utility,
+                                                 includes_ref_col = TRUE)
 
             # -- Assertions: probability validity ----
             # Rows must sum to 1 (catches bugs in softmax normalization or

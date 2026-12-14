@@ -1,4 +1,4 @@
-compute_probs_from_alpha <- function(alpha, V) {
+compute_probs_from_alpha <- function(alpha, V, includes_ref_col = FALSE) {
 
   #----------------------------------------------------------------------------
   # Computes choice probabilities from alpha and V matrices.
@@ -7,13 +7,18 @@ compute_probs_from_alpha <- function(alpha, V) {
   #   p_ij = exp(alpha_ij + V_ij) / sum_k exp(alpha_ik + V_ik)
   #
   # Alpha matrix is stored with K-1 columns (alpha_1 = 0 for normalization).
-  # This function prepends a zero column to reconstruct full alpha matrix.
+  # By default this function prepends a zero column to reconstruct the full
+  # alpha matrix. A caller that already holds the full matrix (zero column
+  # included) passes includes_ref_col = TRUE.
   #
   # Uses numerically stable softmax (subtract row max before exp).
   #
   # Params:
-  #   - alpha (dbl matrix): n x (K-1) normalized alpha values (alpha_1 = 0)
+  #   - alpha (dbl matrix): n x (K-1) normalized alpha values (alpha_1 = 0),
+  #       or n x K with the zero column first when includes_ref_col = TRUE
   #   - V (dbl matrix): n x K utility values
+  #   - includes_ref_col (lgl): TRUE when alpha already has the leading zero
+  #       column for choice 1
   #
   # Returns:
   #   dbl matrix: n x K choice probabilities (rows sum to 1)
@@ -22,8 +27,8 @@ compute_probs_from_alpha <- function(alpha, V) {
   n <- nrow(alpha)
   K <- ncol(V)
 
-  # Prepend zero column for alpha_1 (normalization)
-  alpha_full <- cbind(0, alpha)
+  # Prepend zero column for alpha_1 (normalization), unless already there
+  alpha_full <- if (includes_ref_col) alpha else cbind(0, alpha)
 
   # Compute log-unnormalized probabilities
   log_unnorm <- alpha_full + V
