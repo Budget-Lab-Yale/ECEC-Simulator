@@ -33,19 +33,30 @@ compute_probs_from_alpha <- function(alpha, V, includes_ref_col = FALSE) {
   # Compute log-unnormalized probabilities
   log_unnorm <- alpha_full + V
 
-  # Numerically stable softmax: subtract row max before exp
-  row_max <- apply(log_unnorm, 1, max)
+  # Numerically stable softmax: subtract row max before exp. matrixStats
+  # gives the same row maxima (including NA, NaN, and Inf) several times
+  # faster than apply(); fall back to apply() when it is not installed
+  row_max <- if (requireNamespace('matrixStats', quietly = TRUE)) {
+    matrixStats::rowMaxs(log_unnorm)
+  } else {
+    apply(log_unnorm, 1, max)
+  }
   exp_shifted <- exp(log_unnorm - row_max)
   Z <- rowSums(exp_shifted)
 
   # Normalize
   result <- exp_shifted / Z
 
-  # Validate result
-  bad_rows <- rowSums(!is.finite(result)) > 0
-  if (any(bad_rows)) {
-    n_bad <- sum(bad_rows)
-    stop(sprintf('compute_probs_from_alpha: %d rows produced NaN/Inf. Check alpha and V values.', n_bad))
+  # Validate result. A row can only produce NaN/Inf when its maximum is not
+  # finite: with a finite maximum every exp() of a shifted value lies in [0, 1], one
+  # of them equals 1, and the row sum lies in [1, K]. So the full scan of the
+  # result is needed only when some row maximum is not finite
+  if (!all(is.finite(row_max))) {
+    bad_rows <- rowSums(!is.finite(result)) > 0
+    if (any(bad_rows)) {
+      n_bad <- sum(bad_rows)
+      stop(sprintf('compute_probs_from_alpha: %d rows produced NaN/Inf. Check alpha and V values.', n_bad))
+    }
   }
 
   result

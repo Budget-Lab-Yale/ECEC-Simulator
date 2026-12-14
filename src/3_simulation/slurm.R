@@ -443,7 +443,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   if (!is.null(scratch_dir) && length(counterfactual_ids) > 0) {
     baseline_pu_path <- file.path(scratch_dir, 'year_results',
                                    paste0('baseline_pu_', year, '.rds'))
-    saveRDS(baseline_result$parent_units, baseline_pu_path)
+    # Not compressed: read once per counterfactual, then deleted
+    saveRDS(baseline_result$parent_units, baseline_pu_path, compress = FALSE)
     baseline_result$parent_units <- NULL
 
     # B3: Strip unnecessary fields from baseline_result
