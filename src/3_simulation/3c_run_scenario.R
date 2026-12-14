@@ -7,8 +7,10 @@
 #
 # File-scope functions (called from outside this file):
 #   - write_price_deltas(), compute_base_matrices(), build_final_components()
-#   - extract_selected_values(), compute_group_employment_rate()
+#   - compute_group_employment_rate()
 #   - crra_utility(), compute_V_crra()
+# extract_selected_values() is file-scope but now called only in this file;
+# 3d reads chosen values with extract_matrix_at_choices() instead.
 #
 # match_alpha_to_parent_units() is file-scope so get_demand_prob_matrix() can
 # fall back to it; run_scenario() calls it once per type.
