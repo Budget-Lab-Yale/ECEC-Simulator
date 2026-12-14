@@ -13,8 +13,8 @@ calculator:
 # Affordability-Index income run: each ACS tax unit's federal return.
 # snapshot = fixed copy of the run; live = the folder John Iselin promotes into
 affordability_index:
-  run: 'V10_census'
-  snapshot: '/nfs/roberts/project/pi_nrs36/agr55/nsece_evidence/acspuf_v10/snap'
+  run: 'R1_census'
+  snapshot: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/ai_income/R1_census'
   live: '/nfs/roberts/project/pi_nrs36/ji252/repos/budget-lab/Affordability-Index/data/interim/weights_census/income'
 
 # Tax-Data vintage the income run's donors came from. Projection years grow each

@@ -5,7 +5,7 @@
 # Affordability-Index, full income chain) to 1b tax-unit crosswalk
 # (serialno, sporder, tax_unit, agi, magi, agi_wages,
 # acs_wages_box1, premium_tier, filer, mars). 1b reads it as
-# tax_unit_crosswalk_v10_<year>.csv beside ipums_usa.csv for ACS years where
+# tax_unit_crosswalk_r1_<year>.csv beside ipums_usa.csv for ACS years where
 # IPUMS lacks TAXID, ADJGINC (2024).
 #
 # Inputs, under <ai_income_dir>/<year>/ (Affordability-Index
@@ -24,9 +24,10 @@
 # premium tier); per person: filer (1 = primary or spouse). 1b passes the last
 # two to the tax shells, which move taxable, not gross, wages in unchosen work
 # choices.
-# Source: John Iselin's newest production income run -- V10_census (2026-12-09)
+# Source: John Iselin's newest production income run -- R1_census (2026-12-12, D192)
 # in his data/interim/weights_census/income/<year>, already in this layout --
-# snapshot it (his folders get overwritten on promote). Earlier: V9_census
+# snapshot it (his folders get overwritten on promote). Earlier: V10_census
+# (2026-12-09, D191), V9_census
 # (2026-12-03, Affordability-Index 8810f30), V7_census
 # published files (2026-11-30), shared model_data/Affordability-Index/v1/
 # 2026113014_income_V7_census/household_tax/<year>/ linked as files/.

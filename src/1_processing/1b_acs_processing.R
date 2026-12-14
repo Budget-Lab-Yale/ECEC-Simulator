@@ -666,12 +666,13 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     fread() %>%
     tibble()
 
-  # Own tax-unit crosswalk: tax_unit_crosswalk_v10_<year>.csv beside ipums_usa.csv
+  # Own tax-unit crosswalk: tax_unit_crosswalk_r1_<year>.csv beside ipums_usa.csv
   # (serialno, sporder, tax_unit, agi -- same columns as the 2019 corrected
   # crosswalk below, but tax_unit is a numeric id unique across households and
   # agi is unit AGI repeated on every member -- plus magi, agi_wages,
-  # acs_wages_box1, premium_tier, filer). From John Iselin's V10_census run,
-  # implicate 1 (2026-12-09). Older files stay in same folder for older code:
+  # acs_wages_box1, premium_tier, filer). From John Iselin's R1_census run,
+  # implicate 1 (promoted 2026-12-12, his D192). Older files stay in same folder for older code:
+  # tax_unit_crosswalk_v10_<year>.csv (V10_census, implicate 1, 2026-12-09),
   # tax_unit_crosswalk_v9_<year>.csv (V9_census, implicate 1, 2026-12-07),
   # tax_unit_crosswalk_magi_<year>.csv (V7_census, mean of 5 implicates,
   # 2026-12-04), tax_unit_crosswalk_<year>.csv (no MAGI, 2026-11-30). Used for ACS years where IPUMS
@@ -680,7 +681,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # can use Affordability-Index units, AGI (Anna, 2026-11-16). 2019 ACS folder
   # w/ own crosswalk: dependency ACS-2019 in default_paths.yaml. One legacy
   # fragment per unit, so reconstruct_tax_unit_agi() returns unit AGI unchanged.
-  own_crosswalk_path <- file.path(acs_dir, paste0('tax_unit_crosswalk_v10_', acs_year, '.csv'))
+  own_crosswalk_path <- file.path(acs_dir, paste0('tax_unit_crosswalk_r1_', acs_year, '.csv'))
   use_own_units      <- file.exists(own_crosswalk_path)
   # Both years run on Affordability-Index units, AGI (Anna, 2026-12-01) --
   # no silent fallback to Census corrected 2019 crosswalk
