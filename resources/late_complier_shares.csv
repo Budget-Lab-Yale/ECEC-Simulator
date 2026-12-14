@@ -1,0 +1,12 @@
+age_group,study,origin,move,move_se,source
+u3,Herbst (2025),p,0.144,0.024,Table 1 col 1b at 36 months (parent)
+u3,Herbst (2025),o,0.026,0.016,Table 1 col 2b at 36 months (relative)
+u3,Herbst (2025),h,0.004,0.013,Table 1 col 3b at 36 months (non-relative; sign flipped)
+34,Cascio (2023) UPK,cc,0.448,0.317,JHR Table 6 Panel C col 4 (any formal care)
+34,Cascio (2023) UPK,nc,0.552,0.317,1 minus other-center share
+34,Cascio (2023) TPK,cc,0.295,0.273,JHR Table 6 Panel C targeted row
+34,Cascio (2023) TPK,nc,0.705,0.273,JHR Table 6 col 7 (informal)
+34,Watts and others (2019),cc,0.34,0.027,Lipsey and others (2018) ECRQ sec 4.6; SE binomial n = 303
+34,Watts and others (2019),nc,0.66,0.027,1 minus other-center share
+34,Humphries and others (2024),cc,0.624,0.034,Sec 4.3 complier control mean in other centers (admin data; lower bound)
+34,Humphries and others (2024),nc,0.376,0.034,1 minus other-center share

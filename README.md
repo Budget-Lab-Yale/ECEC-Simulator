@@ -162,6 +162,9 @@ slurm/                        # SLURM parallel execution scripts
 
 4. **Output** - Writes level summaries and delta files (scenario minus baseline), generates formatted Excel workbooks.
    - The poverty measure sets each family's earnings from the parents' gross earnings in the chosen work, not from AGI, which leaves out pre-tax deductions.
+   - Child earnings effects use the test-score effect matrices `resources/late_matrix_0-3yr.csv` and `late_matrix_3-4yr.csv` (row = care option a child moves from, column = option moved to) times 0.131, the earnings change per standard deviation of test scores from Chetty and others (2011).
+   - `Rscript src/misc/make_late_matrices.R` rebuilds those matrices by the three steps in the published report: sub-effects by counterfactual care (inverse-variance weights, with bootstrap standard errors for effects implied by complier shares), additivity, and a quality adjustment from a 2019 NSECE quality index. It reads the study estimates from `resources/late_study_estimates.csv` and the complier shares from `resources/late_complier_shares.csv`. The quality index needs the 2019 NSECE files (Bouchet, or `--nsece-root`), or a saved index (`--quality-csv`). Output goes to `--out-dir` (default `local/late_matrices/`), and the script prints a comparison with the matrices in `resources/`. `--write` overwrites those matrices.
+   - The original matrices (December 2025) had no derivation script, and the rebuild does not yet reproduce them. The pooled parent-to-center effect is 0.015 against 0.025 for children under 3, and the non-center effect is 0.275 against 0.333 for ages 3 and 4.
 
 ## Key Design Features
 
