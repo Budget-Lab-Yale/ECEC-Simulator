@@ -29,9 +29,14 @@
 #
 # Inputs:
 #   resources/late_study_estimates.csv -- one row per study estimate
-#     (age_group u3 | 34; arm: under 3 c/h/o = arrangement vs parental,
-#     ages 3-4 nc/cc = sub-LATE from non-center / other-center compliers,
-#     mix = pooled LATE over all compliers; est, se in SD; source)
+#     (age_group u3 | 34; arm: under 3 c/h/o = center / non-relative /
+#     relative care vs parental -- h stands in for Home-Based, o for Other.
+#     Approximate: Herbst non-relative includes nannies, model puts them in
+#     Other, w/ organizational care. Herbst (2013) rows all from Table 10 Panel B, mutually exclusive categories -- Panel A
+#     "informal" overlaps Panel B non-relative. Cascio TPK: pooled Table 2
+#     col 4, same as UPK -- Cascio's -0.082 (0.450) moves LATE_nc 0.2746 ->
+#     0.2749. Ages 3-4 nc/cc = sub-LATE from non-center / other-center
+#     compliers, mix = pooled LATE over all compliers; est, se in SD; source)
 #   resources/late_complier_shares.csv -- complier moves for mix rows
 #     (origin p/h/o under 3, nc/cc ages 3-4; move = control minus treatment
 #     share in origin; move_se; source)
@@ -42,7 +47,9 @@
 #   late_matrix_0-3yr.csv, late_matrix_3-4yr.csv, late_quality_index.csv,
 #   late_steps.csv (every intermediate sub-LATE, SE), plus comparison with
 #   resources/ matrices printed to console. --write also overwrites
-#   resources/late_matrix_*.csv -- published inputs, ask Harris first.
+#   resources/late_matrix_*.csv. Current resources/ matrices: this script,
+#   Dec 15 2026 inputs, 2019 NSECE quality index (replaced Dec 2025
+#   published matrices -- ages 3-4 parent -> center 0.30-0.33 -> 0.22-0.27).
 #
 # Usage (repo root):
 #   Rscript src/misc/make_late_matrices.R [--nsece-root <dir>]
@@ -188,8 +195,12 @@ pool_sub_lates <- function(est, shares, age_group, n_draws) {
   #----------------------------------------------------------------------------
   # Step 1 for one age group.
   #   Under 3: LATE_hc = IVW_s (c_s - h_s), LATE_oc = IVW_s (c_s - o_s),
-  #     SE sqrt(se_c^2 + se_x^2); LATE_pc = IVW of direct c rows + implied
-  #     (target p, given h = LATE_hc, o = LATE_oc).
+  #     SE sqrt(se_c^2 + se_x^2) -- zero covariance between a study's c, x
+  #     estimates assumed (neither study reports it; same regression, so
+  #     true covariance likely positive, SE of difference overstated). At
+  #     correlation 0.5: LATE_hc unchanged, LATE_oc 0.164 -> 0.145 (Dec 2026
+  #     inputs). LATE_pc = IVW of direct c rows + implied (target p, given
+  #     h = LATE_hc, o = LATE_oc).
   #   Ages 3-4: LATE_cc = IVW of cc rows; LATE_nc = IVW of direct nc rows +
   #     implied (target nc, given cc).
   #
