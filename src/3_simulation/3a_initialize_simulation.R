@@ -21,53 +21,6 @@ initialize_simulation <- function() {
   #   price models, and cached price wedges
   #----------------------------------------------------------------------------
 
-  # Calculate OASI tax maximums using AWI from macro projections.
-  # Indexes to 2025 actual values: 2023: $160,200, 2024: $168,600, 2025: $176,100
-  calculate_oasi_tax_max <- function(scenario_info) {
-
-    #--------------------------------------------------------------------------
-    # Calculate OASI tax maximums for each simulation year using AWI from
-    # macro projections, indexed to 2025 actual values.
-    #
-    # Params:
-    #   - scenario_info (list): scenario configuration with paths and years
-    #
-    # Returns: (df) tibble with year and oasi_tax_max columns
-    #--------------------------------------------------------------------------
-
-    known_values <- tibble(
-      year = as.integer(names(OASI_TAX_MAX_KNOWN)),
-      oasi_tax_max = unlist(OASI_TAX_MAX_KNOWN)
-    )
-
-    macro_projections_local <- bind_rows(
-      read_csv(file.path(scenario_info$paths$`Macro-Projections`, 'historical.csv'),  show_col_types = F),
-      read_csv(file.path(scenario_info$paths$`Macro-Projections`, 'projections.csv'), show_col_types = F)
-    )
-
-    awi_2025 <- macro_projections_local %>%
-      filter(year == 2025) %>%
-      pull(awi)
-
-    oasi_table <- tibble(year = scenario_info$years) %>%
-      left_join(known_values, by = 'year') %>%
-      left_join(
-        macro_projections_local %>% select(year, awi),
-        by = 'year'
-      ) %>%
-      mutate(
-        oasi_tax_max = if_else(
-          is.na(oasi_tax_max),
-          176100 * (awi / awi_2025),
-          oasi_tax_max
-        )
-      ) %>%
-      select(year, oasi_tax_max)
-
-    return(oasi_table)
-  }
-
-
   all_scenarios <- runscript %>%
     pull(id) %>%
     unique()
@@ -94,6 +47,14 @@ initialize_simulation <- function() {
     )
   }
 
+
+  # ACS interface and calibration must belong to these tax shells
+  tax_shell_id <- validate_tax_shells(
+    data_dir           = file.path(output_root, 'estimation', 'data'),
+    base_year          = acs_base_year,
+    demand_params_path = file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
+  )
+  write_shell_record(tax_shell_id)
 
   # Read simulation base year microdata
   {
@@ -207,9 +168,23 @@ initialize_simulation <- function() {
         supply_yaml_data$labor_requirements[[s]]$ba)
     }))
 
+    # Labor cost multipliers (added 2026-11-23). Absent -> older file w/
+    # multipliers folded into staffing; M stays NULL, L_req used for cost
+    M <- NULL
+    if (!is.null(supply_yaml_data$labor_cost_multipliers)) {
+      M <- do.call(rbind, lapply(sector_keys, function(s) {
+        c(supply_yaml_data$labor_cost_multipliers[[s]]$no_ba,
+          supply_yaml_data$labor_cost_multipliers[[s]]$ba)
+      }))
+    } else {
+      cat('  Note: supply file has no labor_cost_multipliers -- multipliers (if any) are in staffing,',
+          'so labor demand and payroll subsidies count cost hours. Rerun 1a to separate them.\n')
+    }
+
     list(
       wage_path = supply_yaml_data$wage_path,
       L_req   = L_req,
+      M       = M,
       w       = c(supply_yaml_data$wages$no_ba, supply_yaml_data$wages$ba),
       L       = c(supply_yaml_data$labor_supply$no_ba, supply_yaml_data$labor_supply$ba),
       e       = c(supply_yaml_data$elasticities$no_ba, supply_yaml_data$elasticities$ba),
@@ -224,11 +199,12 @@ initialize_simulation <- function() {
 
   # Load supply model parameters from estimation output
   {
-    supply_params_path <- file.path(output_root, 'estimation', 'supply', 'supply_2019.yaml')
+    supply_params_path <- file.path(output_root, 'estimation', 'supply', paste0('supply_', acs_base_year, '.yaml'))
 
     if (!file.exists(supply_params_path)) {
       stop(paste0('Supply params file not found: ', supply_params_path, '\n',
-                  'Run NSECE processing first, or use -C to specify a calibration interface.'))
+                  'Run NSECE processing first, or use -C to specify a calibration interface.\n',
+                  'When reusing a run calibrated on another NSECE year, pass the same --nsece-year.'))
     }
 
     base_supply_params <- parse_supply_params_yaml(supply_params_path)
@@ -238,7 +214,7 @@ initialize_simulation <- function() {
   # Load demand model parameters from estimation output
   {
     estimation_dir <- file.path(output_root, 'estimation')
-    demand_params_path <- file.path(estimation_dir, 'demand_params_2019.yaml')
+    demand_params_path <- file.path(estimation_dir, paste0('demand_params_', acs_base_year, '.yaml'))
 
     if (!file.exists(demand_params_path)) {
       stop(paste0('Demand params file not found: ', demand_params_path, '\n',
@@ -304,7 +280,7 @@ initialize_simulation <- function() {
       }
     }
 
-    calibration_year <- demand_yaml_data$year %||% 2019
+    calibration_year <- demand_yaml_data$year %||% acs_base_year
 
     # Load alpha matrices for each parent unit type. State runs keep the full
     # rds contents (p0, child_weights) for the state demand contraction.
@@ -325,8 +301,8 @@ initialize_simulation <- function() {
       }
     }
 
-    # Load other_paid_base_price from price forest cache
-    price_models_path <- file.path('./cache/price_models', 'price_qrf_models.rds')
+    # Load other_paid_base_price from price models cache
+    price_models_path <- get_price_model_cache_path(nsece_year)
     if (file.exists(price_models_path)) {
       price_qrf_models <- readRDS(price_models_path)
       base_demand_params$other_paid_base_price <- price_qrf_models$summary_stats$other_paid_base_price
@@ -343,15 +319,6 @@ initialize_simulation <- function() {
     read_csv(file.path(baseline_info$paths$`Macro-Projections`, 'historical.csv'),  show_col_types = FALSE),
     read_csv(file.path(baseline_info$paths$`Macro-Projections`, 'projections.csv'), show_col_types = FALSE)
   )
-
-  # Calculate OASI tax max for all scenarios
-  baseline_info$law <- list(tax_max = calculate_oasi_tax_max(baseline_info))
-
-  for (scenario_id in counterfactual_ids) {
-    counterfactual_infos[[scenario_id]]$law <- list(
-      tax_max = calculate_oasi_tax_max(counterfactual_infos[[scenario_id]])
-    )
-  }
 
   # Initialize summary accumulators
   summary_accumulators <- {
@@ -371,7 +338,7 @@ initialize_simulation <- function() {
 
   # Load price models and compute price_wedge cache
   price_models <- {
-    price_qrf_models <- readRDS(file.path('./cache/price_models', 'price_qrf_models.rds'))
+    price_qrf_models <- readRDS(get_price_model_cache_path(nsece_year))
     list(price_qrf_models = price_qrf_models)
   }
 
@@ -421,6 +388,7 @@ initialize_simulation <- function() {
   if (is_state_run) {
     state_contexts <- list()
     state_metadata <- list()
+    reprice_taxes <- NULL  # tax shells for state-price alpha, loaded on first use
 
     empty_prices <- setNames(
       lapply(counterfactual_ids, function(x) INITIAL_PRICES),
@@ -494,18 +462,34 @@ initialize_simulation <- function() {
         P_st  <- state_base_supply_prices(parse_supply_params_yaml(alpha_supply_override))
         cat(sprintf('  State-price alpha (%s): supply price low/high/home %.2f/%.2f/%.2f vs national %.2f/%.2f/%.2f $/hr\n',
                     st, P_st[2], P_st[3], P_st[4], P_nat[2], P_nat[3], P_nat[4]))
+        # Calibration-year tax shells, baseline policies -- loaded once, as 2a
+        if (is.null(reprice_taxes)) {
+          reprice_shells <- load_tax_shells(get_tax_shell_dir(calibration_year), calibration_year)
+          reprice_taxes <- list(
+            shells   = reprice_shells,
+            policies = load_scenario_policies(list(), c(reprice_shells$credit_params, inflation_2026 = 1))
+          )
+          rm(reprice_shells)
+        }
+        st_hh <- filter_sim_base_hh(sim_base_hh, state_hh_ids)
         repriced <- reprice_alpha_to_supply(
           alpha_data_by_type    = st_alpha_data,
-          state_hh_ids          = state_hh_ids,
-          calibration_data_dir  = file.path(estimation_dir, 'data'),
-          wedge_rows            = st_price_wedge,
+          units_by_type         = prepare_parent_units(
+            parent_units       = st_hh$parent_units,
+            children           = st_hh$children,
+            households         = st_hh$households,
+            tax_shells         = reprice_taxes$shells,
+            cached_price_wedge = st_price_wedge
+          ),
+          policies              = reprice_taxes$policies,
           P_nat                 = P_nat,
           P_state               = P_st,
           other_paid_base_price = base_demand_params$other_paid_base_price,
           calibration_year      = calibration_year,
-          check_net_income      = is.null(substate_alpha),
+          calibration_data_dir  = if (is.null(substate_alpha)) file.path(estimation_dir, 'data'),
           state_postal          = st
         )
+        rm(st_hh)
         print(repriced$diagnostics, row.names = FALSE)
         st_alpha_data   <- repriced$alpha_data_by_type
         state_V_by_type <- repriced$V_by_type
@@ -637,6 +621,7 @@ initialize_simulation <- function() {
   # Return simulation context
   list(
     baseline_id              = baseline_id,
+    tax_shell_id             = tax_shell_id,
     counterfactual_ids       = counterfactual_ids,
     baseline_info            = baseline_info,
     counterfactual_infos     = counterfactual_infos,

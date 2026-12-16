@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=ecec-year-mon
 #SBATCH --partition=day
-#SBATCH --account=sarin
+#SBATCH --account=pi_nrs36
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=32G
 #SBATCH --time=4:00:00

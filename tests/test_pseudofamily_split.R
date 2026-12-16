@@ -1,5 +1,5 @@
 library(dplyr)
-source('src/3_simulation/3b_run_simulation_year.R')
+source('src/shared_functions/prepare_parent_units.R')
 
 x <- tibble(hh_id = 1:3, n_children = 1:3, family_weight = c(10, 20, 30),
             child_id.1 = c(11L, 21L, 31L), child_id.2 = c(NA, 22L, 32L),

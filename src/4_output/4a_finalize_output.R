@@ -286,7 +286,9 @@ finalize_simulation_core <- function(sim_ctx) {
           total_employer_subsidy_baseline = total_employer_subsidy,
           total_cdctc_cost_baseline = total_cdctc_cost,
           total_transfer_cost_baseline = total_transfer_cost,
-          total_tax_revenue_baseline = total_tax_revenue),
+          total_tax_revenue_baseline = total_tax_revenue,
+          total_ctc_cost_baseline = total_ctc_cost,
+          total_eitc_cost_baseline = total_eitc_cost),
         by = 'year'
       )
 
@@ -339,6 +341,9 @@ finalize_simulation_core <- function(sim_ctx) {
         full_cdctc_cost = total_cdctc_cost - total_cdctc_cost_baseline,
         full_transfer_cost = total_transfer_cost - total_transfer_cost_baseline,
         full_tax_change = total_tax_revenue - total_tax_revenue_baseline,
+        # Memo: credit costs already counted in tax change
+        memo_ctc_cost_change = total_ctc_cost - total_ctc_cost_baseline,
+        memo_eitc_cost_change = total_eitc_cost - total_eitc_cost_baseline,
         full_budget_effect = full_tax_change - full_demand_subsidy - full_supply_subsidy
           - full_employer_subsidy - full_cdctc_cost - full_transfer_cost,
         mechanical_cdctc_cost = mechanical_cdctc_cost - total_cdctc_cost_baseline,
@@ -396,6 +401,7 @@ finalize_simulation_core <- function(sim_ctx) {
             behavioral_demand_subsidy, behavioral_supply_subsidy, behavioral_employer_subsidy,
             behavioral_cdctc_cost, behavioral_transfer_cost, behavioral_tax_change,
             behavioral_budget_effect,
+            memo_ctc_cost_change, memo_eitc_cost_change,
             n_children_weighted)
         } else {
           select(., year, total_demand_subsidy, total_supply_subsidy, total_employer_subsidy,
@@ -848,11 +854,13 @@ finalize_simulation_core <- function(sim_ctx) {
             if (is.null(df) || nrow(df) == 0) return(invisible(NULL))
             header_top <- c(group_header, 'Families', 'Base Income',
               'Avg $ Change', '', '', '% of AGI', '', '', '% Gain', '', '',
-              '% Lose', '', '', 'ECEC Burden Level', '', '', '', 'Employment Rate', '', '')
+              '% Lose', '', '', 'ECEC Burden Level', '', '', 'Employment Rate', '', '')
+            # Burden level: baseline, mechanical, total only -- welfare effect a
+            # money measure w/ no cost-based burden (3d never computes one)
             header_bottom <- c('', '', '',
               'Mechanical', 'Welfare', 'Total', 'Mechanical', 'Welfare', 'Total',
               'Mechanical', 'Welfare', 'Total', 'Mechanical', 'Welfare', 'Total',
-              'Baseline', 'Mechanical', 'Welfare', 'Total', 'Baseline', 'Policy', 'pp Change')
+              'Baseline', 'Mechanical', 'Total', 'Baseline', 'Policy', 'pp Change')
             n_cols <- length(header_top)
             write_cell(dist_sheet, section_title, dist_current_row, 1, styles$title)
             dist_current_row <<- dist_current_row + 2
@@ -869,7 +877,7 @@ finalize_simulation_core <- function(sim_ctx) {
               writeData(wb, dist_sheet, t(header_bottom), startRow = dist_current_row + 1, startCol = 1, colNames = FALSE)
               addStyle(wb, dist_sheet, styles$header, rows = dist_current_row:(dist_current_row + 1), cols = 1:n_cols, gridExpand = TRUE)
               for (mc in list(1, 2, 3)) mergeCells(wb, dist_sheet, cols = mc, rows = dist_current_row:(dist_current_row + 1))
-              for (mc in list(4:6, 7:9, 10:12, 13:15, 16:19, 20:22)) mergeCells(wb, dist_sheet, cols = mc, rows = dist_current_row)
+              for (mc in list(4:6, 7:9, 10:12, 13:15, 16:18, 19:21)) mergeCells(wb, dist_sheet, cols = mc, rows = dist_current_row)
               dist_current_row <<- dist_current_row + 2
               for (i in 1:nrow(year_data)) {
                 rd <- year_data[i, ]
@@ -891,14 +899,13 @@ finalize_simulation_core <- function(sim_ctx) {
                   list(rd$frac_total_loss, 15, styles$percent),
                   list(rd$avg_baseline_ecec_burden_level, 16, styles$percent),
                   list(rd$avg_mechanical_ecec_burden_level, 17, styles$percent),
-                  list(rd$avg_welfare_ecec_burden_level, 18, styles$percent),
-                  list(rd$avg_total_ecec_burden_level, 19, styles$percent)
+                  list(rd$avg_total_ecec_burden_level, 18, styles$percent)
                 )
                 for (cs in col_specs) write_cell(dist_sheet, cs[[1]], dist_current_row, cs[[2]], cs[[3]])
                 if ('baseline_employment_rate' %in% names(rd)) {
-                  write_cell(dist_sheet, rd$baseline_employment_rate, dist_current_row, 20, styles$percent)
-                  write_cell(dist_sheet, rd$policy_employment_rate, dist_current_row, 21, styles$percent)
-                  write_cell(dist_sheet, rd$pp_employment_change, dist_current_row, 22, styles$pct_pp)
+                  write_cell(dist_sheet, rd$baseline_employment_rate, dist_current_row, 19, styles$percent)
+                  write_cell(dist_sheet, rd$policy_employment_rate, dist_current_row, 20, styles$percent)
+                  write_cell(dist_sheet, rd$pp_employment_change, dist_current_row, 21, styles$pct_pp)
                 }
                 dist_current_row <<- dist_current_row + 1
               }
@@ -913,7 +920,7 @@ finalize_simulation_core <- function(sim_ctx) {
             'frac_mechanical_gain', 'frac_welfare_gain', 'frac_total_gain',
             'frac_mechanical_loss', 'frac_welfare_loss', 'frac_total_loss',
             'avg_baseline_ecec_burden_level', 'avg_mechanical_ecec_burden_level',
-            'avg_welfare_ecec_burden_level', 'avg_total_ecec_burden_level',
+            'avg_total_ecec_burden_level',
             'baseline_employment_rate', 'policy_employment_rate', 'pp_employment_change')
 
           strip_prefix <- function(x) {
@@ -931,6 +938,8 @@ finalize_simulation_core <- function(sim_ctx) {
           agi_levels <- c('$0-10k', '$10-25k', '$25-50k', '$50-75k', '$75-100k',
             '$100-150k', '$150-200k', '$200-250k', '$250-500k', '$500k+')
           parent_age_levels <- c('Under 25', '25-29', '30-34', '35-39', '40+')
+          race_eth_levels <- c('Hispanic', 'White', 'Black', 'Asian or Pacific Islander', 'Other or multiple')
+          educ_levels <- c('Less than high school', 'High school', 'Some college', 'Bachelor\'s or more')
 
           tables <- list(
             list('Overall', 'overall', 'Group'),
@@ -939,7 +948,9 @@ finalize_simulation_core <- function(sim_ctx) {
             list('Distributional Impact by AGI Group', 'agi_group', 'AGI Group', agi_levels, strip_prefix),
             list('By Marital Status', 'marital', 'Status'),
             list('By Number of Children', 'n_children', 'Children'),
-            list('By Parent Age', 'parent_age', 'Parent Age', parent_age_levels, strip_prefix)
+            list('By Parent Age', 'parent_age', 'Parent Age', parent_age_levels, strip_prefix),
+            list('By Parent Race and Ethnicity', 'race_ethnicity', 'Race/Ethnicity', race_eth_levels, strip_prefix),
+            list('By Parent Education', 'parent_education', 'Education', educ_levels, strip_prefix)
           )
           for (tbl in tables) {
             tbl_data <- dist_data %>% filter(dimension == tbl[[2]]) %>% select(any_of(dist_cols))
@@ -950,7 +961,7 @@ finalize_simulation_core <- function(sim_ctx) {
 
           setColWidths(wb, dist_sheet, cols = 1, widths = 18)
           setColWidths(wb, dist_sheet, cols = 2:3, widths = 13)
-          setColWidths(wb, dist_sheet, cols = 4:22, widths = 12)
+          setColWidths(wb, dist_sheet, cols = 4:21, widths = 12)
         }
       }
 
@@ -1922,7 +1933,7 @@ finalize_simulation_core <- function(sim_ctx) {
                       sprintf('$%.2fB', row$mechanical_supply_subsidy),
                       sprintf('$%.2fB', mech_employer),
                       sprintf('$%.2fB', mech_cdctc),
-                      '$0.00B',
+                      sprintf('$%.2fB', row$mechanical_tax_change),
                       sprintf('$%.2fB', row$mechanical_budget_effect)))
           cat(sprintf('      %-14s %14s %14s %14s %14s %14s %18s\n',
                       'Behavioral:',

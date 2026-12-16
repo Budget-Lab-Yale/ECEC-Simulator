@@ -98,7 +98,7 @@ price_wedge_income_pctiles <- function(parent_units, households, geo = NULL) {
     Hmisc::wtd.quantile(x = d$x, weight = d$w, probs = seq(0.01, 0.99, 0.01))
   })
 
-  pctile <- assign_income_pctile(eval_income, group, cutpoints)
+  pctile <- assign_income_pctile_grouped(eval_income, group, cutpoints)
   tibble(hh_id = pu$hh_id, parent_unit_id = pu$parent_unit_id, income_pctile = pctile)
 }
 
@@ -173,8 +173,7 @@ compute_price_wedge_cache_main <- function(parent_units, children, households, q
 
   cache_df <- cache_df %>%
     mutate(
-      income_pctile = cut(baseline_agi, c(-Inf, income_pctiles, Inf), labels = 1:100) %>%
-        as.character() %>% as.integer(),
+      income_pctile = assign_income_pctile(baseline_agi, income_pctiles),
       region_factor = factor(region, levels = qrf_models$center_low_price$region_levels)
     )
 

@@ -89,8 +89,9 @@ check_urban_density_built <- function(built, what, rebuild_step) {
 
   #----------------------------------------------------------------------------
   # Stops when run's urban-density setting differs from setting an interface
-  # piece was built under. Unlabeled piece (built before switch, 2026-10-14)
-  # = '1': every interface since 2026-10-12 used density.
+  # piece was built under. Unlabeled piece = '0': v2-dev, main build w/o
+  # switch (density off). Unlabeled state interfaces of 2026-10 (density on)
+  # predate tax shells, unusable on merged model.
   #
   # Params:
   #   - built (chr): label stored w/ piece, NULL if none
@@ -101,10 +102,10 @@ check_urban_density_built <- function(built, what, rebuild_step) {
   #----------------------------------------------------------------------------
 
   run <- get_urban_density_setting()
-  label <- if (is.null(built)) '1' else as.character(built)
+  label <- if (is.null(built)) '0' else as.character(built)
   if (!identical(label, run)) {
     stop(what, ' built under ECEC_URBAN_DENSITY=', label,
-         if (is.null(built)) ' (unlabeled: built before the switch, density on)' else '',
+         if (is.null(built)) ' (unlabeled: built without the switch, density off)' else '',
          ', this run uses ', run, '. Set ECEC_URBAN_DENSITY=', label,
          ', or rerun ', rebuild_step, ' and later stages under ECEC_URBAN_DENSITY=', run, '.')
   }
@@ -136,7 +137,7 @@ check_interface_urban_density <- function(data_dir, steps = c('1a', '1b')) {
 
   #----------------------------------------------------------------------------
   # Stops when a stage's marker (write_urban_density_marker()) differs from
-  # run's setting. Missing marker = legacy, '1' (check_urban_density_built()).
+  # run's setting. Missing marker = '0' (check_urban_density_built()).
   #
   # Params:
   #   - data_dir (chr): estimation/data

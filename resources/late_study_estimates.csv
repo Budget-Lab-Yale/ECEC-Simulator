@@ -1,0 +1,16 @@
+age_group,study,arm,est,se,source
+34,Kline and Walters (2016),nc,0.370,0.088,Table VIII col 4 full model (Head Start vs non-center care; first-year cognitive composite)
+34,Kline and Walters (2016),cc,-0.093,0.154,Table VIII col 4 full model (Head Start vs other center; first-year cognitive composite)
+34,Feller and others (2016),nc,0.230,0.040,Table 9 posterior median; SD approx. from 95% credible interval [0.15; 0.30] (Head Start vs non-center care; first-year PPVT)
+34,Feller and others (2016),cc,0.000,0.070,Table 9 posterior median; SD approx. from 95% credible interval [-0.13; 0.14] (Head Start vs other center; first-year PPVT)
+34,Cascio (2023) UPK,mix,0.569,0.315,Table 2 col 4 (universal pre-K; pooled reading and math IV)
+34,Cascio (2023) TPK,mix,-0.373,0.513,Table 2 col 4 (targeted pre-K; pooled reading and math IV)
+34,Watts and others (2019),mix,0.266,0.056,Table 10 (Tennessee Voluntary Pre-K; end-of-pre-K 2SLS; Woodcock-Johnson composite; intensive subsample)
+34,Humphries and others (2024),mix,0.062,0.072,NBER w33038 Fig 4(a) (New Haven pre-K lottery; Kindergarten Entrance Inventory)
+u3,Herbst (2013),c,-0.407,0.186,Table 10 col 3 Panel B / 0.29 (center vs parental)
+u3,Herbst (2013),h,-0.483,0.169,Table 10 col 3 Panel B / 0.29 (non-relative vs parental)
+u3,Herbst (2013),o,-0.276,0.193,Table 10 col 3 Panel B / 0.29 (relative vs parental)
+u3,Bernal and Keane (2011),c,0.101,0.142,Table 13 col 5 LIML x 4 / 0.1861 (formal care vs maternal)
+u3,Bernal and Keane (2011),h,0.147,0.148,Table 13 col 5 LIML x 4 / 0.1861 (non-relative home vs maternal)
+u3,Bernal and Keane (2011),o,-0.161,0.062,Table 13 col 5 LIML x 4 / 0.1861 (relative vs maternal)
+u3,Herbst (2026),mix,0.300,0.150,IZA DP 17430 (2024) Table 4: 0.3714 PPVT points per month (SE 0.1861) = approx. 0.025 SD per month x 12

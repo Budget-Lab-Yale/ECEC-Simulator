@@ -70,11 +70,10 @@ substate_alpha_path <- function(estimation_dir, pu_type, year, geo) {
 
 
 
-compute_substate_alphas <- function(parent_units_wide, acs_tables,
+compute_substate_alphas <- function(parent_units_by_type, acs_tables,
                                     build_type_data, compute_V, supply_prices,
-                                    other_paid_base_price, wage_perturbation,
-                                    tax_max, data_dir, estimation_dir,
-                                    year = 2019, price_qrf_models = NULL) {
+                                    other_paid_base_price, policies, data_dir,
+                                    estimation_dir, year, price_qrf_models = NULL) {
 
   #----------------------------------------------------------------------------
   # Writes alpha_<type>_<year>_<geo>.rds for every sub-state geography, after
@@ -85,7 +84,8 @@ compute_substate_alphas <- function(parent_units_wide, acs_tables,
   # households lack countyfip. No RNG draws.
   #
   # Params:
-  #   - parent_units_wide (df): 2a wide parent units (w/ national price_wedge.*)
+  #   - parent_units_by_type (list): 2a prepare_parent_units() output by type
+  #       (w/ national price_wedge.*, tax shells)
   #   - acs_tables (list): 2a processed_acs_2019 (households used: hh_id,
   #       income, region, statefip, countyfip; parent_units, children for
   #       geo's wedges)
@@ -93,15 +93,14 @@ compute_substate_alphas <- function(parent_units_wide, acs_tables,
   #   - compute_V (fn): 2a compute_V_crra()
   #   - supply_prices (num vec): baseline supply prices by sector
   #   - other_paid_base_price (dbl): Other Paid base price
-  #   - wage_perturbation (dbl): 2a wage multiplier (1.01)
-  #   - tax_max (dbl): OASI taxable earnings cap
+  #   - policies (list): baseline policies (load_scenario_policies())
   #   - data_dir (chr): estimation/data (1b enrollment files)
   #   - estimation_dir (chr): estimation/ -- reads national alpha rds (beta,
   #       rho at full precision, rows to align), writes geo rds beside it
   #   - year (int): calibration year
   #   - price_qrf_models (list): price forests (1a, price_qrf_models.rds) --
   #       geo's wedges recomputed on own income ranks; NULL (wedge off) keeps
-  #       parent_units_wide wedges (1.0)
+  #       parent_units_by_type wedges (1.0)
   #
   # Returns: (chr vec, invisible) geos written
   #----------------------------------------------------------------------------
@@ -140,7 +139,7 @@ compute_substate_alphas <- function(parent_units_wide, acs_tables,
     # Geo rows: own price wedge -- forest wedge at geo's own income ranks
     # (center_low, other_paid differ from national); wedge off -> national
     # 1.0 wedges
-    pu_geo <- parent_units_wide %>% filter(hh_id %in% geo_ids)
+    geo_wedge <- NULL
     if (!is.null(price_qrf_models)) {
       geo_pctiles <- price_wedge_income_pctiles(acs_tables$parent_units, acs_tables$households, geo)
       geo_wedge <- compute_price_wedge_cache(
@@ -150,11 +149,6 @@ compute_substate_alphas <- function(parent_units_wide, acs_tables,
         price_qrf_models = price_qrf_models,
         income_pctiles   = geo_pctiles
       )
-      wedge_cols <- paste0('price_wedge.', PRICE_WEDGE_TYPES)
-      pu_geo <- pu_geo %>%
-        select(-all_of(wedge_cols)) %>%
-        left_join(geo_wedge, by = c('hh_id', 'parent_unit_id')) %>%
-        mutate(across(all_of(wedge_cols), ~ coalesce(.x, 1.0)))
       cat('  ', geo, ' price wedge rows on own income ranks\n', sep = '')
     }
 
@@ -163,17 +157,23 @@ compute_substate_alphas <- function(parent_units_wide, acs_tables,
 
     for (i in seq_along(PARENT_UNIT_NAMES)) {
       pu_type <- PARENT_UNIT_NAMES[i]
+      pu_geo <- parent_units_by_type[[pu_type]] %>% filter(hh_id %in% geo_ids)
+      if (!is.null(geo_wedge)) {
+        wedge_cols <- paste0('price_wedge.', PRICE_WEDGE_TYPES)
+        pu_geo <- pu_geo %>%
+          select(-any_of(wedge_cols)) %>%
+          left_join(geo_wedge, by = c('hh_id', 'parent_unit_id')) %>%
+          mutate(across(all_of(wedge_cols), ~ coalesce(.x, 1.0)))
+      }
       d <- build_type_data(
         pu_type               = pu_type,
         n_children            = PARENT_UNIT_N_CHILDREN[i],
-        child_cat             = PARENT_UNIT_CHILD_CATEGORY[i],
-        parent_units_wide     = pu_geo,
+        pu_subset             = pu_geo,
         enrollment            = enr,
         enrollment_joint      = enr_joint,
         supply_prices         = supply_prices,
         other_paid_base_price = other_paid_base_price,
-        wage_perturbation     = wage_perturbation,
-        tax_max               = tax_max
+        policies              = policies
       )
       if (nrow(d) == 0) next
 
@@ -231,7 +231,7 @@ compute_substate_alphas <- function(parent_units_wide, acs_tables,
       if (!same_ids || !same_w) {
         stop('compute_substate_alphas: ', geo, ' ', pu_type, ' rows (', nrow(row_ids),
              ') do not match ', geo, ' rows of ', basename(nat_path), ' (', nrow(nat_ids),
-             ') in order / child weights. Check parent_units_wide filter.')
+             ') in order / child weights. Check parent_units_by_type filter.')
       }
 
       p_rec <- compute_probs_from_alpha(alpha, V)

@@ -34,6 +34,9 @@ state_data/work/
 *.synctex(busy)
 *.toc
 
+# Score runscript -- kept on Bouchet, out of public repo
+config/runscripts/report_runs.csv
+
 # Python bytecode
 __pycache__/
 
@@ -50,3 +53,6 @@ state_data/docs/*
 resources/bls_oews/*.zip
 resources/bea/*.zip
 resources/ndcp/*.xlsx
+
+# Memos, results, local build files -- never on GitHub
+local/

@@ -17,7 +17,7 @@ eval(find_assignment(code, 'solve_group_employment_shift'))
 
 check_shift <- function(prob, target, weights = rep(1, length(prob))) {
   cache <- list(test = list(emp0 = prob, weight = weights))
-  shift <- solve_group_employment_shift(NULL, 'test', target, NULL, cache)
+  shift <- solve_group_employment_shift('test', target, cache)
   achieved <- weighted.mean(emp_prob_with_shift(prob, shift), weights)
   stopifnot(is.finite(shift), abs(achieved - target) < 1e-6)
   shift
@@ -28,6 +28,6 @@ stopifnot(check_shift(1 - 1e-12, 0.894236668625194) < -20,
           check_shift(1e-12, 0.6) > 20)
 check_shift(c(0.1, 0.4, 0.9), 0.65, c(1, 2, 3))
 check_shift(c(0, 1), 0.4)
-stopifnot(solve_group_employment_shift(NULL, 'test', 0.5, NULL,
+stopifnot(solve_group_employment_shift('test', 0.5,
           list(test = list(emp0 = numeric(0), weight = numeric(0)))) == 0)
 cat('PASS: extreme and mixed employment probabilities, expanded bounds, empty groups\n')

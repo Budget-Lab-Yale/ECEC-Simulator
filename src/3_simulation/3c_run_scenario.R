@@ -6,74 +6,44 @@
 # Primary function: run_scenario()
 #
 # File-scope functions (called from outside this file):
-#   - write_price_deltas(), compute_base_matrices(), build_final_components()
-#   - extract_selected_values(), compute_group_employment_rate()
-#   - crra_utility(), compute_V_crra()
+#   - write_price_deltas(), compute_base_matrices()
+#   - build_employment_matrix(), compute_other_paid_cost()
+#   - compute_group_employment_rate()
+#   - crra_utility(), compute_V_crra(), utility_from_net_income()
+#   - compute_base_utility_matrix(), apply_employment_shifts(),
+#     probs_from_base_utility(), get_demand_prob_matrix()
+#
+# Quantity-limited (rationed) demand policies: offer-state solve, discrete
+# stage in shared_functions/rationing.R
 #------------------------------------------------------------------------------
 
 
 
-extract_selected_values <- function(df, choices, column_prefix, n_choices) {
-
-  #----------------------------------------------------------------------------
-  # Extracts the value from the selected choice column for each row.
-  # Uses matrix indexing on {prefix}.1 ... {prefix}.n columns.
-  #
-  # Params:
-  #   - df (df): Parent units dataframe with wide-format columns
-  #   - choices (int vec): Integer vector of selected choice indices per row
-  #   - column_prefix (chr): Prefix for wide columns (e.g. 'agi', 'taxes')
-  #   - n_choices (int): Number of choices (columns {prefix}.1 ... {prefix}.n)
-  #
-  # Returns: (num vec) Values from the selected choice column for each row
-  #----------------------------------------------------------------------------
-
-  n_units <- nrow(df)
-  col_names <- paste0(column_prefix, '.', 1:n_choices)
-
-  # Extract as matrix for efficient indexing
-  value_matrix <- as.matrix(df[, col_names])
-
-  # Extract value at selected choice for each row
-  # Use matrix indexing: cbind(row_indices, col_indices)
-  values <- value_matrix[cbind(1:n_units, choices)]
-
-  return(values)
-}
-
-
-
 compute_group_employment_rate <- function(P, group, parent_units_list, demand_params,
-                                          employment_shifts, policy_demand, policy_cdctc,
-                                          cpi_growth_factor,
-                                          demand_policy = NULL, offer_rates = NULL,
-                                          policy_transfer = NULL) {
+                                          employment_shifts, policies, cpi_growth_factor,
+                                          offer_rates = NULL) {
 
   #----------------------------------------------------------------------------
   # Computes weighted employment rate for a single demographic group at given
-  # prices P and employment shifts.
-  #
-  # Offer-aware: for rationed policies, pass the loaded demand_policy object
-  # and equilibrium offer_rates; the rate is then computed from the offer-
-  # mixture probability matrix (linear aggregates are exact functions of it).
+  # prices P and employment shifts. Rationed policies: rate from offer-mixture
+  # probabilities at equilibrium offer rates (linear aggregates exact in them).
   #
   # Params:
   #   - P (num vec): Price vector (length 4, one per market sector)
   #   - group (chr): Demographic group identifier (e.g. pc_group value)
-  #   - parent_units_list (list): Named list of parent unit dataframes by type
+  #   - parent_units_list (list): Named list of parent unit dataframes by type,
+  #       after apply_tax_policies()
   #   - demand_params (list): Demand model parameters by parent unit type
   #   - employment_shifts (num vec): Named vector of employment shifts by group
-  #   - policy_demand (fn): Demand policy function
-  #   - policy_cdctc (fn): CDCTC policy function
+  #   - policies (list): load_scenario_policies()
   #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
-  #   - demand_policy (list or NULL): Loaded demand policy object; required
-  #       (with offer_rates) for rationed policies
-  #   - offer_rates (num vec or NULL): Length-4 equilibrium offer rates
+  #   - offer_rates (num vec or NULL): Length-4 equilibrium offer rates,
+  #       required for rationed policies
   #
   # Returns: (dbl) Weighted employment rate for the group (scalar)
   #----------------------------------------------------------------------------
 
-  rationed <- !is.null(demand_policy) && !is.null(demand_policy$rationing)
+  rationed <- !is.null(policies$demand_policy$rationing)
   if (rationed && is.null(offer_rates)) {
     stop('compute_group_employment_rate: rationed policy requires offer_rates ',
          '(pass the equilibrium result offer rates).')
@@ -95,37 +65,23 @@ compute_group_employment_rate <- function(P, group, parent_units_list, demand_pa
 
     pu_group <- pu_df[group_mask, , drop = FALSE]
 
-    # Get probability matrix with employment shifts applied
-    # (offer-mixture probabilities for rationed policies)
+    # Get probability matrix with employment shifts applied (offer mixture
+    # for rationed policies -- non-rationed sectors have offer rate exactly 0)
     p_matrix <- if (rationed) {
-      get_rationed_prob_matrix(
+      get_rationed_prob_matrix(P, pu_group, n_children, demand_params, pu_name, policies,
+                               cpi_growth_factor, employment_shifts, offer_rates,
+                               rationed_sectors = which(offer_rates > 0))
+    } else {
+      get_demand_prob_matrix(
         P = P,
         parent_units_df = pu_group,
         n_children = n_children,
         demand_params = demand_params,
         pu_name = pu_name,
-        demand_policy = demand_policy,
-        policy_cdctc = policy_cdctc,
+        policies = policies,
         cpi_growth_factor = cpi_growth_factor,
-        employment_shifts = employment_shifts,
-        offer_rates = offer_rates,
-        # Non-rationed sectors have offer rate exactly 0; rationed sectors are
-        # strictly positive (interior root or r = 1 corner)
-        rationed_sectors = which(offer_rates > 0)
+        employment_shifts = employment_shifts
       )
-    } else {
-      get_demand_prob_matrix(
-      P = P,
-      parent_units_df = pu_group,
-      n_children = n_children,
-      demand_params = demand_params,
-      pu_name = pu_name,
-      policy_demand = policy_demand,
-      policy_cdctc = policy_cdctc,
-      cpi_growth_factor = cpi_growth_factor,
-      employment_shifts = employment_shifts,
-      policy_transfer = policy_transfer
-    )
     }
 
     # Get working choice mask
@@ -249,20 +205,25 @@ compute_supply_residuals <- function(P, Qd, supply_params, policy_supply = ident
   # This flows through to lower unit costs -> lower equilibrium prices -> higher demand.
   # Fiscal cost = hours * L_req * subsidy_rate (computed in fiscal_cost.R)
   #
+  # Subsidy base = payroll (L_req, worker hours); unit cost = labor cost
+  # (L_req * M, see get_labor_cost_matrix()) -- 25% payroll credit pays 25%
+  # of wages, not of benefits (Anna, 2026-11-23).
+  #
   # NOTE: supply_params$employer_subsidy is assumed to already be in current-year
   # dollars (same units as w), and is applied only to supply_params$employer_subsidy_sectors.
 
+  LC <- get_labor_cost_matrix(supply_params)
+
   if (!is.null(supply_params$employer_subsidy_pct)) {
-    # Percentage-based subsidy: effective wage = w * (1 - pct)
+    # Percentage-based subsidy: pct of payroll
     pct <- supply_params$employer_subsidy_pct
     employer_subsidy_sectors <- supply_params$employer_subsidy_sectors
     if (is.null(employer_subsidy_sectors)) {
       employer_subsidy_sectors <- seq_len(nrow(supply_params$L_req))
     }
 
-    w_effective <- w * (1 - pct)
-    unit_cost_unsubsidized <- as.vector(supply_params$L_req %*% w)
-    unit_cost_subsidized <- as.vector(supply_params$L_req %*% w_effective)
+    unit_cost_unsubsidized <- as.vector(LC %*% w)
+    unit_cost_subsidized <- unit_cost_unsubsidized - as.vector(supply_params$L_req %*% (w * pct))
     unit_cost <- unit_cost_unsubsidized
     unit_cost[employer_subsidy_sectors] <- unit_cost_subsidized[employer_subsidy_sectors]
   } else if (!is.null(supply_params$employer_subsidy)) {
@@ -275,22 +236,22 @@ compute_supply_residuals <- function(P, Qd, supply_params, policy_supply = ident
       employer_subsidy_sectors <- seq_len(nrow(supply_params$L_req))
     }
 
-    # Effective wage for cost calculation (floored at small positive to avoid negative)
-    w_effective <- pmax(w - supply_params$employer_subsidy, 0.01)
+    # Subsidy per worker hour, capped so effective wage stays >= 0.01
+    subsidy_eff <- pmin(supply_params$employer_subsidy, w - 0.01)
 
     # Apply subsidy only to covered sectors; uncovered sectors use unsubsidized wages.
-    unit_cost_unsubsidized <- as.vector(supply_params$L_req %*% w)
-    unit_cost_subsidized <- as.vector(supply_params$L_req %*% w_effective)
+    unit_cost_unsubsidized <- as.vector(LC %*% w)
+    unit_cost_subsidized <- unit_cost_unsubsidized - as.vector(supply_params$L_req %*% subsidy_eff)
     unit_cost <- unit_cost_unsubsidized
     unit_cost[employer_subsidy_sectors] <- unit_cost_subsidized[employer_subsidy_sectors]
   } else {
-    unit_cost <- as.vector(supply_params$L_req %*% w)
+    unit_cost <- as.vector(LC %*% w)
   }
 
 
   # -- Step 3: Unit cost ----
 
-  # Unit labor cost by sector: c[s] = sum_l (L_req[s,l] * w_l), with optional
+  # Unit labor cost by sector: c[s] = sum_l (L_req[s,l] * M[s,l] * w_l), with optional
   # employer subsidy applied only to covered sectors (see Step 2c).
 
 
@@ -367,52 +328,318 @@ compute_V_crra <- function(consumption, beta, rho) {
 
 
 
-get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params,
-                                   pu_name = NULL, policy_demand = NULL, policy_cdctc = NULL,
-                                   cpi_growth_factor = 1.0, employment_shifts = NULL,
-                                   policy_transfer = NULL) {
+match_alpha_to_parent_units <- function(parent_units_df, type_params) {
 
   #----------------------------------------------------------------------------
-  # Returns probability matrix using alpha-based model: p = exp(alpha + V) / Z.
-  # Optionally applies employment_shifts to working choices.
+  # Matches calibrated alpha rows to parent_units_df on
+  # (hh_id, parent_unit_id, pseudofamily_id) and prepends the zero reference
+  # column for choice 1. Stops on duplicate keys or unmatched households.
+  #
+  # Params:
+  #   - parent_units_df (df): Parent units dataframe for a single type
+  #   - type_params (list): Demand parameters for this type (alpha, row_ids)
+  #
+  # Returns: (dbl matrix) n_units x n_choices alpha matrix, first column 0
+  #----------------------------------------------------------------------------
+
+  alpha <- type_params$alpha
+  row_ids <- type_params$row_ids
+  n_rows <- nrow(parent_units_df)
+
+  # Join keys as character, one string per row (separator never in an id)
+  make_keys <- function(df) {
+    pseudofamily_id <- if ('pseudofamily_id' %in% names(df)) df[['pseudofamily_id']] else rep(1L, nrow(df))
+    paste(as.character(df[['hh_id']]),
+          as.character(df[['parent_unit_id']]),
+          as.character(pseudofamily_id),
+          sep = '\037')
+  }
+  alpha_keys <- make_keys(row_ids)
+  pu_keys <- make_keys(parent_units_df)
+
+  # Validate key uniqueness to avoid ambiguous matches
+  if (anyDuplicated(alpha_keys) > 0) {
+    stop('match_alpha_to_parent_units: alpha row_ids contain duplicate keys. ',
+         'This would create an ambiguous match.')
+  }
+  if (anyDuplicated(pu_keys) > 0) {
+    stop('match_alpha_to_parent_units: parent_units_df contains duplicate keys. ',
+         'This indicates duplicated rows for (hh_id, parent_unit_id, pseudofamily_id).')
+  }
+
+  # Find the alpha row for each parent unit
+  alpha_idx <- match(pu_keys, alpha_keys)
+
+  n_unmatched <- sum(is.na(alpha_idx))
+  if (n_unmatched > 0) {
+    stop(sprintf(
+      'match_alpha_to_parent_units: %d of %d rows have no matching alpha. ',
+      n_unmatched, n_rows
+    ), 'Check that calibration data covers all simulation households.')
+  }
+
+  # Reorder alpha to parent_units_df row order and prepend the choice-1 zero column
+  cbind(0, alpha[alpha_idx, , drop = FALSE])
+}
+
+
+
+compute_base_utility_matrix <- function(P, parent_units_df, n_children, demand_params,
+                                        pu_name, policies, cpi_growth_factor = 1.0,
+                                        policy_fixed = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Returns the utility of net income by choice, V = beta * u(NI), before any
+  # employment shifts. NI is each choice's net income at prices P, deflated to
+  # 2019 dollars. This is the only part of the demand probabilities that
+  # depends on prices, so a caller that needs probabilities at the same P
+  # more than once can compute it once and pass it to probs_from_base_utility().
   #
   # Params:
   #   - P (num vec): Price vector (length 4, one per market sector)
-  #   - parent_units_df (df): Parent units dataframe for a single type
+  #   - parent_units_df (df): Parent units dataframe for a single type, after
+  #       apply_tax_policies()
   #   - n_children (int): Number of children (1 or 2)
   #   - demand_params (list): Demand model parameters by parent unit type
   #   - pu_name (chr): Parent unit type name (e.g. 'c1_p1')
-  #   - policy_demand (fn): Demand policy function (or NULL for baseline)
-  #   - policy_cdctc (fn): CDCTC policy function (or NULL for baseline)
+  #   - policies (list): load_scenario_policies()
   #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
-  #   - employment_shifts (num vec): Named vector of shifts by group (or NULL)
+  #   - policy_fixed (list): prepare_policy_fixed_cache() for exactly these
+  #       rows and policies, or NULL to build it here
+  #
+  # Returns: (dbl matrix) n_units x n_choices utility matrix
+  #----------------------------------------------------------------------------
+
+  type_params <- demand_params[[pu_name]]
+
+  pc <- compute_policy_components(parent_units_df, P, n_children, demand_params, policies,
+                                   cpi_growth_factor, fixed = policy_fixed)
+
+  if (any(!is.finite(pc$net_income_matrix))) {
+    for (part in c('subsidy_matrix', 'taxes_matrix', 'cdctc_matrix', 'transfer_matrix')) {
+      if (any(!is.finite(pc[[part]]))) stop('compute_base_utility_matrix: non-finite ', part, ' (', pu_name, ').')
+    }
+    stop('compute_base_utility_matrix: non-finite net income from AGI, MAGI or care cost (', pu_name, ').')
+  }
+
+  utility_from_net_income(pc$net_income_matrix, parent_units_df, type_params, pu_name)
+}
+
+
+
+utility_from_net_income <- function(NI, parent_units_df, type_params, pu_name) {
+
+  #----------------------------------------------------------------------------
+  # V = beta * u(NI) in REAL 2019 dollars. beta/rho calibrated on 2019-dollar
+  # net income -- without deflation, nominal income growth would change
+  # behavior over time. Shared by solver, final equilibrium block, rationed
+  # offer variants.
+  #
+  # Params:
+  #   - NI (dbl matrix): n_units x n_choices net income (nominal)
+  #   - parent_units_df (df): Same rows, with cpi_factor_2019
+  #   - type_params (list): Demand parameters of the type (beta, rho)
+  #   - pu_name (chr): Parent unit type name (error messages)
+  #
+  # Returns: (dbl matrix) n_units x n_choices utility
+  #----------------------------------------------------------------------------
+
+  if (is.null(type_params$beta)) {
+    stop('Missing demand parameters for type ', pu_name, '. Required: beta and rho')
+  }
+
+  cpi_factor_2019 <- parent_units_df[['cpi_factor_2019']]
+  if (is.null(cpi_factor_2019)) {
+    cpi_factor_2019 <- 1.0
+  } else {
+    cpi_factor_2019 <- unique(cpi_factor_2019)
+    if (length(cpi_factor_2019) != 1 || !is.finite(cpi_factor_2019) || cpi_factor_2019 <= 0) {
+      stop('utility_from_net_income: invalid cpi_factor_2019 (must be a single positive finite value) for ', pu_name, '.')
+    }
+  }
+
+  V_matrix <- compute_V_crra(NI / cpi_factor_2019, type_params$beta, type_params$rho)
+
+  if (any(!is.finite(V_matrix))) {
+    stop('utility_from_net_income: non-finite V_matrix from CRRA utility (', pu_name, ').')
+  }
+
+  V_matrix
+}
+
+
+
+apply_employment_shifts <- function(V_matrix, n_children, employment_shifts = NULL,
+                                    group_rows = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Adds each group's employment shift to utility of working choices.
+  #
+  # Params:
+  #   - V_matrix (dbl matrix): n_units x n_choices utility. R copies it on
+  #       first change, so caller's is untouched
+  #   - n_children (int): 1 or 2
+  #   - employment_shifts (num vec): Shifts named by group, or NULL for none
+  #   - group_rows (list): Row indices of each group in these rows, named by
+  #       group. Group with no entry gets no shift (type with no pc_group)
+  #
+  # Returns: (dbl matrix) Shifted utility
+  #----------------------------------------------------------------------------
+
+  if (!is.null(employment_shifts) && any(employment_shifts != 0)) {
+    working_mask <- get_working_choice_mask(n_children)
+    for (g in names(employment_shifts)) {
+      if (employment_shifts[g] != 0) {
+        rows_g <- group_rows[[g]]
+        if (length(rows_g) > 0) {
+          V_matrix[rows_g, working_mask] <- V_matrix[rows_g, working_mask] + employment_shifts[g]
+        }
+      }
+    }
+  }
+
+  V_matrix
+}
+
+
+
+probs_from_base_utility <- function(V_base_matrix, alpha_full, n_children,
+                                    employment_shifts = NULL, group_rows = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Demand probabilities p = exp(alpha + V) / Z from the utility of net income
+  # at some prices, after adding each group's employment shift to the utility
+  # of the working choices.
+  #
+  # Params:
+  #   - V_base_matrix (dbl matrix): compute_base_utility_matrix(), n_units x
+  #       n_choices. R copies it on the first change, so the caller's is
+  #       untouched
+  #   - alpha_full (dbl matrix): match_alpha_to_parent_units() for the same rows
+  #   - n_children (int): Number of children (1 or 2)
+  #   - employment_shifts (num vec): Shifts named by group, or NULL for none
+  #   - group_rows (list): Row indices of each group in these rows, named by
+  #       group. A group with no entry gets no shift (a type with no pc_group)
   #
   # Returns: (matrix) n_units x n_choices probability matrix
   #----------------------------------------------------------------------------
 
-  # Extract type-specific demand parameters
-  type_params <- demand_params[[pu_name]]
+  compute_probs_from_alpha(alpha_full,
+                           apply_employment_shifts(V_base_matrix, n_children, employment_shifts, group_rows))
+}
 
-  # Validate alpha is available (required for alpha-based model)
+
+
+get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params,
+                                   pu_name, policies, cpi_growth_factor, employment_shifts) {
+
+  #----------------------------------------------------------------------------
+  # Demand probabilities for parent units that run_scenario() has not
+  # prepared (employment-rate diagnostics on one group's units): matches alpha
+  # to the rows, builds the budgets at P, finds each group's rows, then calls
+  # probs_from_base_utility().
+  #
+  # Params:
+  #   - P (num vec): Price vector (length 4, one per market sector)
+  #   - parent_units_df (df): Parent units dataframe for a single type, after
+  #       apply_tax_policies()
+  #   - n_children (int): Number of children (1 or 2)
+  #   - demand_params (list): Demand model parameters by parent unit type
+  #   - pu_name (chr): Parent unit type name (e.g. 'c1_p1')
+  #   - policies (list): load_scenario_policies()
+  #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
+  #   - employment_shifts (num vec): Shifts named by group, or NULL for none
+  #
+  # Returns: (matrix) n_units x n_choices probability matrix
+  #----------------------------------------------------------------------------
+
+  type_params <- demand_params[[pu_name]]
   if (is.null(type_params$alpha)) {
     stop('get_demand_prob_matrix: alpha matrix not found for ', pu_name, '. ',
          'Re-run calibration to generate alpha matrices.')
   }
 
-  # ALPHA-BASED MODEL: p = exp(alpha + V) / Z
-  # This applies to both baseline and counterfactual scenarios
-  um <- compute_policy_utility_matrix(
-    P, parent_units_df, n_children, demand_params, pu_name,
-    policy_demand, policy_cdctc, cpi_growth_factor,
-    employment_shifts = employment_shifts,
-    policy_transfer = policy_transfer
-  )
+  V_matrix <- compute_base_utility_matrix(P, parent_units_df, n_children, demand_params,
+                                          pu_name, policies, cpi_growth_factor)
+  alpha_full <- match_alpha_to_parent_units(parent_units_df, type_params)
+  group_rows <- lapply(setNames(nm = names(employment_shifts)),
+                       function(g) which(parent_units_df$pc_group == g))
 
-  # Match alpha matrix rows to parent_units_df rows by row_ids
-  alpha_matrix <- match_alpha_to_parent_units(parent_units_df, type_params, pu_name)
+  probs_from_base_utility(V_matrix, alpha_full, n_children, employment_shifts, group_rows)
+}
 
-  # Compute probabilities: p = exp(alpha + V) / Z
-  compute_probs_from_alpha(alpha_matrix, um$V)
+
+
+build_employment_matrix <- function(parent_units_df, employment_choices, col_prefix) {
+
+  #----------------------------------------------------------------------------
+  # Builds an n_units x n_choices matrix from employment-choice columns:
+  # {col_prefix}.none / .pt / .ft go to the choices of that work state.
+  #
+  # Params:
+  #   - parent_units_df (df): Parent units dataframe for a single type
+  #   - employment_choices (chr vec): Work state of each choice
+  #       (catalog$employment_choice)
+  #   - col_prefix (chr): Column prefix (e.g. 'agi', 'magi')
+  #
+  # Returns: (matrix) n_units x n_choices matrix of values
+  #----------------------------------------------------------------------------
+
+  mat <- matrix(NA_real_, nrow = nrow(parent_units_df), ncol = length(employment_choices))
+  for (emp in c('none', 'pt', 'ft')) {
+    mask <- employment_choices == emp
+    mat[, mask] <- parent_units_df[[paste0(col_prefix, '.', emp)]]
+  }
+  mat
+}
+
+
+
+compute_other_paid_cost <- function(catalog, n_children, price_wedge.other_paid,
+                                    other_paid_base_price, cpi_growth_factor) {
+
+  #----------------------------------------------------------------------------
+  # Cost of Other Paid care (not a market sector: its price is the
+  # calibration-year base price grown with the CPI, not an equilibrium price)
+  # for the choices that use it, by child. Keeps V_sim's Other Paid costs in
+  # line with V_cal's. Does not depend on market prices, so
+  # prepare_policy_fixed_cache() computes it once.
+  #
+  # Params:
+  #   - catalog (df): Choice catalog with sector/hours/type columns
+  #   - n_children (int): Number of children (1 or 2)
+  #   - price_wedge.other_paid (num vec): Price wedge for Other Paid care
+  #   - other_paid_base_price (dbl): Base price for Other Paid sector (or NULL)
+  #   - cpi_growth_factor (dbl): CPI growth factor for Other Paid price scaling
+  #
+  # Returns: (list) child1, child2 -- each NULL or list(cols, cost), cost an
+  #   n_units x length(cols) matrix; an empty list when there is no Other
+  #   Paid price
+  #----------------------------------------------------------------------------
+
+  other_paid_cost <- list()
+  if (!(!is.null(other_paid_base_price) && !is.null(price_wedge.other_paid) &&
+        !is.na(other_paid_base_price) && other_paid_base_price > 0)) {
+    return(other_paid_cost)
+  }
+
+  # Scale base price by CPI growth from calibration year to simulation year
+  other_paid_price <- other_paid_base_price * cpi_growth_factor
+
+  # Other Paid choices: no market sector, ecec_type 'Other Paid', some hours
+  for (k in seq_len(n_children)) {
+    sector    <- catalog[[paste0('child', k, '_market_sector_id')]]
+    ecec_type <- catalog[[paste0('child', k, '_ecec_type')]]
+    hours     <- unname(HOURS_ANNUAL[catalog[[paste0('child', k, '_hours_choice')]]])
+    op_cols   <- which(is.na(sector) & ecec_type == 'Other Paid' & hours > 0)
+    if (length(op_cols) > 0) {
+      other_paid_cost[[paste0('child', k)]] <- list(
+        cols = op_cols,
+        cost = tcrossprod(price_wedge.other_paid, hours[op_cols] * other_paid_price)
+      )
+    }
+  }
+  other_paid_cost
 }
 
 
@@ -421,13 +648,15 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
                                    price_wedge.center_low,
                                    price_wedge.center_high,
                                    price_wedge.home,
-                                   price_wedge.other_paid = NULL,
-                                   other_paid_base_price = NULL,
-                                   cpi_growth_factor = 1.0) {
+                                   agi_matrix,
+                                   magi_matrix,
+                                   other_paid_cost) {
 
   #----------------------------------------------------------------------------
-  # Computes base matrices (agi, taxes, gross_ecec_cost, per-child costs, etc.)
-  # from parent unit data and prices. First step in the demand policy pipeline.
+  # Computes base matrices (agi, magi, gross_ecec_cost, per-child costs) from
+  # parent unit data and prices. First step in compute_policy_components().
+  # The parts that do not depend on prices come in already computed
+  # (prepare_policy_fixed_cache()); the market-sector costs are computed here.
   #
   # Params:
   #   - parent_units_df (df): Parent units dataframe for a single type
@@ -437,13 +666,12 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   #   - price_wedge.center_low (num vec): Price wedge for low-priced centers
   #   - price_wedge.center_high (num vec): Price wedge for high-priced centers
   #   - price_wedge.home (num vec): Price wedge for paid home-based care
-  #   - price_wedge.other_paid (num vec): Price wedge for Other Paid care
-  #   - other_paid_base_price (dbl): Base price for Other Paid sector (or NULL)
-  #   - cpi_growth_factor (dbl): CPI growth factor for Other Paid price scaling
+  #   - agi_matrix (matrix): build_employment_matrix() of 'agi' for these rows
+  #   - magi_matrix (matrix): Same for 'magi'
+  #   - other_paid_cost (list): compute_other_paid_cost() for these rows
   #
-  # Returns: (list) agi_matrix, taxes_matrix, iit_matrix, gross_ecec_cost_matrix,
-  #   child1_cost_matrix, child2_cost_matrix, agi1/agi2/iit1/iit2/earnings1/
-  #   earnings2 matrices for CDCTC attribution
+  # Returns: (list) agi_matrix, magi_matrix, gross_ecec_cost_matrix,
+  #   child1_cost_matrix, child2_cost_matrix
   #----------------------------------------------------------------------------
 
   n_choices <- nrow(catalog)
@@ -454,40 +682,10 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
 
   employment_choices <- catalog$employment_choice
 
-  # Local helper: build n_units x n_choices matrix from employment-choice columns
-  build_emp_matrix <- function(col_prefix) {
-
-    #--------------------------------------------------------------------------
-    # Builds n_units x n_choices matrix from employment-choice columns.
-    # Maps {col_prefix}.none / .pt / .ft to the appropriate choice columns.
-    #
-    # Params:
-    #   - col_prefix (chr): Column prefix (e.g. 'agi', 'total_tax')
-    #
-    # Returns: (matrix) n_units x n_choices matrix of values
-    #--------------------------------------------------------------------------
-
-    mat <- matrix(NA_real_, nrow = n_units, ncol = n_choices)
-    for (emp in c('none', 'pt', 'ft')) {
-      mask <- employment_choices == emp
-      mat[, mask] <- parent_units_df[[paste0(col_prefix, '.', emp)]]
-    }
-    mat
-  }
-
-  agi_matrix      <- build_emp_matrix('agi')
-  taxes_matrix    <- build_emp_matrix('total_tax')
-  iit_matrix      <- build_emp_matrix('income_tax')
-  agi1_matrix     <- build_emp_matrix('agi1')
-  agi2_matrix     <- build_emp_matrix('agi2')
-  iit1_matrix     <- build_emp_matrix('liab_iit1')
-  iit2_matrix     <- build_emp_matrix('liab_iit2')
-  earnings1_matrix <- build_emp_matrix('earnings1')
-  earnings2_matrix <- build_emp_matrix('earnings2')
-
   #--------------------------
   # Build gross_ecec_cost matrix with unit-level price heterogeneity
-  # Also build per-child cost matrices for tax-unit-level CDCTC attribution
+  # Also build per-child cost matrices: a return's child care credit counts
+  # only the children it claims
   #--------------------------
 
   child1_cost_matrix <- matrix(0, nrow = n_units, ncol = n_choices)
@@ -496,7 +694,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   child1_sector <- catalog$child1_market_sector_id
   child1_hours <- unname(hours_annual[catalog$child1_hours_choice])
 
-  # Wedge vectors by sector (length n_units)
+  # Price wedge vectors by sector (length n_units)
   wedge_by_sector <- list(
     `1` = rep(1, n_units),
     `2` = price_wedge.center_low,
@@ -526,39 +724,15 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   }
 
   #--------------------------
-  # Other Paid: non-market sector with exogenous price (scaled by CPI)
-  # This ensures V_sim includes realistic Other Paid costs, matching V_cal
+  # Other Paid: non-market sector with exogenous price (scaled by CPI), in
+  # columns no market sector uses
   #--------------------------
 
-  if (!is.null(other_paid_base_price) && !is.null(price_wedge.other_paid) &&
-      !is.na(other_paid_base_price) && other_paid_base_price > 0) {
-
-    # Scale base price by CPI growth from calibration year to simulation year
-    other_paid_price <- other_paid_base_price * cpi_growth_factor
-
-    # Get household-specific wedge
-    wedge_other_paid <- price_wedge.other_paid
-    if (is.null(wedge_other_paid)) wedge_other_paid <- rep(1, n_units)
-
-    # Child 1: Other Paid choices (where market_sector_id is NA and ecec_type is 'Other Paid')
-    child1_ecec_type <- catalog$child1_ecec_type
-    op_cols <- which(is.na(child1_sector) &
-                     child1_ecec_type == 'Other Paid' &
-                     child1_hours > 0)
-    if (length(op_cols) > 0) {
-      child1_cost_matrix[, op_cols] <- tcrossprod(wedge_other_paid, child1_hours[op_cols] * other_paid_price)
-    }
-
-    # Child 2: Other Paid choices (for n_children == 2)
-    if (n_children == 2) {
-      child2_ecec_type <- catalog$child2_ecec_type
-      op_cols2 <- which(is.na(child2_sector) &
-                        child2_ecec_type == 'Other Paid' &
-                        child2_hours > 0)
-      if (length(op_cols2) > 0) {
-        child2_cost_matrix[, op_cols2] <- tcrossprod(wedge_other_paid, child2_hours[op_cols2] * other_paid_price)
-      }
-    }
+  if (!is.null(other_paid_cost$child1)) {
+    child1_cost_matrix[, other_paid_cost$child1$cols] <- other_paid_cost$child1$cost
+  }
+  if (n_children == 2 && !is.null(other_paid_cost$child2)) {
+    child2_cost_matrix[, other_paid_cost$child2$cols] <- other_paid_cost$child2$cost
   }
 
   gross_ecec_cost_matrix <- if (n_children == 2) {
@@ -574,7 +748,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   # to all rows, making every household pay the same price). Only asserted for
   # non-trivial unit counts: employment-targeting group solves call this on
   # small demographic subgroups (a few units in small-state/sample runs), where
-  # identical wedges are legitimate -- e.g. pseudofamily splits of one household
+  # identical price wedges are legitimate -- e.g. pseudofamily splits of one household
   if (n_units > 30) {
     for (wedge_name in c('center_low', 'center_high', 'home')) {
       w <- get(paste0('price_wedge.', wedge_name))
@@ -604,103 +778,42 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
 
   return(list(
     agi_matrix = agi_matrix,
-    taxes_matrix = taxes_matrix,
-    iit_matrix = iit_matrix,
+    magi_matrix = magi_matrix,
     gross_ecec_cost_matrix = gross_ecec_cost_matrix,
-    # Per-child cost matrices for tax-unit attribution
     child1_cost_matrix = child1_cost_matrix,
-    child2_cost_matrix = child2_cost_matrix,
-    # Tax-unit-level matrices for CDCTC
-    agi1_matrix = agi1_matrix,
-    agi2_matrix = agi2_matrix,
-    iit1_matrix = iit1_matrix,
-    iit2_matrix = iit2_matrix,
-    earnings1_matrix = earnings1_matrix,
-    earnings2_matrix = earnings2_matrix
+    child2_cost_matrix = child2_cost_matrix
   ))
 }
 
 
 
-build_final_components <- function(agi_matrix, taxes_matrix, gross_ecec_cost_matrix,
-                                    subsidy_matrix, cdctc_matrix,
-                                    transfer_matrix = NULL) {
+slim_choice_components <- function(pc) {
 
   #----------------------------------------------------------------------------
-  # Combines base matrices with subsidies/CDCTC/transfers to produce final .k
-  # columns. Computes net_income, Y (pre-care income), and C (out-of-pocket
-  # cost).
+  # Keeps only budget matrices the choice collapse reads, in list layout
+  # extract_matrix_at_choices() expects.
   #
   # Params:
-  #   - agi_matrix (matrix): n_units x n_choices AGI matrix
-  #   - taxes_matrix (matrix): n_units x n_choices total tax matrix
-  #   - gross_ecec_cost_matrix (matrix): n_units x n_choices gross ECEC cost
-  #   - subsidy_matrix (matrix): n_units x n_choices subsidy amounts
-  #   - cdctc_matrix (matrix): n_units x n_choices CDCTC credit amounts
-  #   - transfer_matrix (matrix): n_units x n_choices choice-dependent cash
-  #       transfers (NULL = zeros). Enters income (Y), NOT care cost (C)
+  #   - pc (list): compute_policy_components()
   #
-  # Returns: (df) Tibble with agi.k, taxes.k, gross_ecec_cost.k, subsidy.k,
-  #   cdctc.k, transfer.k, net_income.k, Y.k, C.k columns for each choice k
+  # Returns: (list) base (agi, gross cost), taxes, subsidy, cdctc, ctc,
+  #   transfer, net_income, Y, C matrices
   #----------------------------------------------------------------------------
 
-  n_choices <- ncol(agi_matrix)
-
-  if (is.null(transfer_matrix)) {
-    transfer_matrix <- matrix(0, nrow = nrow(agi_matrix), ncol = n_choices)
-  }
-
-  #--------------------------
-  # Calculate net_income (with CDCTC and transfers)
-  #--------------------------
-
-  # net_income = agi - taxes - gross_ecec_cost + subsidy + cdctc + transfer
-  net_income_matrix <- agi_matrix - taxes_matrix - gross_ecec_cost_matrix +
-    subsidy_matrix + cdctc_matrix + transfer_matrix
-
-  #--------------------------
-  # Two-parameter model: Y (pre-care income) and C (out-of-pocket cost)
-  #--------------------------
-
-  # Y = agi - taxes + transfer (disposable income BEFORE care costs;
-  # transfers are cash income, so they belong here and never offset C)
-  Y_matrix <- agi_matrix - taxes_matrix + transfer_matrix
-
-  # C = gross_ecec_cost - subsidy - cdctc (out-of-pocket care cost)
-  # CDCTC reduces out-of-pocket cost (flows through price channel)
-  C_matrix <- gross_ecec_cost_matrix - subsidy_matrix - cdctc_matrix
-
-  # -- Assertion: catch formula bugs ----
-  # Y - C must equal net_income (these are two views of the same quantity)
-  stopifnot(all(abs(Y_matrix - C_matrix - net_income_matrix) < 1e-6))
-
-  #--------------------------
-  # Convert to tibbles with named columns
-  #--------------------------
-
-  colnames(agi_matrix) <- paste0('agi.', 1:n_choices)
-  colnames(taxes_matrix) <- paste0('taxes.', 1:n_choices)
-  colnames(gross_ecec_cost_matrix) <- paste0('gross_ecec_cost.', 1:n_choices)
-  colnames(subsidy_matrix) <- paste0('subsidy.', 1:n_choices)
-  colnames(cdctc_matrix) <- paste0('cdctc.', 1:n_choices)
-  colnames(transfer_matrix) <- paste0('transfer.', 1:n_choices)
-  colnames(net_income_matrix) <- paste0('net_income.', 1:n_choices)
-  colnames(Y_matrix) <- paste0('Y.', 1:n_choices)
-  colnames(C_matrix) <- paste0('C.', 1:n_choices)
-
-  result <- bind_cols(
-    as_tibble(agi_matrix),
-    as_tibble(taxes_matrix),
-    as_tibble(gross_ecec_cost_matrix),
-    as_tibble(subsidy_matrix),
-    as_tibble(cdctc_matrix),
-    as_tibble(transfer_matrix),
-    as_tibble(net_income_matrix),
-    as_tibble(Y_matrix),
-    as_tibble(C_matrix)
+  list(
+    base = list(
+      agi_matrix             = pc$base$agi_matrix,
+      gross_ecec_cost_matrix = pc$base$gross_ecec_cost_matrix
+    ),
+    taxes_matrix      = pc$taxes_matrix,
+    subsidy_matrix    = pc$subsidy_matrix,
+    cdctc_matrix      = pc$cdctc_matrix,
+    ctc_matrix        = pc$ctc_matrix,
+    transfer_matrix   = pc$transfer_matrix,
+    net_income_matrix = pc$net_income_matrix,
+    Y_matrix          = pc$Y_matrix,
+    C_matrix          = pc$C_matrix
   )
-
-  return(result)
 }
 
 
@@ -744,7 +857,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                          n_draws_per_record = 100, year_seed = NULL,
                          macro_projections = NULL,
                          target_employment_rates = NULL,
-                         baseline_employment_shifts = NULL) {
+                         baseline_employment_shifts = NULL,
+                         credit_params,
+                         solved_prices = NULL) {
 
   #----------------------------------------------------------------------------
   # Runs a single scenario (baseline or counterfactual) for one year. Loads
@@ -764,6 +879,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   #   - macro_projections (df): Macro projection data for growth factors
   #   - target_employment_rates (num vec): Target rates by group (or NULL)
   #   - baseline_employment_shifts (num vec): Fixed shifts for policy runs
+  #   - credit_params (list): Year's credit law (load_tax_shells())
+  #   - solved_prices (num vec): Equilibrium prices already known, used instead
+  #       of solving (scenario with the baseline's policies), or NULL
   #
   # Returns: (list) prices, parent_units, Qd, w, L, actual_delta, target_delta,
   #   converged, max_abs_delta_gap_paid, value, optim_result,
@@ -774,11 +892,6 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   #============================================================================
   # Local helper functions (called multiple times or used as callbacks)
   #============================================================================
-
-
-
-  # NOTE: get_sector_hours_matrices() now lives in shared_functions/ (it is
-  # also used by the rationing offer-state machinery)
 
 
 
@@ -802,16 +915,48 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  build_emp0_cache <- function(P_prices, fn_demand, fn_cdctc, fn_transfer = NULL) {
+  compute_base_utility_list <- function(P_prices) {
+
+    #--------------------------------------------------------------------------
+    # Computes base choice utility (before employment shifts) at P_prices for
+    # every non-empty parent unit type, so solving employment shifts and
+    # computing demand at the same prices share one budget evaluation.
+    #
+    # Params:
+    #   - P_prices (num vec): Price vector (length 4)
+    #
+    # Returns: (list) Utility matrices by type name; types with no rows absent
+    #--------------------------------------------------------------------------
+
+    V_base_list <- list()
+    for (i_v in seq_along(PARENT_UNIT_NAMES)) {
+      pu_name_v <- PARENT_UNIT_NAMES[i_v]
+      pu_df_v <- parent_units_list[[pu_name_v]]
+      if (is.null(pu_df_v) || nrow(pu_df_v) == 0) next
+      V_base_list[[pu_name_v]] <- compute_base_utility_matrix(
+        P                 = P_prices,
+        parent_units_df   = pu_df_v,
+        n_children        = PARENT_UNIT_N_CHILDREN[i_v],
+        demand_params     = demand_params,
+        pu_name           = pu_name_v,
+        policies          = policies,
+        cpi_growth_factor = supply_params$cpi_factor,
+        policy_fixed      = policy_fixed_list[[pu_name_v]]
+      )
+    }
+    V_base_list
+  }
+
+
+
+  build_emp0_cache <- function(V_base_list) {
 
     #--------------------------------------------------------------------------
     # Builds cache of baseline employment probabilities by demographic group.
     # Iterates over all parent unit types and aggregates emp0 and weights.
     #
     # Params:
-    #   - P_prices (num vec): Price vector (length 4)
-    #   - fn_demand (fn): Demand policy function
-    #   - fn_cdctc (fn): CDCTC policy function
+    #   - V_base_list (list): compute_base_utility_list() at the prices solved for
     #
     # Returns: (list) Named list by group, each with emp0 and weight vectors
     #--------------------------------------------------------------------------
@@ -827,18 +972,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       if (is.null(pu_df_emp) || nrow(pu_df_emp) == 0) next
       if (!('pc_group' %in% names(pu_df_emp))) next
 
-      p0_matrix <- get_demand_prob_matrix(
-        P = P_prices,
-        parent_units_df = pu_df_emp,
-        n_children = n_children_emp,
-        demand_params = demand_params,
-        pu_name = pu_name_emp,
-        policy_demand = fn_demand,
-        policy_cdctc = fn_cdctc,
-        cpi_growth_factor = supply_params$cpi_factor,
-        employment_shifts = NULL,
-        policy_transfer = fn_transfer
-      )
+      p0_matrix <- probs_from_base_utility(V_base_list[[pu_name_emp]], alpha_full_list[[pu_name_emp]],
+                                           n_children_emp)
 
       working_mask_emp <- get_working_choice_mask(n_children_emp)
       emp0_vec <- rowSums(p0_matrix[, working_mask_emp, drop = FALSE])
@@ -850,7 +985,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       }
 
       for (g in EMPLOYMENT_TARGETING_GROUPS) {
-        idx <- which(pu_df_emp$pc_group == g)
+        idx <- group_rows_list[[pu_name_emp]][[g]]
         if (length(idx) == 0) next
         emp0_cache[[g]]$emp0 <- c(emp0_cache[[g]]$emp0, emp0_vec[idx])
         emp0_cache[[g]]$weight <- c(emp0_cache[[g]]$weight, weights_emp[idx])
@@ -861,29 +996,25 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  solve_employment_shifts <- function(P_prices, fn_demand, fn_cdctc, fn_transfer = NULL) {
+  solve_employment_shifts <- function(V_base_list) {
 
     #--------------------------------------------------------------------------
-    # Solves employment shifts for all demographic groups at given prices.
+    # Solves employment shifts for all demographic groups from base utilities.
     # Builds emp0 cache then solves each group independently via uniroot.
     #
     # Params:
-    #   - P_prices (num vec): Price vector (length 4)
-    #   - fn_demand (fn): Demand policy function
-    #   - fn_cdctc (fn): CDCTC policy function
+    #   - V_base_list (list): compute_base_utility_list() at the prices solved for
     #
     # Returns: (num vec) Named vector of employment shifts by group
     #--------------------------------------------------------------------------
 
     shifts <- setNames(rep(0, length(EMPLOYMENT_TARGETING_GROUPS)), EMPLOYMENT_TARGETING_GROUPS)
-    emp0_cache <- build_emp0_cache(P_prices, fn_demand, fn_cdctc, fn_transfer)
+    emp0_cache <- build_emp0_cache(V_base_list)
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
       if (is.na(target_employment_rates[g]) || target_employment_rates[g] <= 0) next
       shifts[g] <- solve_group_employment_shift(
-        P = P_prices,
         group = g,
         target_rate = target_employment_rates[g],
-        parent_units_list = parent_units_list,
         emp0_cache = emp0_cache,
         tol = 1e-5
       )
@@ -893,8 +1024,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  solve_group_employment_shift <- function(P, group, target_rate, parent_units_list,
-                                           emp0_cache,
+  solve_group_employment_shift <- function(group, target_rate, emp0_cache,
                                            bounds = c(-10, 10), tol = 1e-5) {
 
     #--------------------------------------------------------------------------
@@ -902,10 +1032,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     # using uniroot. Returns 0 if group is empty or root not found.
     #
     # Params:
-    #   - P (num vec): Price vector (length 4)
     #   - group (chr): Demographic group identifier
     #   - target_rate (dbl): Target employment rate for this group
-    #   - parent_units_list (list): Named list of parent unit dataframes
     #   - emp0_cache (list): Precomputed baseline emp0/weight by group
     #   - bounds (num vec): Initial search bounds for uniroot (length 2)
     #   - tol (dbl): Tolerance for uniroot convergence
@@ -914,11 +1042,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     #--------------------------------------------------------------------------
 
     # If group empty (or zero weight), do nothing.
-    if (is.null(emp0_cache[[group]]) ||
-        length(emp0_cache[[group]]$emp0) == 0 ||
-        sum(emp0_cache[[group]]$weight, na.rm = TRUE) <= 0) {
+    group_cache <- emp0_cache[[group]]
+    if (is.null(group_cache) ||
+        length(group_cache$emp0) == 0 ||
+        sum(group_cache$weight, na.rm = TRUE) <= 0) {
       return(0)
     }
+
+    emp0 <- group_cache$emp0
+    w <- group_cache$weight
+    sum_w <- sum(w)
 
     objective <- function(delta) {
 
@@ -932,10 +1065,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       # Returns: (dbl) Difference between shifted employment rate and target
       #------------------------------------------------------------------------
 
-      emp0 <- emp0_cache[[group]]$emp0
-      w <- emp0_cache[[group]]$weight
       emp <- emp_prob_with_shift(emp0, delta)
-      (sum(emp * w) / sum(w)) - target_rate
+      (sum(emp * w) / sum_w) - target_rate
     }
 
     # Check if bounds bracket the root
@@ -947,7 +1078,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       return(0)
     }
 
-    # Near-certain baseline probabilities can require shifts beyond +/-20.
+    # Root not bracketed: double bounds up to +/-80 (first try +/-20). Near-
+    # certain baseline probabilities in small state groups can need shifts
+    # beyond +/-20
     while (f_lower * f_upper > 0 && max(abs(bounds)) < 80) {
       bounds <- 2 * bounds
       f_lower <- objective(bounds[1])
@@ -963,7 +1096,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
     # Solve using uniroot
     result <- tryCatch(
-      uniroot(objective, interval = bounds, tol = tol),
+      uniroot(objective, interval = bounds, f.lower = f_lower, f.upper = f_upper, tol = tol),
       error = function(e) {
         warning(sprintf('solve_group_employment_shift: uniroot failed for group %s: %s', group, e$message))
         list(root = 0)
@@ -975,39 +1108,38 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  get_total_demand <- function(P, parent_units_df, n_children, demand_params = NULL,
-                               pu_name = NULL, policy_demand = NULL, policy_cdctc = NULL,
-                               cpi_growth_factor = 1.0, employment_shifts = NULL,
-                               policy_transfer = NULL) {
+  get_total_demand <- function(P, pu_name, n_children, employment_shifts, V_base_matrix = NULL) {
 
     #--------------------------------------------------------------------------
     # Aggregates demand by market sector using Qd = colSums(W * (p %*% H)).
-    # Returns total demand hours for the 4 market sectors.
+    # Returns total demand hours for the 4 market sectors. Uses the type's
+    # rows, matched alpha, fixed budget parts and group rows prepared once by
+    # run_scenario().
     #
     # Params:
     #   - P (num vec): Price vector (length 4)
-    #   - parent_units_df (df): Parent units dataframe for a single type
-    #   - n_children (int): Number of children (1 or 2)
-    #   - demand_params (list): Demand model parameters by parent unit type
     #   - pu_name (chr): Parent unit type name (e.g. 'c1_p1')
-    #   - policy_demand (fn): Demand policy function (or NULL)
-    #   - policy_cdctc (fn): CDCTC policy function (or NULL)
-    #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
-    #   - employment_shifts (num vec): Named vector of shifts by group (or NULL)
+    #   - n_children (int): Number of children (1 or 2)
+    #   - employment_shifts (num vec): Shifts named by group, or NULL for none
+    #   - V_base_matrix (dbl matrix): compute_base_utility_matrix() at P for
+    #       this type, when the baseline employment-shift solve already
+    #       computed it; NULL to compute it here
     #
     # Returns: (num vec) Demand hours by sector (length 4)
     #--------------------------------------------------------------------------
 
+    parent_units_df <- parent_units_list[[pu_name]]
+
     # Get precomputed sector-hours matrices
     sector_hours <- get_sector_hours_matrices(n_children)
-    n_choices <- nrow(sector_hours$H1)
 
-    # Compute probability matrix directly
-    p_matrix <- get_demand_prob_matrix(P, parent_units_df, n_children, demand_params,
-                                       pu_name, policy_demand, policy_cdctc,
-                                       cpi_growth_factor = cpi_growth_factor,
-                                       employment_shifts = employment_shifts,
-                                       policy_transfer = policy_transfer)
+    if (is.null(V_base_matrix)) {
+      V_base_matrix <- compute_base_utility_matrix(P, parent_units_df, n_children, demand_params,
+                                                   pu_name, policies, supply_params$cpi_factor,
+                                                   policy_fixed = policy_fixed_list[[pu_name]])
+    }
+    p_matrix <- probs_from_base_utility(V_base_matrix, alpha_full_list[[pu_name]], n_children,
+                                        employment_shifts, group_rows_list[[pu_name]])
 
     # Child 1: probability * hours, weighted by child_weight.1, summed by sector
     W1 <- parent_units_df[['child_weight.1']]
@@ -1030,13 +1162,37 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  equilibrium_objective <- function(P3, year = NA_integer_, supply_params, demand_params, parent_units_list,
+  solve_rationed_demand_at <- function(P, employment_shifts) {
+
+    #--------------------------------------------------------------------------
+    # Rationed demand at P: offer-state mixture with offer rates solved,
+    # warm-started from last evaluation (rationing_ctx$state$last_r).
+    #
+    # Params:
+    #   - P (num vec): Price vector (length 4)
+    #   - employment_shifts (num vec or NULL): Fixed employment shifts
+    #
+    # Returns: (list) solve_rationed_equilibrium_demand()
+    #--------------------------------------------------------------------------
+
+    rat <- solve_rationed_equilibrium_demand(
+      P, parent_units_list, demand_params, policies,
+      cpi_growth_factor = supply_params$cpi_factor,
+      employment_shifts = employment_shifts,
+      slots             = rationing_ctx$slots,
+      r_start           = rationing_ctx$state$last_r,
+      prep_list         = rationing_ctx$prep_list
+    )
+    rationing_ctx$state$last_r <- rat$offer_rates
+    rat
+  }
+
+
+
+  equilibrium_objective <- function(P3, year = NA_integer_, supply_params, parent_units_list,
                                     policy_supply = identity,
-                                    policy_demand = NULL, policy_cdctc = NULL,
-                                    policy_transfer = NULL,
                                     target_employment_rates = NULL,
-                                    baseline_employment_shifts = NULL,
-                                    rationing_ctx = NULL) {
+                                    baseline_employment_shifts = NULL) {
 
     #--------------------------------------------------------------------------
     # Objective for L-BFGS-B equilibrium solver: sum of squared supply-demand
@@ -1047,16 +1203,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     #   - P3 (num vec): Prices for 3 paid sectors (P[2:4])
     #   - year (int): Simulation year (for error messages)
     #   - supply_params (list): Supply model parameters
-    #   - demand_params (list): Demand model parameters by parent unit type
     #   - parent_units_list (list): Named list of parent unit dataframes
     #   - policy_supply (fn): Supply policy function
-    #   - policy_demand (fn): Demand policy function (or NULL)
-    #   - policy_cdctc (fn): CDCTC policy function (or NULL)
     #   - target_employment_rates (num vec): Target rates by group (or NULL)
     #   - baseline_employment_shifts (num vec): Fixed shifts for policy runs
-    #   - rationing_ctx (list or NULL): Quantity-limited program context with
-    #       $demand_policy (loaded object), $slots (length-4), and $state (env
-    #       carrying the offer-rate warm start across evaluations)
     #
     # Returns: (dbl) Sum of squared delta gaps (scalar objective value)
     #--------------------------------------------------------------------------
@@ -1067,51 +1217,38 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     stage <- 'start'
 
     tryCatch({
-      # Compute employment shifts if targeting is enabled
-      # For baseline: solve for shifts at current P (nested optimization)
-      # For policy: use fixed baseline_employment_shifts
+      # Compute employment shifts if targeting is enabled:
+      # baseline solves for shifts at the current prices P, while policy runs
+      # hold baseline_employment_shifts fixed. When solving, compute base
+      # utility V_base once at P and share it between solve_employment_shifts()
+      # and get_total_demand() below so we do not evaluate budgets twice at P.
       employment_shifts <- NULL
+      V_base_list <- NULL
       if (!is.null(target_employment_rates)) {
         if (!is.null(baseline_employment_shifts)) {
           employment_shifts <- baseline_employment_shifts
         } else {
           stage <- 'employment_targeting'
-          employment_shifts <- solve_employment_shifts(P, policy_demand, policy_cdctc, policy_transfer)
+          V_base_list <- compute_base_utility_list(P)
+          employment_shifts <- solve_employment_shifts(V_base_list)
         }
       }
 
-      # Compute quantity demanded
       if (!is.null(rationing_ctx)) {
-        # Quantity-limited program: mixture demand over offer states, with the
-        # offer rates solved (nested, warm-started) so expected take-up hits
-        # the slot constraint (or r = 1 with slack when undersubscribed)
+        # Quantity-limited program: mixture demand over offer states, offer
+        # rates solved (nested, warm-started) so expected take-up hits slots
+        # (or r = 1 with slack when undersubscribed)
         stage <- 'demand:rationed'
-        rat <- solve_rationed_equilibrium_demand(
-          P, parent_units_list, demand_params,
-          demand_policy     = rationing_ctx$demand_policy,
-          policy_cdctc      = policy_cdctc,
-          cpi_growth_factor = supply_params$cpi_factor,
-          employment_shifts = employment_shifts,
-          slots             = rationing_ctx$slots,
-          r_start           = rationing_ctx$state$last_r
-        )
-        rationing_ctx$state$last_r <- rat$offer_rates
-        Qd <- rat$Qd
+        Qd <- solve_rationed_demand_at(P, employment_shifts)$Qd
       } else {
-        # Sum over all parent unit types
+        # Compute quantity demanded (sum over all 6 parent unit types)
         Qd <- rep(0, 4)
         for (i in seq_along(PARENT_UNIT_NAMES)) {
           pu_name <- PARENT_UNIT_NAMES[i]
           n_children <- PARENT_UNIT_N_CHILDREN[i]
           if (nrow(parent_units_list[[pu_name]]) > 0) {
             stage <- paste0('demand:', pu_name)
-            Qd_i <- get_total_demand(
-              P, parent_units_list[[pu_name]], n_children,
-              demand_params, pu_name, policy_demand, policy_cdctc,
-              cpi_growth_factor = supply_params$cpi_factor,
-              employment_shifts = employment_shifts,
-              policy_transfer = policy_transfer
-            )
+            Qd_i <- get_total_demand(P, pu_name, n_children, employment_shifts, V_base_list[[pu_name]])
             if (any(!is.finite(Qd_i)) || any(Qd_i < 0)) {
               stop('Non-finite or negative Qd returned by get_total_demand().')
             }
@@ -1160,14 +1297,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   #============================================================================
 
   # Load policy functions (isolated environments to avoid global namespace pollution)
-  demand_policy    <- load_demand_policy(scenario_info$equilibrium$policy_demand)
-  do_demand_policy <- demand_policy$do_demand_policy
+  policies         <- load_scenario_policies(scenario_info, credit_params)
   supply_policy    <- load_supply_policy(scenario_info$equilibrium$policy_supply)
   do_supply_policy <- supply_policy$do_supply_policy
   supply_subsidy   <- supply_policy$supply_subsidy
-  do_cdctc_policy  <- load_cdctc_policy(scenario_info$policy_cdctc %||% 'baseline')
-  do_tax_policy    <- load_policy('policy_tax', scenario_info$policy_tax %||% 'baseline', 'do_tax_policy')
-  do_transfer_policy <- load_transfer_policy(scenario_info$policy_transfer)
 
   for (i in seq_along(PARENT_UNIT_NAMES)) {
     pu_name <- PARENT_UNIT_NAMES[i]
@@ -1179,16 +1312,50 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         'This likely indicates an upstream data build issue.'
       )
     }
-    parent_units_list[[pu_name]] <- do_tax_policy(
+    parent_units_list[[pu_name]] <- apply_tax_policies(
       pu_df,
+      policies   = policies,
       n_children = n_children_eff,
-      year = year
+      year       = year
     )
+  }
+
+  # Precompute everything that does not depend on market prices before L-BFGS-B
+  # runs (matched alphas, price-independent tax/income matrices, and group row
+  # indices). Parent-unit row order stays fixed through the solve, so reusing
+  # these avoids repeating the same setup on every optimizer evaluation.
+  alpha_full_list <- list()
+  policy_fixed_list <- list()
+  group_rows_list <- list()
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    pu_name <- PARENT_UNIT_NAMES[i]
+    pu_df <- parent_units_list[[pu_name]]
+    if (nrow(pu_df) == 0) next
+
+    type_params <- demand_params[[pu_name]]
+    if (is.null(type_params$alpha)) {
+      stop('run_scenario: alpha matrix not found for ', pu_name, '. ',
+           'Re-run calibration to generate alpha matrices.')
+    }
+    alpha_full_list[[pu_name]] <- match_alpha_to_parent_units(pu_df, type_params)
+    policy_fixed_list[[pu_name]] <- prepare_policy_fixed_cache(
+      parent_units_df   = pu_df,
+      n_children        = PARENT_UNIT_N_CHILDREN[i],
+      demand_params     = demand_params,
+      policies          = policies,
+      cpi_growth_factor = supply_params$cpi_factor
+    )
+    if ('pc_group' %in% names(pu_df)) {
+      group_rows_list[[pu_name]] <- setNames(
+        lapply(EMPLOYMENT_TARGETING_GROUPS, function(g) which(pu_df$pc_group == g)),
+        EMPLOYMENT_TARGETING_GROUPS
+      )
+    }
   }
 
   # Quantity-limited program setup (rationed demand policies)
   rationing_ctx <- NULL
-  if (!is.null(demand_policy$rationing)) {
+  if (!is.null(policies$demand_policy$rationing)) {
     if (identical(scenario_info$id, 'baseline')) {
       stop('Quantity-limited (rationed) demand policies are only supported for ',
            'counterfactual scenarios, not the baseline.')
@@ -1205,16 +1372,24 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
            'employment targeting cannot be re-solved under a rationed policy.')
     }
 
-    rationing_slots <- get_rationing_slots(demand_policy$rationing, year)
     rationing_ctx <- list(
-      demand_policy = demand_policy,
-      slots         = rationing_slots,
-      state         = new.env(parent = emptyenv())  # offer-rate warm start
+      slots     = get_rationing_slots(policies$demand_policy$rationing, year),
+      # Price-independent offer-state inputs, reusing the solver's own
+      prep_list = lapply(setNames(nm = names(alpha_full_list)), function(pu_name) {
+        prepare_rationing_inputs(
+          parent_units_list[[pu_name]], PARENT_UNIT_N_CHILDREN[match(pu_name, PARENT_UNIT_NAMES)],
+          pu_name, demand_params, policies, supply_params$cpi_factor,
+          alpha      = alpha_full_list[[pu_name]],
+          fixed      = policy_fixed_list[[pu_name]],
+          group_rows = group_rows_list[[pu_name]]
+        )
+      }),
+      state     = new.env(parent = emptyenv())  # offer-rate warm start
     )
     rationing_ctx$state$last_r <- NULL
 
     cat('  Rationed program slots by sector: [',
-        paste(format(round(rationing_slots), big.mark = ',', scientific = FALSE), collapse = ', '), ']\n')
+        paste(format(round(rationing_ctx$slots), big.mark = ',', scientific = FALSE), collapse = ', '), ']\n')
   }
 
   # Apply wage floor config
@@ -1277,6 +1452,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     }
 
     yaml_data$year <- year
+    if (!is.null(supply_params$M)) yaml_data$labor_cost_multipliers <- setNames(lapply(seq_along(sectors), function(i) list(no_ba = supply_params$M[i, 1], ba = supply_params$M[i, 2])), sectors)
 
     supply_dir %>%
       file.path(paste0('supply_', year, '.yaml')) %>%
@@ -1293,25 +1469,27 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
     # Optimize only over P[2:4] (3 paid sectors)
     # P[1] (Unpaid Center-Based) is structurally fixed at 0
-    optim_result <- optim(
-      par               = eq_initial_prices[2:4],
-      fn                = equilibrium_objective,
-      method            = 'L-BFGS-B',
-      lower             = rep(PRICE_LOWER_BOUND, 3),
-      upper             = rep(PRICE_UPPER_BOUND, 3),
-      control           = list(factr = OPTIMIZER_TOLERANCE),
-      year              = year,
-      supply_params     = supply_params,
-      demand_params     = demand_params,
-      parent_units_list = parent_units_list,
-      policy_supply     = do_supply_policy,
-      policy_demand     = do_demand_policy,
-      policy_cdctc      = do_cdctc_policy,
-      policy_transfer   = do_transfer_policy,
-      target_employment_rates = target_employment_rates,
-      baseline_employment_shifts = baseline_employment_shifts,
-      rationing_ctx     = rationing_ctx
-    )
+    if (!is.null(solved_prices)) {
+      cat('  Same policies as baseline: baseline prices used, no solve\n')
+      optim_result <- list(par = solved_prices[2:4], value = NA_real_, convergence = 0,
+                           counts = c('function' = 0L, 'gradient' = 0L),
+                           message = 'Not solved: same policies as baseline, baseline prices used')
+    } else {
+      optim_result <- optim(
+        par               = eq_initial_prices[2:4],
+        fn                = equilibrium_objective,
+        method            = 'L-BFGS-B',
+        lower             = rep(PRICE_LOWER_BOUND, 3),
+        upper             = rep(PRICE_UPPER_BOUND, 3),
+        control           = list(factr = OPTIMIZER_TOLERANCE),
+        year              = year,
+        supply_params     = supply_params,
+        parent_units_list = parent_units_list,
+        policy_supply     = do_supply_policy,
+        target_employment_rates = target_employment_rates,
+        baseline_employment_shifts = baseline_employment_shifts
+      )
+    }
 
     # Check both optimizer convergence AND residual gap quality
     converged_optimizer <- optim_result$convergence == 0
@@ -1337,32 +1515,30 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     final_offer_rates <- NULL
     final_program_takeup <- NULL
 
+    # Per-type budget and log-probability matrices at equilibrium prices,
+    # filled when a solution is found and read by the discrete-choice collapse
+    final_choice_matrices <- list()
+
     if (converged_optimizer || objective_near_zero) {
       # Prepend 0 for unpaid sector
       P_candidate <- c(0, optim_result$par)
 
-      # Compute employment shifts at final prices (if targeting enabled)
+      # Compute employment shifts at final prices (if targeting enabled),
+      # sharing V_base at P_candidate with get_total_demand() below
+      V_base_list <- NULL
       if (!is.null(target_employment_rates)) {
         if (!is.null(baseline_employment_shifts)) {
           final_employment_shifts <- baseline_employment_shifts
         } else {
-          final_employment_shifts <- solve_employment_shifts(P_candidate, do_demand_policy, do_cdctc_policy,
-                                                             do_transfer_policy)
+          V_base_list <- compute_base_utility_list(P_candidate)
+          final_employment_shifts <- solve_employment_shifts(V_base_list)
         }
       }
 
       # Compute demand at candidate prices WITH employment shifts
       # (This must match what the optimizer was doing)
       if (!is.null(rationing_ctx)) {
-        rat_final <- solve_rationed_equilibrium_demand(
-          P_candidate, parent_units_list, demand_params,
-          demand_policy     = rationing_ctx$demand_policy,
-          policy_cdctc      = do_cdctc_policy,
-          cpi_growth_factor = supply_params$cpi_factor,
-          employment_shifts = final_employment_shifts,
-          slots             = rationing_ctx$slots,
-          r_start           = rationing_ctx$state$last_r
-        )
+        rat_final <- solve_rationed_demand_at(P_candidate, final_employment_shifts)
         final_offer_rates <- rat_final$offer_rates
         final_program_takeup <- rat_final$takeup
         Qd_candidate <- rat_final$Qd
@@ -1372,14 +1548,14 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           pu_name <- PARENT_UNIT_NAMES[i]
           n_children <- PARENT_UNIT_N_CHILDREN[i]
           if (nrow(parent_units_list[[pu_name]]) > 0) {
-            Qd_candidate <- Qd_candidate + get_total_demand(P_candidate, parent_units_list[[pu_name]], n_children,
-                                                            demand_params, pu_name, do_demand_policy, do_cdctc_policy,
-                                                            cpi_growth_factor = supply_params$cpi_factor,
-                                                            employment_shifts = final_employment_shifts,
-                                                            policy_transfer = do_transfer_policy)
+            Qd_candidate <- Qd_candidate + get_total_demand(P_candidate, pu_name, n_children,
+                                                            final_employment_shifts, V_base_list[[pu_name]])
           }
         }
       }
+
+      # Free the utility matrices before the final block computes full budgets
+      rm(V_base_list)
 
       # Compute supply-side residual gaps at candidate solution
       supply_candidate <- compute_supply_residuals(P_candidate, Qd_candidate, supply_params, do_supply_policy)
@@ -1403,91 +1579,51 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       Qd_final <- Qd_candidate
       supply_final <- supply_candidate
 
-      # Update parent units with equilibrium utilities (including employment shifts)
-      # (collapse_to_discrete() will take argmax downstream)
-      rationed_pu_data <- if (!is.null(rationing_ctx)) list() else NULL
+      # Compute equilibrium budgets and choice log-probabilities once per unique
+      # household and keep them on the side as n_units x n_choices matrices.
+      # Keeping 1x matrices instead of bolting up to 675 wide choice columns
+      # onto every Gumbel draw keeps memory small; the collapse step looks up
+      # each draw's chosen column by (household_row, choice).
       for (i in seq_along(PARENT_UNIT_NAMES)) {
         pu_name <- PARENT_UNIT_NAMES[i]
         n_children <- PARENT_UNIT_N_CHILDREN[i]
         if (nrow(parent_units_list[[pu_name]]) > 0) {
 
           if (!is.null(rationing_ctx)) {
-            # Rationed policy: precompute offer-variant utilities and
-            # components on the unexpanded units. The discrete stage draws
-            # offers per record and assembles state-conditional utilities
-            # from these variants (see collapse_rationed_choices)
-            parent_units_clean <- parent_units_list[[pu_name]] %>%
-              select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|net_income|Y|C|V|p)\\.[0-9]+$'))
-
-            rationed_pu_data[[pu_name]] <- prepare_rationed_pu_variants(
-              parent_units_clean, P_eq, n_children, pu_name, demand_params,
-              rationing_ctx$demand_policy, do_cdctc_policy, supply_params$cpi_factor,
-              final_employment_shifts
+            # Rationed policy: budgets, utilities under each offer variant. The
+            # discrete stage draws offers per draw and assembles each draw's
+            # utility from these (rationed_choice_argmax())
+            prep <- rationing_ctx$prep_list[[pu_name]]
+            variants <- compute_offer_variants(P_eq, parent_units_list[[pu_name]], n_children,
+                                               demand_params, policies, supply_params$cpi_factor,
+                                               prep$elig, prep$fixed)
+            final_choice_matrices[[pu_name]] <- list(
+              variants = lapply(variants, slim_choice_components),
+              V        = compute_variant_utilities(P_eq, parent_units_list[[pu_name]], n_children,
+                                                   pu_name, demand_params, policies,
+                                                   supply_params$cpi_factor, final_employment_shifts,
+                                                   prep, variants = variants),
+              alpha    = prep$alpha,
+              elig     = prep$elig
             )
-            parent_units_list[[pu_name]] <- parent_units_clean
-
-          } else {
+            rm(variants, prep)
+            next
+          }
 
           # Compute demand using alpha-based structural model
           {
-            catalog <- get_choice_catalog(n_children)
-            n_units <- nrow(parent_units_list[[pu_name]])
+            pc <- compute_policy_components(parent_units_list[[pu_name]], P_eq, n_children, demand_params,
+                                             policies, supply_params$cpi_factor,
+                                             fixed = policy_fixed_list[[pu_name]])
 
-            # Remove any existing component columns to avoid duplicates
-            parent_units_clean <- parent_units_list[[pu_name]] %>%
-              select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|transfer|net_income|Y|C|V|p)\\.[0-9]+$'))
+            # V = beta * u(NI) in real 2019 dollars
+            V_utility <- utility_from_net_income(pc$net_income_matrix, parent_units_list[[pu_name]],
+                                                 demand_params[[pu_name]], pu_name)
 
-            pc <- compute_policy_components(parent_units_clean, P_eq, n_children, demand_params,
-                                             do_demand_policy, do_cdctc_policy, supply_params$cpi_factor,
-                                             policy_transfer = do_transfer_policy)
-            df_with_policy <- bind_cols(parent_units_clean, pc$components)
-
-            n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
-
-            type_params <- demand_params[[pu_name]]
-
-            if (is.null(type_params$beta)) {
-              stop(paste0(
-                'Missing demand parameters for type ', pu_name, '. ',
-                'Required: beta and rho'
-              ))
-            }
-
-            beta <- type_params$beta
-            rho <- type_params$rho
-
-            if (is.null(type_params$alpha)) {
-              stop('get_demand: alpha matrix not found for ', pu_name, '. ',
-                   'Re-run calibration to generate alpha matrices.')
-            }
-
-            # Extract policy Y (pre-care income) and C (childcare cost)
-            y_cols <- paste0('Y.', 1:n_choices)
-            c_cols <- paste0('C.', 1:n_choices)
-            Y_policy <- as.matrix(df_with_policy[, y_cols])
-            C_policy <- as.matrix(df_with_policy[, c_cols])
-
-            # Net income: NI = Y - C
-            NI_policy <- Y_policy - C_policy
-
-            # Compute V = beta * u(NI) in real 2019 dollars, with employment shifts
-            V_utility <- compute_utility_from_net_income(
-              NI_policy         = NI_policy,
-              parent_units_df   = parent_units_list[[pu_name]],
-              beta              = beta,
-              rho               = rho,
-              n_children        = n_children,
-              pu_name           = pu_name,
-              employment_shifts = final_employment_shifts
-            )
-
-            # Match alpha matrix rows to parent_units_df rows
-            alpha_matrix <- match_alpha_to_parent_units(
-              parent_units_list[[pu_name]], type_params, pu_name
-            )
-
-            # Compute probabilities: p = exp(alpha + V) / Z
-            p_matrix <- compute_probs_from_alpha(alpha_matrix, V_utility)
+            # Probabilities p = exp(alpha + V) / Z with employment shifts, alpha
+            # matched to these rows once after apply_tax_policies()
+            p_matrix <- probs_from_base_utility(V_utility, alpha_full_list[[pu_name]], n_children,
+                                                final_employment_shifts, group_rows_list[[pu_name]])
 
             # -- Assertions: probability validity ----
             # Rows must sum to 1 (catches bugs in softmax normalization or
@@ -1500,20 +1636,19 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               stopifnot(sd(p_matrix[, 1]) > 0)
             }
 
-            p_df <- as_tibble(p_matrix, .name_repair = 'minimal')
-            names(p_df) <- paste0('p.', 1:n_choices)
-
             # For discrete choice simulation with Gumbel shocks:
             # argmax(V + epsilon) has same distribution as drawing from p
             # when V = log(p) (up to an additive constant)
             V_log_matrix <- log(pmax(p_matrix, LOG_PROB_FLOOR))
 
-            V_df <- as_tibble(V_log_matrix, .name_repair = 'minimal')
-            names(V_df) <- paste0('V.', 1:n_choices)
+            # Keep only the budget matrices the collapse reads, in the list
+            # layout extract_matrix_at_choices() expects, plus log probabilities
+            final_choice_matrices[[pu_name]] <- list(
+              pc    = slim_choice_components(pc),
+              V_log = V_log_matrix
+            )
 
-            parent_units_list[[pu_name]] <- bind_cols(df_with_policy, V_df, p_df)
-          }
-
+            rm(pc, V_utility, p_matrix, V_log_matrix)
           }
         }
       }
@@ -1541,6 +1676,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       supply_final <- list(w = NULL, L = NULL, actual_delta = NULL, target_delta = NULL)
     }
 
+    # Matched alpha and the fixed budget parts are not needed past this point:
+    # the solver closures and the equilibrium block above were their last readers
+    rm(alpha_full_list, policy_fixed_list)
+    if (!is.null(rationing_ctx)) rationing_ctx$prep_list <- NULL
+
     result_list <- list(
       prices       = P_eq,
       parent_units = parent_units_list,
@@ -1557,7 +1697,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       target_employment_rates = target_employment_rates,
       offer_rates    = final_offer_rates,
       program_takeup = final_program_takeup,
-      program_slots  = if (!is.null(rationing_ctx)) rationing_ctx$slots else NULL
+      program_slots  = rationing_ctx$slots
     )
 
     # Write solver diagnostics
@@ -1759,6 +1899,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   }
 
   if (result$converged) {
+    if (!is.null(rationing_ctx)) result$program_takeup_realized <- rep(0, 4)
+
     # Expand with Gumbel epsilon shocks then collapse to discrete choices
     for (i in seq_along(PARENT_UNIT_NAMES)) {
       pu_name <- PARENT_UNIT_NAMES[i]
@@ -1770,10 +1912,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         # Same seed for baseline and counterfactual ensures clean comparisons
         seed_for_pu <- if (!is.null(year_seed)) year_seed + i else NULL
 
-        # Defragment heap before large Gumbel expansion allocations
-        gc()
+        # Budget and log-probability matrices for this type, one row per household
+        choice_mats <- final_choice_matrices[[pu_name]]
 
-        # Expand dataframe with Gumbel-distributed epsilon shocks
+        # Expand households by draw and pick each draw's choice under
+        # Gumbel-distributed epsilon shocks
         {
           df_expand <- result$parent_units[[pu_name]]
 
@@ -1786,43 +1929,67 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               set.seed(seed_for_pu)
             }
 
-            # Expand dataframe by n_draws_per_record
+            # Replicate each household n_draws_per_record times. Per-choice
+            # budgets stay 1x in choice_mats; unit_row maps each draw back to
+            # its household row.
+            unit_row <- rep(seq_len(n_units), each = n_draws_per_record)
             df_expanded <- df_expand %>%
-              slice(rep(1:n(), each = n_draws_per_record)) %>%
+              slice(unit_row) %>%
               mutate(epsilon_id = rep(1:n_draws_per_record, times = n_units)) %>%
               relocate(epsilon_id, .after = parent_unit_id)
-
-            # Draw Gumbel(0,1) shocks column-by-column to avoid large contiguous
-            # allocation (full matrix can exceed 1.9GB for c2plus with 10 draws)
             n_total <- nrow(df_expanded)
-            for (eps_j in seq_len(n_choices)) {
-              df_expanded[[paste0('epsilon.', eps_j)]] <- -log(-log(runif(n_total)))
+            stopifnot(length(unit_row) == n_total)
+
+            # Stream Gumbel(0,1) shocks one choice column at a time and track
+            # the running argmax instead of allocating an n_total x n_choices
+            # shock matrix (up to 675 columns). Drawing in choice order keeps
+            # RAM tiny while consuming the exact same RNG sequence across
+            # scenarios (Common Random Numbers); strict '>' breaks ties toward
+            # the lower choice index.
+            if (is.null(choice_mats$variants)) {
+              V_log <- choice_mats$V_log
+              best_util <- rep(-Inf, n_total)
+              choices <- integer(n_total)
+              for (col_j in seq_len(n_choices)) {
+                eps_j <- -log(-log(runif(n_total)))
+                util_j <- V_log[unit_row, col_j] + eps_j
+                # Most columns improve only a small share of draws; sparse integer
+                # indices avoid scanning full logical masks for both updates.
+                better <- which(util_j > best_util)
+                if (length(better) > 0L) {
+                  best_util[better] <- util_j[better]
+                  choices[better] <- col_j
+                }
+              }
+              rm(V_log, best_util, eps_j, util_j, better)
+            } else {
+              # Rationed policy: program offers per draw from own RNG stream,
+              # then same shock stream as baseline (seed reset), argmax over
+              # alpha + offer-state utility + shock
+              offers <- draw_program_offers(
+                elig1            = choice_mats$elig$elig1[unit_row],
+                elig2            = choice_mats$elig$elig2[unit_row],
+                n_children       = n_children,
+                offer_rates      = final_offer_rates,
+                rationed_sectors = which(rationing_ctx$slots > 0),
+                offer_seed       = if (!is.null(year_seed)) year_seed + 100 + i
+              )
+              if (!is.null(seed_for_pu)) {
+                set.seed(seed_for_pu)
+              }
+              choices <- rationed_choice_argmax(choice_mats$alpha, choice_mats$V, offers,
+                                                unit_row, n_children)
+              choice_mats <- list(pc   = make_rationed_pc(choice_mats$variants, offers, n_children),
+                                  elig = choice_mats$elig)
+              rm(offers)
             }
 
             # Adjust ALL weights to preserve aggregates (divide by n_draws_per_record)
-            df_expanded <- df_expanded %>%
-              mutate(
-                child_weight.1 = child_weight.1 / n_draws_per_record
-              )
-
-            if ('child_weight.2' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(child_weight.2 = child_weight.2 / n_draws_per_record)
-            }
-
-            if ('per_weight1' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(per_weight1 = per_weight1 / n_draws_per_record)
-            }
-
-            if ('per_weight2' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(per_weight2 = per_weight2 / n_draws_per_record)
-            }
-
-            if ('per_weight_pc' %in% names(df_expanded)) {
-              df_expanded <- df_expanded %>%
-                mutate(per_weight_pc = per_weight_pc / n_draws_per_record)
+            stopifnot('child_weight.1' %in% names(df_expanded))
+            weight_cols <- c('child_weight.1', 'child_weight.2',
+                             'per_weight1', 'per_weight2', 'per_weight_pc')
+            for (w_col in intersect(weight_cols, names(df_expanded))) {
+              df_expanded[[w_col]] <- df_expanded[[w_col]] / n_draws_per_record
             }
 
             # -- Assertions: weight conservation through Gumbel expansion ----
@@ -1850,39 +2017,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           }
         }
 
-        # Collapse wide-format choice data to discrete scalar values
-        if (!is.null(rationing_ctx)) {
-          # Rationed: draw program offers per expanded record (dedicated RNG
-          # stream keeps epsilon draws aligned with the baseline), argmax the
-          # state-conditional utilities, and extract offer-appropriate scalars
-          offer_seed <- if (!is.null(year_seed)) year_seed + 100 + i else NULL
-          result$parent_units[[pu_name]] <- collapse_rationed_choices(
-            df_expanded        = result$parent_units[[pu_name]],
-            pu_variants        = rationed_pu_data[[pu_name]],
-            n_children         = n_children,
-            offer_rates        = final_offer_rates,
-            rationed_sectors   = which(rationing_ctx$slots > 0),
-            n_draws_per_record = n_draws_per_record,
-            offer_seed         = offer_seed
-          )
-          rationed_pu_data[[pu_name]] <- NULL
-        } else {
+        # Collapse to the chosen option's scalar values
+        {
           parent_units_df <- result$parent_units[[pu_name]]
-          n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
-
-          # Step 1: Compute choice as argmax of V.* + epsilon.* (stochastic discrete choice)
-          # Process column-by-column to avoid large contiguous matrix allocations
-          n_rows <- nrow(parent_units_df)
-          best_util <- rep(-Inf, n_rows)
-          choices <- integer(n_rows)
-          for (col_j in seq_len(n_choices)) {
-            util_j <- parent_units_df[[paste0('V.', col_j)]] +
-                       parent_units_df[[paste0('epsilon.', col_j)]]
-            better <- util_j > best_util
-            best_util[better] <- util_j[better]
-            choices[better] <- col_j
-          }
-          rm(best_util, util_j, better)
 
           # Decode choice indices to human-readable columns
           {
@@ -1903,29 +2040,36 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             }
           }
 
-          # Step 3: Extract scalar values for selected choice
-          agi <- extract_selected_values(parent_units_df, choices, 'agi', n_choices)
-          taxes <- extract_selected_values(parent_units_df, choices, 'taxes', n_choices)
-          gross_ecec_cost <- extract_selected_values(parent_units_df, choices, 'gross_ecec_cost', n_choices)
-          subsidy <- extract_selected_values(parent_units_df, choices, 'subsidy', n_choices)
-          cdctc <- extract_selected_values(parent_units_df, choices, 'cdctc', n_choices)
-          transfer <- extract_selected_values(parent_units_df, choices, 'transfer', n_choices)
-          net_income <- extract_selected_values(parent_units_df, choices, 'net_income', n_choices)
+          # Step 3: Extract scalar values for selected choice, reading each
+          # draw's household row (unit_row) of the budget matrices
+          pc_sel <- choice_mats$pc
+          agi <- extract_matrix_at_choices(pc_sel, 'agi', unit_row, choices)
+          taxes <- extract_matrix_at_choices(pc_sel, 'taxes', unit_row, choices)
+          gross_ecec_cost <- extract_matrix_at_choices(pc_sel, 'gross_ecec_cost', unit_row, choices)
+          subsidy <- extract_matrix_at_choices(pc_sel, 'subsidy', unit_row, choices)
+          cdctc <- extract_matrix_at_choices(pc_sel, 'cdctc', unit_row, choices)
+          ctc <- extract_matrix_at_choices(pc_sel, 'ctc', unit_row, choices)
+          transfer <- extract_matrix_at_choices(pc_sel, 'transfer', unit_row, choices)
+          net_income <- extract_matrix_at_choices(pc_sel, 'net_income', unit_row, choices)
 
           # -- Assertions: extraction correctness ----
           # Accounting identity must survive extraction (catches extracting
-          # from the wrong column prefix, or choices indexing the wrong row)
-          stopifnot(all(abs(net_income - (agi - taxes - gross_ecec_cost + subsidy + cdctc + transfer)) < 1e-4))
+          # from the wrong matrix, or choices indexing the wrong row)
+          # (income is MAGI, not extracted agi, since 2026-12-04 -- check via Y, C)
+          Y_sel <- extract_matrix_at_choices(pc_sel, 'Y', unit_row, choices)
+          C_sel <- extract_matrix_at_choices(pc_sel, 'C', unit_row, choices)
+          stopifnot(all(abs(C_sel - (gross_ecec_cost - subsidy - cdctc)) < 1e-4))
+          stopifnot(all(abs(net_income - (Y_sel - C_sel)) < 1e-4))
 
-          # Step 4: Identify columns to keep (non-wide columns)
-          wide_prefixes <- c('u', 'p', 'V', 'epsilon', 'agi', 'taxes', 'gross_ecec_cost', 'subsidy', 'cdctc', 'transfer', 'net_income', 'Y', 'C')
-          wide_pattern <- paste0('^(', paste(wide_prefixes, collapse = '|'), ')\\.\\d+$')
+          # Earned income credit: depends on work state alone
+          eitc <- case_when(
+            decoded$employment_choice == 'none' ~ parent_units_df$eitc.none,
+            decoded$employment_choice == 'pt'   ~ parent_units_df$eitc.pt,
+            decoded$employment_choice == 'ft'   ~ parent_units_df$eitc.ft
+          )
 
-          cols_to_keep <- names(parent_units_df)[!grepl(wide_pattern, names(parent_units_df))]
-
-          # Build result dataframe
+          # Build result dataframe with chosen scalar values
           collapsed <- parent_units_df %>%
-            select(all_of(cols_to_keep)) %>%
             mutate(
               choice            = choices,
               agi               = agi,
@@ -1933,6 +2077,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               gross_ecec_cost   = gross_ecec_cost,
               subsidy           = subsidy,
               cdctc             = cdctc,
+              ctc               = ctc,   # memo: already in taxes
+              eitc              = eitc,  # memo: already in taxes
               transfer          = transfer,
               net_income        = net_income,
               employment_choice = decoded$employment_choice,
@@ -1949,71 +2095,46 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               )
           }
 
-          result$parent_units[[pu_name]] <- collapsed
-          rm(parent_units_df, collapsed, decoded)
-        }
+          # Rationed policy: keep offers, eligibility, slots used -- read by
+          # mechanical, distributional, poverty accounting and diagnostics
+          if (!is.null(pc_sel$variants)) {
+            for (j in which(rationing_ctx$slots > 0)) {
+              collapsed[[paste0('offer_child1.', j)]] <- pc_sel$offers1[, j]
+              if (n_children == 2) collapsed[[paste0('offer_child2.', j)]] <- pc_sel$offers2[, j]
+            }
+            status <- offer_status_at_choices(pc_sel, choices)
+            collapsed$program_eligible1   <- as.integer(choice_mats$elig$elig1[unit_row])
+            collapsed$program_eligible2   <- as.integer(choice_mats$elig$elig2[unit_row])
+            collapsed$program_slot_used.1 <- as.integer(status$offered1)
+            collapsed$program_slot_used.2 <- as.integer(status$offered2)
 
-        # Compact heap between parent unit types to reduce fragmentation
-        gc()
-      }
-    }
-
-    # Report realized program take-up from the drawn lotteries (Monte Carlo
-    # noise means this approximates the slot count in expectation only)
-    if (!is.null(rationing_ctx)) {
-      realized_takeup <- rep(0, 4)
-      for (pu_name in PARENT_UNIT_NAMES) {
-        pu_df <- result$parent_units[[pu_name]]
-        if (is.null(pu_df) || nrow(pu_df) == 0) next
-        for (child_idx in 1:2) {
-          slot_col <- paste0('program_slot_used.', child_idx)
-          type_col <- paste0('ecec_type.', child_idx)
-          w_col <- paste0('child_weight.', child_idx)
-          if (!all(c(slot_col, type_col, w_col) %in% names(pu_df))) next
-          used <- pu_df[[slot_col]] == 1
-          if (!any(used)) next
-          sec <- match(pu_df[[type_col]][used], MARKET_SECTORS)
-          w <- pu_df[[w_col]][used]
-          for (j in unique(sec[!is.na(sec)])) {
-            realized_takeup[j] <- realized_takeup[j] + sum(w[sec == j & !is.na(sec)], na.rm = TRUE)
+            # Realized take-up from drawn lotteries, weighted children (Monte
+            # Carlo noise: equals slot count in expectation only)
+            for (k in seq_len(n_children)) {
+              used <- which(status[[k]])
+              sec <- catalog[[paste0('child', k, '_market_sector_id')]][choices[used]]
+              w <- collapsed[[paste0('child_weight.', k)]][used]
+              for (j in which(rationing_ctx$slots > 0)) {
+                result$program_takeup_realized[j] <- result$program_takeup_realized[j] + sum(w[sec == j])
+              }
+            }
+            rm(status)
           }
+
+          result$parent_units[[pu_name]] <- collapsed
+          rm(parent_units_df, collapsed, decoded, pc_sel, choice_mats, unit_row, choices)
+          final_choice_matrices[[pu_name]] <- NULL
         }
       }
-      result$program_takeup_realized <- realized_takeup
-      cat('  Rationed program realized take-up (weighted children): [',
-          paste(format(round(realized_takeup), big.mark = ',', scientific = FALSE), collapse = ', '), ']\n')
     }
 
-    # Write supply parameters with equilibrium prices
+    if (!is.null(rationing_ctx)) {
+      cat('  Rationed program realized take-up (weighted children): [',
+          paste(format(round(result$program_takeup_realized), big.mark = ',', scientific = FALSE), collapse = ', '), ']\n')
+    }
+
+    # Write supply parameters with equilibrium prices and wages (reusing initial yaml_data)
     {
-      supply_dir <- file.path(scenario_info$paths$output, 'supply')
-      dir.create(supply_dir, recursive = T, showWarnings = F)
-
-      {
-        sectors <- c('unpaid_center_based', 'low_price_center_based',
-                     'high_price_center_based', 'paid_home_based')
-
-        labor_requirements <- list()
-        per_unit_residual <- list()
-        for (i_sp in seq_along(sectors)) {
-          labor_requirements[[sectors[i_sp]]] <- list(
-            no_ba = supply_params$L_req[i_sp, 1],
-            ba    = supply_params$L_req[i_sp, 2]
-          )
-          per_unit_residual[[sectors[i_sp]]] <- supply_params$delta_0[i_sp]
-        }
-
-        yaml_data <- list(
-          labor_requirements = labor_requirements,
-          wages = list(no_ba = supply_params$w[1], ba = supply_params$w[2]),
-          labor_supply = list(no_ba = supply_params$L[1], ba = supply_params$L[2]),
-          elasticities = list(no_ba = supply_params$e[1], ba = supply_params$e[2]),
-          per_unit_residual = per_unit_residual
-        )
-      }
-
-      yaml_data$year <- year
-
       yaml_data$equilibrium_prices <- setNames(
         as.list(result$prices),
         sectors
@@ -2045,7 +2166,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
           # Remove simulation variables before writing
           {
-            cols_to_remove <- intersect(names(pu_df), SIMULATION_VARIABLE_COLS)
+            # Return-level tax inputs (r1_*, r2_*) can be had from tax shells
+            cols_to_remove <- c(intersect(names(pu_df), SIMULATION_VARIABLE_COLS),
+                                grep('^r[12]_', names(pu_df), value = TRUE))
             if (length(cols_to_remove) > 0) {
               pu_df <- pu_df %>%
                 select(-all_of(cols_to_remove))

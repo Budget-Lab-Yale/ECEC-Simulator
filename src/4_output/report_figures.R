@@ -6,14 +6,14 @@
 # Outputs:
 #   1. Budget cost table: nominal ($B) and share of GDP by decade
 #   2. Fiscal NPV table: cost, return, and share recovered at 3% discount rate
-#   3. Enrollment figures: stacked + faceted by care type (2030)
-#   4. Employment figure: PT/FT stacked, faceted by sex (2030)
+#   3. Enrollment figures: stacked + faceted by care type (snapshot year, default 2030)
+#   4. Employment figure: PT/FT stacked, faceted by sex (snapshot year)
 #   5. Distributional figures: welfare income change in $ and % of AGI by quintile
 #   6. Child earnings figures: earnings at 27 change in $ and % by quintile
 #
 # Usage:
-#   Rscript test/report_figures.R <timestamp>
-#   e.g., Rscript test/report_figures.R 202602101200
+#   Rscript src/4_output/report_figures.R <timestamp> [out_dir] [snapshot_year]
+#   e.g., Rscript src/4_output/report_figures.R 202602101200
 #------------------------------------------------------------------------------
 
 library(tidyverse)
@@ -25,7 +25,7 @@ library(flextable)
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 1) {
-  stop('Usage: Rscript test/report_figures.R <timestamp>')
+  stop('Usage: Rscript src/4_output/report_figures.R <timestamp> [out_dir] [snapshot_year]')
 }
 
 TIMESTAMP <- args[1]
@@ -33,7 +33,8 @@ TIMESTAMP <- args[1]
 # Load paths from default config
 default_paths <- read_yaml('./config/default_paths.yaml')
 OUTPUT_ROOT <- file.path(default_paths$roots$output, TIMESTAMP)
-REPORT_DIR  <- file.path(OUTPUT_ROOT, 'figures')
+# out_dir (optional): write figures, report_data/ there instead of <run>/figures
+REPORT_DIR  <- if (length(args) >= 2) args[2] else file.path(OUTPUT_ROOT, 'figures')
 dir.create(REPORT_DIR, showWarnings = FALSE, recursive = TRUE)
 MACRO_PATH  <- file.path(default_paths$roots$input, default_paths$dependencies$`Macro-Projections`)
 
@@ -83,13 +84,31 @@ SCENARIO_COLORS <- c(
 )
 SCENARIO_COLORS_CF <- SCENARIO_COLORS[SCENARIO_LABELS[COUNTERFACTUALS]]
 
-# Snapshot year for enrollment and employment figures
-ENROLLMENT_YEAR <- 2030
+# Run's years: baseline median-income thresholds, one row per simulated year
+# (finalize writes them). First year sets dollar year, budget windows
+nmi_path <- file.path(OUTPUT_ROOT, 'simulation', 'baseline', 'totals', 'levels', 'median_income_thresholds.csv')
+if (!file.exists(nmi_path)) {
+  stop('Median income thresholds not found: ', nmi_path,
+       '\n  Rerun finalize for this run (src/main.R ... --slurm-phase finalize) to write it.')
+}
+median_thresholds <- read_csv(nmi_path, show_col_types = FALSE)
+RUN_YEARS   <- sort(unique(median_thresholds$year))
+DOLLAR_YEAR <- min(RUN_YEARS)
 
-# Decade boundaries (fiscal years)
+# Snapshot year for enrollment, employment, wage, price figures: 3rd arg, default 2030
+ENROLLMENT_YEAR <- if (length(args) >= 3) as.integer(args[3]) else 2030L
+if (!ENROLLMENT_YEAR %in% RUN_YEARS) {
+  stop('Snapshot year ', ENROLLMENT_YEAR, ' not in run (years ', min(RUN_YEARS), '-', max(RUN_YEARS),
+       '). Pass a run year as 3rd argument.')
+}
+
+# Decade boundaries (fiscal years): three 10-year windows from run's first year
 DECADE_NAMES <- c('Budget Window', 'Second Decade', 'Third Decade')
-DECADE_YEARS <- list(2026:2035, 2036:2045, 2046:2055)
+DECADE_YEARS <- lapply(0:2, function(k) DOLLAR_YEAR + 10 * k + 0:9)
 names(DECADE_YEARS) <- DECADE_NAMES
+ALL_FISCAL_YEARS <- unlist(DECADE_YEARS, use.names = FALSE)
+cat(sprintf('Run years %d-%d; dollar year %d; snapshot year %d\n',
+            min(RUN_YEARS), max(RUN_YEARS), DOLLAR_YEAR, ENROLLMENT_YEAR))
 
 
 # ---- Helpers ----------------------------------------------------------------
@@ -165,13 +184,13 @@ if (!'gdp' %in% names(macro)) {
 
 # Apply fiscal year conversion to GDP (FY(t) = 0.25 * CY(t-1) + 0.75 * CY(t))
 gdp_cy <- macro %>%
-  filter(year >= 2025 & year <= 2055) %>%
+  filter(year >= min(ALL_FISCAL_YEARS) - 1 & year <= max(ALL_FISCAL_YEARS)) %>%
   select(year, gdp) %>%
   arrange(year)
 
 gdp_fy <- tibble(
-  fiscal_year = 2026:2055,
-  gdp = sapply(2026:2055, function(fy) {
+  fiscal_year = ALL_FISCAL_YEARS,
+  gdp = sapply(ALL_FISCAL_YEARS, function(fy) {
     cy_prior <- gdp_cy$gdp[gdp_cy$year == fy - 1]
     cy_curr  <- gdp_cy$gdp[gdp_cy$year == fy]
     if (length(cy_prior) == 0 || length(cy_curr) == 0) return(NA_real_)
@@ -688,9 +707,9 @@ save_as_image(npv_ft, path = npv_tbl_path, res = 200)
 cat('Saved fiscal NPV table image to:', npv_tbl_path, '\n')
 
 
-# ---- Figure: Enrollment by Care Type (2030) ---------------------------------
+# ---- Figure: Enrollment by Care Type (snapshot year) ----------------------------
 
-cat('\n\nGenerating enrollment figure for 2030...\n')
+cat('\n\nGenerating enrollment figure for', ENROLLMENT_YEAR, '...\n')
 
 # Load allocation levels for all scenarios (including baseline)
 enrollment_data <- list()
@@ -769,7 +788,7 @@ fig_enrollment <- ggplot(enrollment_df, aes(x = scenario, y = share_pp, fill = c
   )
 
 # Save figure
-fig_path <- file.path(REPORT_DIR, 'enrollment_by_care_type_2030.png')
+fig_path <- file.path(REPORT_DIR, sprintf('enrollment_by_care_type_%d.png', ENROLLMENT_YEAR))
 ggsave(fig_path, fig_enrollment, width = 10, height = 6, dpi = 300)
 cat('Saved enrollment figure to:', fig_path, '\n')
 
@@ -798,14 +817,14 @@ fig_enrollment_faceted <- ggplot(enrollment_df, aes(x = care_type, y = share_pp,
   ) +
   guides(fill = guide_legend(nrow = 1))
 
-fig_path_faceted <- file.path(REPORT_DIR, 'enrollment_by_care_type_2030_faceted.png')
+fig_path_faceted <- file.path(REPORT_DIR, sprintf('enrollment_by_care_type_%d_faceted.png', ENROLLMENT_YEAR))
 ggsave(fig_path_faceted, fig_enrollment_faceted, width = 14, height = 6, dpi = 300)
 cat('Saved faceted enrollment figure to:', fig_path_faceted, '\n')
 
 
-# ---- Figure: Employment Rates by Sex (2030) ----------------------------------
+# ---- Figure: Employment Rates by Sex (snapshot year) -----------------------------
 
-cat('\nGenerating employment rate figure for 2030...\n')
+cat('\nGenerating employment rate figure for', ENROLLMENT_YEAR, '...\n')
 
 # Build FT (full) and PT (lighter) color palette keyed by 'Scenario.emp_type'
 emp_fill_colors <- c()
@@ -898,19 +917,19 @@ fig_employment <- ggplot(emp_df, aes(x = scenario_label, y = rate_pct, fill = fi
     axis.text.x = element_text(angle = 35, hjust = 1)
   )
 
-fig_emp_path <- file.path(REPORT_DIR, 'maternal_employment_rates_2030.png')
+fig_emp_path <- file.path(REPORT_DIR, sprintf('maternal_employment_rates_%d.png', ENROLLMENT_YEAR))
 ggsave(fig_emp_path, fig_employment, width = 10, height = 6, dpi = 300)
 cat('Saved employment rate figure to:', fig_emp_path, '\n')
 
 
-# ---- Figure: Care Worker Hourly Wages (2030) --------------------------------
+# ---- Figure: Care Worker Hourly Wages (snapshot year) ---------------------------
 
 cat('\nGenerating care worker wage figure...\n')
 
-# CPI deflator: convert 2030 nominal to 2026 dollars
-cpi_2026 <- macro %>% filter(year == 2026) %>% pull(cpiu)
-cpi_2030 <- macro %>% filter(year == 2030) %>% pull(cpiu)
-deflator_2030_to_2026 <- cpi_2026 / cpi_2030
+# CPI deflator: snapshot-year nominal to DOLLAR_YEAR dollars
+cpi_dollar   <- macro %>% filter(year == DOLLAR_YEAR) %>% pull(cpiu)
+cpi_snapshot <- macro %>% filter(year == ENROLLMENT_YEAR) %>% pull(cpiu)
+deflator_to_dollar_year <- cpi_dollar / cpi_snapshot
 
 # Read equilibrium wages from solver_results text files
 wage_data <- list()
@@ -939,7 +958,7 @@ for (scenario in ALL_SCENARIOS) {
     scenario = scenario,
     education = c('No Bachelor\'s Degree', 'Bachelor\'s Degree or Higher'),
     wage_nominal = c(no_ba_wage, ba_wage),
-    wage_2026 = wage_nominal * deflator_2030_to_2026
+    wage_2026 = wage_nominal * deflator_to_dollar_year
   )
 }
 
@@ -980,9 +999,9 @@ fig_wages <- ggplot(wage_df, aes(x = education, y = wage_2026, fill = scenario_l
   scale_y_continuous(labels = scales::dollar_format(), expand = expansion(mult = c(0, 0.15))) +
   labs(
     title = paste0('Care Worker Hourly Wages (', ENROLLMENT_YEAR, ')'),
-    subtitle = 'Equilibrium wages by worker education level, 2026 dollars',
+    subtitle = sprintf('Equilibrium wages by worker education level, %d dollars', DOLLAR_YEAR),
     x = NULL,
-    y = 'Hourly Wage (2026$)'
+    y = sprintf('Hourly Wage (%d$)', DOLLAR_YEAR)
   ) +
   theme_minimal(base_size = 12) +
   theme(
@@ -991,12 +1010,12 @@ fig_wages <- ggplot(wage_df, aes(x = education, y = wage_2026, fill = scenario_l
   ) +
   guides(fill = guide_legend(nrow = 1))
 
-fig_wages_path <- file.path(REPORT_DIR, 'care_worker_wages_2030.png')
+fig_wages_path <- file.path(REPORT_DIR, sprintf('care_worker_wages_%d.png', ENROLLMENT_YEAR))
 ggsave(fig_wages_path, fig_wages, width = 10, height = 6, dpi = 300)
 cat('Saved care worker wage figure to:', fig_wages_path, '\n')
 
 
-# ---- Figure: Care Prices (2030) ---------------------------------------------
+# ---- Figure: Care Prices (snapshot year) ----------------------------------------
 
 cat('\nGenerating care price figure...\n')
 
@@ -1050,7 +1069,7 @@ for (scenario in ALL_SCENARIOS) {
     price_hourly = c(parse_final(low_center_line),
                      parse_final(high_center_line),
                      parse_final(home_based_line)),
-    price_annual = price_hourly * HOURS_PER_FT * deflator_2030_to_2026
+    price_annual = price_hourly * HOURS_PER_FT * deflator_to_dollar_year
   )
 }
 
@@ -1093,9 +1112,9 @@ fig_prices <- ggplot(price_df, aes(x = scenario_label, y = price_annual, fill = 
   scale_y_continuous(labels = scales::dollar_format(), expand = expansion(mult = c(0, 0.18))) +
   labs(
     title = paste0('Annual Cost of Full-Time Care (', ENROLLMENT_YEAR, ')'),
-    subtitle = 'Equilibrium market prices, 2026 dollars (2,000 hours/year)',
+    subtitle = sprintf('Equilibrium market prices, %d dollars (2,000 hours/year)', DOLLAR_YEAR),
     x = NULL,
-    y = 'Annual Cost (2026$)'
+    y = sprintf('Annual Cost (%d$)', DOLLAR_YEAR)
   ) +
   theme_minimal(base_size = 12) +
   theme(
@@ -1107,12 +1126,12 @@ fig_prices <- ggplot(price_df, aes(x = scenario_label, y = price_annual, fill = 
   ) +
   guides(fill = guide_legend(nrow = 1))
 
-fig_prices_path <- file.path(REPORT_DIR, 'care_prices_2030.png')
+fig_prices_path <- file.path(REPORT_DIR, sprintf('care_prices_%d.png', ENROLLMENT_YEAR))
 ggsave(fig_prices_path, fig_prices, width = 12, height = 6, dpi = 300)
 cat('Saved care price figure to:', fig_prices_path, '\n')
 
 
-# ---- Figure: Care Worker FTE Employment (2030) -------------------------------
+# ---- Figure: Care Worker FTE Employment (snapshot year) --------------------------
 
 cat('\nGenerating care worker FTE figure...\n')
 
@@ -1210,7 +1229,7 @@ fig_labor <- ggplot(labor_df, aes(x = education, y = fte_thousands, fill = scena
   ) +
   guides(fill = guide_legend(nrow = 1))
 
-fig_labor_path <- file.path(REPORT_DIR, 'care_worker_fte_2030.png')
+fig_labor_path <- file.path(REPORT_DIR, sprintf('care_worker_fte_%d.png', ENROLLMENT_YEAR))
 ggsave(fig_labor_path, fig_labor, width = 10, height = 6, dpi = 300)
 cat('Saved care worker FTE figure to:', fig_labor_path, '\n')
 
@@ -1490,7 +1509,19 @@ cat('\nGenerating policy generosity figure...\n')
 
 # Hypothetical: married parents, 1 child, FT care costing $20K/year
 CARE_COST <- 20000
-NMI_HH3   <- 76152  # National median income for household size 3 (84% of 4-person baseline)
+
+# Median income, household size 3 -- run's own threshold (median_thresholds, read
+# at top) for 2026, year of tax law in calculators below. Finalize writes one row
+# per year: 4-person median AGI from tax shells x 0.84, same value policies test against.
+NMI_YEAR <- 2026L
+NMI_HH3 <- median_thresholds %>%
+  filter(year == NMI_YEAR) %>%
+  pull(family_size_3)
+if (length(NMI_HH3) != 1 || is.na(NMI_HH3)) {
+  stop('No ', NMI_YEAR, ' row in ', nmi_path, ' -- hypothetical-family figures use ', NMI_YEAR,
+       ' tax law, so run must cover ', NMI_YEAR, '.')
+}
+cat(sprintf('  Median income, household size 3 (%d): $%s\n', NMI_YEAR, format(round(NMI_HH3), big.mark = ',')))
 
 # AGI grid
 agi_grid <- seq(0, 250000, by = 1000)
@@ -1569,9 +1600,9 @@ calc_arpa_cdctc <- function(agi) {
   # --- Baseline CDCTC (2026 OBBBA current law, IRC Sec 21) ---
   bl_exp_cap  <- 3000   # $3K per child (unchanged)
   bl_qual_exp <- pmin(CARE_COST, bl_exp_cap)
-  # Rate: starts at 50%, phases down to 35% at $60K, then to 20% at $210K (MFJ)
-  # Tier 1: -1pp per $2K above $30K (MFJ), floor 35%
-  bl_tier1_excess <- ceiling(pmax(agi - 30000, 0) / 2000) * 2000
+  # Rate: starts at 50%, phases down to 35% at $45K, then to 20% at $210K (MFJ)
+  # Tier 1: -1pp per $2K above $15K (all filers, IRC 21(a)(2) as amended by OBBBA), floor 35%
+  bl_tier1_excess <- ceiling(pmax(agi - 15000, 0) / 2000) * 2000
   bl_rate_tier1 <- pmax(0.50 - bl_tier1_excess * 0.000005, 0.35)
   # Tier 2: -1pp per $4K (MFJ) above $150K, floor 20%
   bl_tier2_excess <- ceiling(pmax(agi - 150000, 0) / 4000) * 4000
@@ -1733,7 +1764,7 @@ calc_arpa_cdctc_cc <- function(agi, care_cost) {
 
   # Baseline CDCTC (OBBBA current law, MFJ thresholds)
   bl_qual_exp <- pmin(care_cost, 3000)
-  bl_tier1_excess <- ceiling(pmax(agi - 30000, 0) / 2000) * 2000
+  bl_tier1_excess <- ceiling(pmax(agi - 15000, 0) / 2000) * 2000
   bl_rate_tier1 <- pmax(0.50 - bl_tier1_excess * 0.000005, 0.35)
   bl_tier2_excess <- ceiling(pmax(agi - 150000, 0) / 4000) * 4000
   bl_rate <- pmax(bl_rate_tier1 - bl_tier2_excess * 0.0000025, 0.20)
@@ -1809,3 +1840,165 @@ fig_cost_care <- ggplot(cost_care_df, aes(x = care_cost / 1000, y = subsidy, col
 fig_cc_path <- file.path(REPORT_DIR, 'subsidy_by_care_cost.png')
 ggsave(fig_cc_path, fig_cost_care, width = 14, height = 5, dpi = 300)
 cat('Saved subsidy by care cost figure to:', fig_cc_path, '\n')
+
+
+# ---- Chart data: one CSV per report figure/table -----------------------------
+# figures/report_data/<sheet>.csv -- same sheets, column names as published data
+# download (TBL-Data-ECEC-Subsidies-202604.xlsx: T1, F1-F9, T3, T4). Input to
+# chart-engine specs; no hand step between run, charts.
+# wage_subsidy keeps published label 'Provider Tax Credit' (code label 'Employer
+# Tax Credit'), per John Ricco for download files.
+
+DATA_DIR <- file.path(REPORT_DIR, 'report_data')
+dir.create(DATA_DIR, showWarnings = FALSE, recursive = TRUE)
+
+report_label <- function(x) gsub('Employer Tax Credit', 'Provider Tax Credit', as.character(x), fixed = TRUE)
+REPORT_SCENARIOS <- report_label(SCENARIO_LABELS[ALL_SCENARIOS])
+REPORT_POLICIES  <- REPORT_SCENARIOS[-1]
+EDUC_SHORT  <- c('Bachelor\'s Degree or Higher' = 'BA+', 'No Bachelor\'s Degree' = 'No BA')
+PRICE_SHORT <- c('high_center' = 'High-Priced Center-Based', 'low_center' = 'Low-Priced Center-Based',
+                 'home_based' = 'Paid Home-Based')
+
+write_sheet <- function(df, sheet) {
+  path <- file.path(DATA_DIR, paste0(sheet, '.csv'))
+  write_csv(df, path, na = '')
+  cat('  ', sheet, ':', nrow(df), 'rows ->', path, '\n')
+}
+
+cat('\nWriting chart data CSVs\n')
+
+# F1 -- policy subsidy by AGI (hypothetical family)
+f1 <- generosity_df %>%
+  transmute(agi, scenario = report_label(scenario_label), subsidy) %>%
+  pivot_wider(names_from = scenario, values_from = subsidy) %>%
+  rename(`Adjusted Gross Income` = agi)
+write_sheet(f1, 'F1')
+
+# F2 -- policy subsidy by cost of care, three AGI levels
+f2 <- cost_care_df %>%
+  transmute(care_cost, agi, scenario = report_label(scenario_label), subsidy) %>%
+  pivot_wider(names_from = scenario, values_from = subsidy) %>%
+  arrange(agi, care_cost) %>%
+  rename(`Annual Cost of Care` = care_cost, AGI = agi)
+write_sheet(f2, 'F2')
+
+# F3 -- enrollment shares by care type
+f3 <- enrollment_df %>%
+  transmute(Scenario = report_label(scenario), `Care Type` = as.character(care_type),
+            `Share (pp)` = share_pp,
+            `Change from Baseline (pp)` = if_else(Scenario == 'Baseline', NA_real_, pp_delta)) %>%
+  arrange(match(Scenario, REPORT_SCENARIOS), `Care Type`)
+write_sheet(f3, 'F3')
+
+# F4 -- maternal employment rates
+f4 <- emp_df %>%
+  filter(sex == 'f') %>%
+  transmute(Scenario = report_label(scenario_label), emp_type = as.character(emp_type), rate_pct) %>%
+  pivot_wider(names_from = emp_type, values_from = rate_pct) %>%
+  transmute(Scenario, `Part-Time Rate (%)` = pt, `Full-Time Rate (%)` = ft,
+            `Total Employment Rate (%)` = pt + ft) %>%
+  arrange(match(Scenario, REPORT_SCENARIOS))
+write_sheet(f4, 'F4')
+
+# F5-F7 -- solver wages, care worker FTE, market prices (BA+ first, as published)
+f5 <- wage_df %>%
+  transmute(Scenario = report_label(scenario_label), Education = EDUC_SHORT[as.character(education)],
+            !!sprintf('Hourly Wage (%d$)', DOLLAR_YEAR) := wage_2026,
+            `% Change from Baseline` = if_else(scenario == 'baseline', NA_real_, pct_change)) %>%
+  arrange(match(Scenario, REPORT_SCENARIOS), match(Education, c('BA+', 'No BA')))
+write_sheet(f5, 'F5')
+
+f6 <- labor_df %>%
+  transmute(Scenario = report_label(scenario_label), Education = EDUC_SHORT[as.character(education)],
+            `FTE Workers` = fte,
+            `% Change from Baseline` = if_else(scenario == 'baseline', NA_real_, pct_change)) %>%
+  arrange(match(Scenario, REPORT_SCENARIOS), match(Education, c('BA+', 'No BA')))
+write_sheet(f6, 'F6')
+
+f7 <- price_df %>%
+  transmute(Scenario = report_label(scenario_label), `Care Type` = PRICE_SHORT[care_type],
+            !!sprintf('Annual Cost (%d$)', DOLLAR_YEAR) := price_annual,
+            `% Change from Baseline` = if_else(scenario == 'baseline', NA_real_, pct_change)) %>%
+  arrange(match(Scenario, REPORT_SCENARIOS), match(`Care Type`, PRICE_SHORT))
+write_sheet(f7, 'F7')
+
+# F8 -- child earnings at 27 by parent quintile (needs child earnings run, -f)
+if (exists('child_earn_df')) {
+  f8 <- child_earn_df %>%
+    transmute(Scenario = report_label(scenario_label), `Parent Quintile` = parent_quintile,
+              `Avg Earnings Change ($)` = avg_earnings_delta_all, `Avg % Change` = avg_pct_change_all) %>%
+    arrange(match(Scenario, REPORT_SCENARIOS), `Parent Quintile`)
+  write_sheet(f8, 'F8')
+} else {
+  cat('   F8 skipped: no child earnings output\n')
+}
+
+# F9 -- economic value by income group; % of AGI blank for Q1 (baseline AGI near 0)
+f9 <- dist_df %>%
+  transmute(Scenario = report_label(scenario_label), `Income Group` = as.character(group),
+            `Avg Welfare Income Change ($)` = avg_welfare_income_change,
+            `% of AGI` = if_else(group == 'Q1', NA_real_, avg_welfare_income_change / avg_baseline_agi * 100)) %>%
+  arrange(match(Scenario, REPORT_SCENARIOS), match(`Income Group`, levels(dist_df$group)))
+write_sheet(f9, 'F9')
+
+# T3 -- budget cost by decade
+t3 <- budget_csv %>%
+  transmute(
+    Scenario = report_label(scenario),
+    `Net Cost: Budget Window ($B)` = nominal_budget_window_B, `Net Cost: Second Decade ($B)` = nominal_second_decade_B,
+    `Net Cost: Third Decade ($B)` = nominal_third_decade_B,
+    `Direct Cost: Budget Window ($B)` = direct_budget_window_B, `Direct Cost: Second Decade ($B)` = direct_second_decade_B,
+    `Direct Cost: Third Decade ($B)` = direct_third_decade_B,
+    `Tax Effect: Budget Window ($B)` = tax_budget_window_B, `Tax Effect: Second Decade ($B)` = tax_second_decade_B,
+    `Tax Effect: Third Decade ($B)` = tax_third_decade_B,
+    `GDP Share: Budget Window` = gdp_share_budget_window, `GDP Share: Second Decade` = gdp_share_second_decade,
+    `GDP Share: Third Decade` = gdp_share_third_decade
+  )
+write_sheet(t3, 'T3')
+
+# T4 -- fiscal NPV at 3%
+t4 <- npv_csv %>%
+  transmute(Scenario = report_label(scenario), `Upfront Net Cost ($B)` = cost_npv_B,
+            `Long-Run Returns ($B)` = return_npv_B, `Fiscal Recovery Ratio` = share_recovered)
+write_sheet(t4, 'T4')
+
+# T1 -- summary, text cells as published. Rounding: economic value nearest $100
+# at $1,000+, else nearest $50 (matches all 10 published cells);
+# earnings gain nearest $10, pp to 0.1, wage change to whole %, deficit to $1B,
+# recovery ratio to 0.1%
+fmt_econ <- function(v) fmt_usd(v, if_else(abs(v) >= 1000, 100, 50))
+fmt_usd <- function(v, to) {
+  r <- round(v / to) * to
+  paste0(if_else(r < 0, '-', ''), '$', formatC(abs(r), format = 'd', big.mark = ','))
+}
+fmt_pp <- function(v) if_else(round(v, 1) == 0, '0.0', sprintf('%+.1f', v))
+fmt_pct <- function(v) if_else(round(v) == 0, '0%', sprintf('%+.0f%%', v))
+pick <- function(df, col, ...) sapply(REPORT_POLICIES, function(s) df %>% filter(Scenario == s, ...) %>% pull(col) %>% { if (length(.) == 0) NA_real_ else .[1] })
+enroll_formal <- f3 %>%
+  filter(`Care Type` %in% c('Center-Based', 'Home-Based'), Scenario != 'Baseline') %>%
+  group_by(Scenario) %>%
+  summarise(v = sum(`Change from Baseline (pp)`), .groups = 'drop')
+emp_base <- f4$`Total Employment Rate (%)`[f4$Scenario == 'Baseline']
+t1_vals <- list(
+  'Avg. Economic Value for Bottom-Quintile Families' = fmt_econ(pick(f9, 'Avg Welfare Income Change ($)', `Income Group` == 'Q1')),
+  'Avg. Economic Value for Top-Quintile Families'    = fmt_econ(pick(f9, 'Avg Welfare Income Change ($)', `Income Group` == 'Q5')),
+  'Change in Home- and Center-Based Enrollment (pp)' = fmt_pp(enroll_formal$v[match(REPORT_POLICIES, enroll_formal$Scenario)]),
+  'Change in Maternal Employment (pp)'               = fmt_pp(pick(f4, 'Total Employment Rate (%)') - emp_base),
+  'Change in Care Worker Wages'                      = paste0(fmt_pct(pick(f5, '% Change from Baseline', Education == 'No BA')), ' (No BA) / ',
+                                                              fmt_pct(pick(f5, '% Change from Baseline', Education == 'BA+')), ' (BA+)'),
+  'Change in Federal Deficit, FY26-FY35 (Nominal)'   = paste0(fmt_usd(pick(t3, 'Net Cost: Budget Window ($B)'), 1), 'B'),
+  'Long-Run Annual Earnings Gain for Children of Bottom-Quintile Parents' =
+    if (exists('f8')) fmt_usd(pick(f8, 'Avg Earnings Change ($)', `Parent Quintile` == 1), 10) else rep(NA_character_, length(REPORT_POLICIES)),
+  'Federal Tax Revenue Recovery Ratio'               = sprintf('%.1f%%', pick(t4, 'Fiscal Recovery Ratio') * 100)
+)
+# Budget-window label from run's years (published: FY26-FY35)
+bw <- DECADE_YEARS[['Budget Window']]
+names(t1_vals)[names(t1_vals) == 'Change in Federal Deficit, FY26-FY35 (Nominal)'] <-
+  sprintf('Change in Federal Deficit, FY%02d-FY%02d (Nominal)', min(bw) %% 100, max(bw) %% 100)
+t1 <- bind_cols(tibble(Metric = names(t1_vals)),
+                as_tibble(setNames(lapply(seq_along(REPORT_POLICIES), function(i) sapply(t1_vals, `[`, i)), REPORT_POLICIES)))
+write_sheet(t1, 'T1')
+
+# meta -- run's years, for chart labels (report_chart_data.R)
+write_sheet(tibble(dollar_year = DOLLAR_YEAR, snapshot_year = ENROLLMENT_YEAR,
+                   budget_window_start = min(DECADE_YEARS[[1]])), 'meta')

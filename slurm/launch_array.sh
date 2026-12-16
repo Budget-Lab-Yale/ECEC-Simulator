@@ -20,13 +20,23 @@
 #   -C, --calibration   Calibration interface timestamp
 #   -b, --baseline      Baseline interface timestamp (reuse converged baseline results)
 #   -f, --fiscal-npv    Enable fiscal NPV calculations
+#   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2019)
 #   --mem               Memory per job (default: 32G)
 #   --time              Time limit per job (default: 4:00:00)
 #   --partition         SLURM partition (default: day)
+#   --output-root       Folder for run outputs (default: config/default_paths.yaml)
+#   --tax-shells-dir    Folder of precalculated taxes (default: config/default_paths.yaml)
+#   --scratch-dir       Folder for files passed between jobs
+#                       (default: slurm/scratch/<runscript>)
+#   --log-dir           Folder for SLURM logs (default: slurm/logs)
+#   --job-prefix        Prefix of SLURM job names (default: ecec)
+#
+# Two launches of one runscript at the same time (for example the 2019 and 2024
+# surveys) need different --scratch-dir values.
 #
 # Examples:
-#   ./slurm/launch_array.sh -r report_runs -a 20 -n 20 -N 202602052017 -f
-#   ./slurm/launch_array.sh -r report_runs_test -a 1 -n 1 --mem 8G --time 1:00:00
+#   ./slurm/launch_array.sh -r report_runs -n 20 -C 202602052017 --sim-sample 20 -f
+#   ./slurm/launch_array.sh -r policy_bc_smoke -n 1 -C 202602052017 --sim-sample 1 --time 1:00:00
 
 set -euo pipefail
 
@@ -39,6 +49,9 @@ MEM="32G"
 TIME="4:00:00"
 PARTITION="day"
 R_FLAGS=""
+SCRATCH_OPT=""
+LOG_DIR="${PROJECT_DIR}/slurm/logs"
+JOB_PREFIX="ecec"
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -73,8 +86,22 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} --calib-target2-value $2"; shift 2 ;;
     --no-price-wedge)
       R_FLAGS="${R_FLAGS} --no-price-wedge"; shift ;;
+    --no-stanford-multipliers)
+      R_FLAGS="${R_FLAGS} --no-stanford-multipliers"; shift ;;
+    --nsece-year)
+      R_FLAGS="${R_FLAGS} --nsece-year $2"; shift 2 ;;
     --no-employment-targeting)
       R_FLAGS="${R_FLAGS} --no-employment-targeting"; shift ;;
+    --output-root)
+      R_FLAGS="${R_FLAGS} --output-root $2"; shift 2 ;;
+    --tax-shells-dir)
+      R_FLAGS="${R_FLAGS} --tax-shells-dir $2"; shift 2 ;;
+    --scratch-dir)
+      SCRATCH_OPT="$2"; shift 2 ;;
+    --log-dir)
+      LOG_DIR="$2"; shift 2 ;;
+    --job-prefix)
+      JOB_PREFIX="$2"; shift 2 ;;
     --mem)
       MEM="$2"; shift 2 ;;
     --time)
@@ -125,17 +152,19 @@ echo "  R flags:    ${R_FLAGS}"
 echo ""
 
 # Create scratch directory
-SCRATCH_DIR="${PROJECT_DIR}/slurm/scratch/${RUNSCRIPT}"
+SCRATCH_DIR="${SCRATCH_OPT:-${PROJECT_DIR}/slurm/scratch/${RUNSCRIPT}}"
 mkdir -p "${SCRATCH_DIR}/year_results"
 echo "  Scratch dir: ${SCRATCH_DIR}"
 
 # Ensure logs directory exists
-mkdir -p "${PROJECT_DIR}/slurm/logs"
+mkdir -p "${LOG_DIR}"
 
 # Phase 1: Setup
 SETUP_JOB=$(sbatch --parsable \
   --export="ALL,ECEC_PROJECT_DIR=${PROJECT_DIR}" \
-  --job-name="ecec-setup-${RUNSCRIPT}" \
+  --job-name="${JOB_PREFIX}-setup-${RUNSCRIPT}" \
+  --output="${LOG_DIR}/setup_%j.out" \
+  --error="${LOG_DIR}/setup_%j.err" \
   --partition="${PARTITION}" \
   --mem="${MEM}" \
   --time="${TIME}" \
@@ -148,7 +177,9 @@ ARRAY_JOB=$(sbatch --parsable \
   --export="ALL,ECEC_PROJECT_DIR=${PROJECT_DIR}" \
   --dependency="afterok:${SETUP_JOB}" \
   --array="1-${N_YEARS}" \
-  --job-name="ecec-year-${RUNSCRIPT}" \
+  --job-name="${JOB_PREFIX}-year-${RUNSCRIPT}" \
+  --output="${LOG_DIR}/year_%A_%a.out" \
+  --error="${LOG_DIR}/year_%A_%a.err" \
   --partition="${PARTITION}" \
   --mem="${MEM}" \
   --time="${TIME}" \
@@ -160,7 +191,9 @@ echo "  Year array:   ${ARRAY_JOB} (array 1-${N_YEARS})"
 FINALIZE_JOB=$(sbatch --parsable \
   --export="ALL,ECEC_PROJECT_DIR=${PROJECT_DIR}" \
   --dependency="afterok:${ARRAY_JOB}" \
-  --job-name="ecec-finalize-${RUNSCRIPT}" \
+  --job-name="${JOB_PREFIX}-finalize-${RUNSCRIPT}" \
+  --output="${LOG_DIR}/finalize_%j.out" \
+  --error="${LOG_DIR}/finalize_%j.err" \
   --partition="${PARTITION}" \
   --mem=16G \
   --time="${TIME}" \

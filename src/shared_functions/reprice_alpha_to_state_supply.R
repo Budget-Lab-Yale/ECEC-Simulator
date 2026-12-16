@@ -13,15 +13,17 @@
 # prices -- first simulated year jumps by state-vs-national price gap.
 #
 # Fix: alpha_state = log p0 - V_state, V_state = V at state base-year supply
-# prices (state L_req %*% wages + residual; at base year labor = L_0, so
-# equilibrium price = supply price). Wedge, Y, p0, beta, rho unchanged;
-# only care cost of sectors 2-4 changes (cost = wedge x price x hours; Other
-# Paid base price national). Stored alpha is normalised to choice 1, so
+# prices (state staffing %*% wages + residual; at base year labor = L_0, so
+# equilibrium price = supply price). Wedge, p0, beta, rho unchanged. Net
+# income at both price sets from compute_policy_components() on base-year
+# units with calibration-year tax shells, baseline policies -- care cost,
+# child care credit, credit stacking all move with price. Stored alpha is
+# normalised to choice 1, so
 #   alpha_state[, j] = alpha[, j] + dV[, j] - dV[, 1],  dV = V_nat - V_state.
 #
-# Y comes from calibration data (estimation/data/calibration_<type>_<year>.csv,
-# Y.k). Check: Y - C_nat rebuilt here must equal calibration's net_income.k
-# (skipped for sub-state geographies: own wedges). Identity check:
+# Check: net income rebuilt at national prices must equal calibration's
+# Y.k - C.k (estimation/data/calibration_<type>_<year>.csv; skipped for
+# sub-state geographies: own wedges). Identity check:
 # softmax(alpha_state + V_state) = p0. Frozen-base-year check
 # (check_state_base_year()): after re-anchoring, sector hours at state V equal
 # demand adjustment's sector hours -- base-year labor L_0.
@@ -57,18 +59,19 @@ get_state_alpha_price_mode <- function() {
 state_base_supply_prices <- function(supply_params) {
 
   #----------------------------------------------------------------------------
-  # Base-year supply prices by sector, as calibration (2a) builds them:
-  # unit cost (L_req %*% w) + per-unit residual (delta_0); sector 1 (unpaid
-  # center) = 0.
+  # Base-year supply prices by sector, as calibration (2a) builds them: unit
+  # labor cost (get_labor_cost_matrix() %*% w -- staffing x Stanford labor
+  # cost multipliers, M absent -> staffing alone) + per-unit residual
+  # (delta_0); sector 1 (unpaid center) = 0.
   #
   # Params:
-  #   - supply_params (list): L_req (4 x 2), w (2), delta_0 (4, NA = no
-  #       residual) -- parse_supply_params_yaml() format, 3a
+  #   - supply_params (list): L_req (4 x 2), optional M (4 x 2), w (2),
+  #       delta_0 (4, NA = no residual) -- parse_supply_params_yaml(), 3a
   #
   # Returns: (num vec) length 4, SECTOR_MAPPING order
   #----------------------------------------------------------------------------
 
-  unit_costs <- as.vector(supply_params$L_req %*% supply_params$w)
+  unit_costs <- as.vector(get_labor_cost_matrix(supply_params) %*% supply_params$w)
   delta_0 <- supply_params$delta_0
   delta_0[is.na(delta_0)] <- 0
   P <- unit_costs + delta_0
@@ -78,84 +81,106 @@ state_base_supply_prices <- function(supply_params) {
 
 
 
-compute_care_cost_matrix <- function(catalog, n_children, wedge, supply_prices,
-                                     other_paid_base_price) {
+reprice_alpha_rows <- function(alpha, p0, beta, rho, NI_nat, NI_state, label = '') {
 
   #----------------------------------------------------------------------------
-  # Annual care cost by unit x choice: wedge x price x hours per child, summed
-  # over children. Same arithmetic as 2a build_calibration_type_data().
+  # Alpha update for one type's rows: alpha_state[, j] = alpha[, j] + dV[, j]
+  # - dV[, 1], dV = V_nat - V_state (stored alpha normalised to choice 1).
+  # Stops when softmax(alpha_state + V_state) misses p0.
   #
   # Params:
-  #   - catalog (df): get_choice_catalog(n_children)
-  #   - n_children (int): 1 or 2
-  #   - wedge (list): price_wedge vectors (length n_units) -- center_low,
-  #       center_high, home, other_paid
-  #   - supply_prices (num vec): length 4, sector 1 = 0
-  #   - other_paid_base_price (dbl or NULL): Other Paid base price
+  #   - alpha (matrix): stored alpha rows (n x K-1)
+  #   - p0 (matrix): base-year probabilities (n x K)
+  #   - beta, rho (dbl): demand parameters (2a, full precision)
+  #   - NI_nat, NI_state (matrix): net income at national, state prices (n x K)
+  #   - label (chr): label for messages
   #
-  # Returns: (matrix) n_units x n_choices
+  # Returns: (list) alpha (n x K-1), V_state (n x K), dV (n x K), id_err (dbl)
   #----------------------------------------------------------------------------
 
-  n_units <- length(wedge$center_low)
-  n_choices <- nrow(catalog)
-  wedge_by_sector <- list(`1` = rep(1, n_units), `2` = wedge$center_low,
-                          `3` = wedge$center_high, `4` = wedge$home)
-
-  one_child <- function(child) {
-    sector <- catalog[[paste0('child', child, '_market_sector_id')]]
-    hours  <- unname(HOURS_ANNUAL[catalog[[paste0('child', child, '_hours_choice')]]])
-    ecec_type <- catalog[[paste0('child', child, '_ecec_type')]]
-    M <- matrix(0, nrow = n_units, ncol = n_choices)
-    for (sector_id in 1:4) {
-      P_sector <- supply_prices[sector_id]
-      if (is.na(P_sector) || P_sector == 0) next
-      cols <- which(sector == sector_id & hours > 0)
-      if (length(cols) == 0) next
-      M[, cols] <- tcrossprod(wedge_by_sector[[as.character(sector_id)]] * P_sector, hours[cols])
-    }
-    if (!is.null(other_paid_base_price) && !is.na(other_paid_base_price) &&
-        other_paid_base_price > 0) {
-      w_op <- wedge$other_paid
-      if (is.null(w_op)) w_op <- rep(1, n_units)
-      op_cols <- which(is.na(sector) & ecec_type == 'Other Paid' & hours > 0)
-      if (length(op_cols) > 0) {
-        M[, op_cols] <- tcrossprod(w_op * other_paid_base_price, hours[op_cols])
-      }
-    }
-    M
+  V_state <- compute_V_crra(NI_state, beta, rho)
+  dV <- compute_V_crra(NI_nat, beta, rho) - V_state
+  alpha_new <- alpha + dV[, -1, drop = FALSE] - dV[, 1]
+  id_err <- max(abs(compute_probs_from_alpha(alpha_new, V_state) - p0))
+  if (id_err > 1e-6) {
+    stop(label, ': repriced alpha does not reproduce p0 at state prices (max gap ',
+         signif(id_err, 3), ').')
   }
-
-  C <- one_child(1)
-  if (n_children == 2) C <- C + one_child(2)
-  C
+  list(alpha = alpha_new, V_state = V_state, dV = dV, id_err = id_err)
 }
 
 
 
-reprice_alpha_to_supply <- function(alpha_data_by_type, state_hh_ids, calibration_data_dir,
-                                    wedge_rows, P_nat, P_state, other_paid_base_price,
-                                    calibration_year = 2019, check_net_income = TRUE,
-                                    state_postal = '', v_fn = compute_V_crra) {
+calibration_net_income <- function(calibration_data_dir, pu_type, calibration_year,
+                                   row_ids, K, label = '') {
+
+  #----------------------------------------------------------------------------
+  # Calibration's net income Y.k - C.k (estimation/data/calibration_<type>_
+  # <year>.csv) in row_ids order. Stops on missing file, missing rows.
+  #
+  # Params:
+  #   - calibration_data_dir (chr): estimation/data
+  #   - pu_type (chr): 'c1' | 'c2plus'
+  #   - calibration_year (int): calibration year
+  #   - row_ids (df): hh_id, parent_unit_id, optional pseudofamily_id
+  #   - K (int): choices
+  #   - label (chr): label for messages
+  #
+  # Returns: (matrix) n x K net income
+  #----------------------------------------------------------------------------
+
+  csv_path <- file.path(calibration_data_dir, paste0('calibration_', pu_type, '_', calibration_year, '.csv'))
+  if (!file.exists(csv_path)) {
+    stop('ECEC_STATE_ALPHA_PRICE=state: ', csv_path, ' missing. The check of the state-price ',
+         'alpha needs the calibration data (Y, C by choice) of the interface.')
+  }
+  y_cols <- paste0('Y.', seq_len(K))
+  c_cols <- paste0('C.', seq_len(K))
+  cal <- as.data.frame(data.table::fread(csv_path, select = c(names(row_ids), y_cols, c_cols)))
+  ci <- match(row_key(row_ids), row_key(cal))
+  if (anyNA(ci)) {
+    stop(label, ': ', sum(is.na(ci)), ' alpha rows missing from ', basename(csv_path), '.')
+  }
+  as.matrix(cal[ci, y_cols]) - as.matrix(cal[ci, c_cols])
+}
+
+
+
+row_key <- function(df) {
+
+  # hh|pu|pseudofamily key; pseudofamily 1 when column absent
+  pf <- if ('pseudofamily_id' %in% names(df)) df[['pseudofamily_id']] else rep(1L, nrow(df))
+  paste(df[['hh_id']], df[['parent_unit_id']], pf, sep = '|')
+}
+
+
+
+reprice_alpha_to_supply <- function(alpha_data_by_type, units_by_type, policies,
+                                    P_nat, P_state, other_paid_base_price,
+                                    calibration_year, calibration_data_dir = NULL,
+                                    state_postal = '') {
 
   #----------------------------------------------------------------------------
   # Rebuilds one geography's alpha at its own base-year supply prices (see
-  # header). Rows of the geography only.
+  # header). Rows of the geography only. Net income at each price set comes
+  # from compute_policy_components() -- same budget as calibration: care
+  # prices move care cost, the child care credit, and through credit
+  # stacking the taxes.
   #
   # Params:
   #   - alpha_data_by_type (list): per pu type, alpha rds contents (alpha, p0,
   #       child_weights, row_ids, beta, rho)
-  #   - state_hh_ids (vec): geography's household ids
-  #   - calibration_data_dir (chr): estimation/data (calibration_<type>_<year>.csv)
-  #   - wedge_rows (df): geography's price wedge rows (hh_id, parent_unit_id,
-  #       price_wedge.center_low / center_high / home / other_paid); NA -> 1
+  #   - units_by_type (list): prepare_parent_units() of geography's base-year
+  #       households (calibration-year tax shells, geography's wedge rows)
+  #   - policies (list): baseline policies, as 2a (load_scenario_policies())
   #   - P_nat (num vec): national supply prices, length 4, calibration's
   #   - P_state (num vec): state supply prices, length 4
   #   - other_paid_base_price (dbl): national Other Paid base price
   #   - calibration_year (int): calibration year
-  #   - check_net_income (lgl): compare rebuilt Y - C_nat with calibration's
-  #       net_income (FALSE for sub-state geographies on own wedges)
+  #   - calibration_data_dir (chr or NULL): estimation/data -- check rebuilt
+  #       net income at national prices against calibration's Y - C. NULL
+  #       skips check (sub-state geographies on own wedges)
   #   - state_postal (chr): label for messages
-  #   - v_fn (fn): V = beta * u(NI), compute_V_crra
   #
   # Returns: (list) alpha_data_by_type (geography rows, repriced alpha),
   #   V_by_type (V at state prices), diagnostics (df per type)
@@ -164,85 +189,52 @@ reprice_alpha_to_supply <- function(alpha_data_by_type, state_hh_ids, calibratio
   out <- list()
   V_by_type <- list()
   diag <- list()
-  wedge_key <- paste(wedge_rows$hh_id, wedge_rows$parent_unit_id, sep = '|')
+  dp <- list(other_paid_base_price = other_paid_base_price)
 
   for (pu_type in names(alpha_data_by_type)) {
     ad <- alpha_data_by_type[[pu_type]]
+    units <- units_by_type[[pu_type]]
     n_children <- PARENT_UNIT_N_CHILDREN[match(pu_type, PARENT_UNIT_NAMES)]
-    catalog <- get_choice_catalog(n_children)
-    K <- nrow(catalog)
-    in_state <- ad$row_ids$hh_id %in% state_hh_ids
+    K <- nrow(get_choice_catalog(n_children))
+    label <- paste('State', state_postal, pu_type)
+    in_state <- ad$row_ids$hh_id %in% units$hh_id
     if (!any(in_state)) next
-    key_cols <- names(ad$row_ids)
     rid <- ad$row_ids[in_state, , drop = FALSE]
-    a_key <- do.call(paste, c(lapply(rid, as.character), sep = '|'))
 
-    # Y (and calibration's net income, for the check) of the geography's rows
-    csv_path <- file.path(calibration_data_dir, paste0('calibration_', pu_type, '_', calibration_year, '.csv'))
-    if (!file.exists(csv_path)) {
-      stop('ECEC_STATE_ALPHA_PRICE=state: ', csv_path, ' missing. The state-price alpha needs the ',
-           'calibration data (Y by choice) of the interface.')
-    }
-    y_cols <- paste0('Y.', seq_len(K)); ni_cols <- paste0('net_income.', seq_len(K))
-    hdr <- names(data.table::fread(csv_path, nrows = 0))
-    want <- c(key_cols, y_cols, if (check_net_income) ni_cols)
-    miss <- setdiff(want, hdr)
-    if (length(miss) > 0) {
-      stop('ECEC_STATE_ALPHA_PRICE=state: ', basename(csv_path), ' lacks columns ',
-           paste(head(miss, 5), collapse = ', '), '.')
-    }
-    cal <- data.table::fread(csv_path, select = want)
-    cal <- cal[cal$hh_id %in% state_hh_ids, ]
-    c_key <- do.call(paste, c(lapply(as.data.frame(cal)[key_cols], as.character), sep = '|'))
-    idx <- match(a_key, c_key)
+    # Geography's base-year units in alpha row order
+    idx <- match(row_key(rid), row_key(units))
     if (anyNA(idx)) {
-      stop('State ', state_postal, ' ', pu_type, ': ', sum(is.na(idx)), ' alpha rows missing from ',
-           basename(csv_path), '.')
+      stop(label, ': ', sum(is.na(idx)), ' alpha rows have no base-year parent unit. ',
+           'Tax shells or ACS data do not match the calibration.')
     }
-    Y <- as.matrix(as.data.frame(cal)[idx, y_cols])
+    units <- apply_tax_policies(units[idx, , drop = FALSE], policies, n_children, calibration_year)
+    fixed <- prepare_policy_fixed_cache(units, n_children, dp, policies)
+    NI_nat   <- compute_policy_components(units, P_nat, n_children, dp, policies, fixed = fixed)$net_income_matrix
+    NI_state <- compute_policy_components(units, P_state, n_children, dp, policies, fixed = fixed)$net_income_matrix
 
-    # Wedges of these rows (NA / absent -> 1.0, as calibration)
-    wi <- match(paste(rid$hh_id, rid$parent_unit_id, sep = '|'), wedge_key)
-    wedge <- lapply(c(center_low = 'price_wedge.center_low', center_high = 'price_wedge.center_high',
-                      home = 'price_wedge.home', other_paid = 'price_wedge.other_paid'), function(col) {
-      v <- if (col %in% names(wedge_rows)) wedge_rows[[col]][wi] else rep(NA_real_, length(wi))
-      v[is.na(v)] <- 1.0
-      v
-    })
-
-    C_nat   <- compute_care_cost_matrix(catalog, n_children, wedge, P_nat, other_paid_base_price)
-    C_state <- compute_care_cost_matrix(catalog, n_children, wedge, P_state, other_paid_base_price)
-
+    # Rebuilt net income at national prices = calibration's Y - C
     ni_err <- NA_real_
-    if (check_net_income) {
-      NI_cal <- as.matrix(as.data.frame(cal)[idx, ni_cols])
-      ni_err <- max(abs((Y - C_nat) - NI_cal) / pmax(1, abs(NI_cal)))
+    if (!is.null(calibration_data_dir)) {
+      NI_cal <- calibration_net_income(calibration_data_dir, pu_type, calibration_year, rid, K, label)
+      ni_err <- max(abs(NI_nat - NI_cal) / pmax(1, abs(NI_cal)))
       if (!is.finite(ni_err) || ni_err > 1e-6) {
-        stop('State ', state_postal, ' ', pu_type, ': net income rebuilt at national prices differs ',
-             'from calibration (max relative gap ', signif(ni_err, 3), '). Wedge rows or national ',
-             'supply prices do not match the interface.')
+        stop(label, ': net income rebuilt at national prices differs from calibration (max ',
+             'relative gap ', signif(ni_err, 3), '). Wedge rows, tax shells, or national supply ',
+             'prices do not match the interface.')
       }
     }
 
-    V_nat   <- v_fn(Y - C_nat, ad$beta, ad$rho)
-    V_state <- v_fn(Y - C_state, ad$beta, ad$rho)
-    dV <- V_nat - V_state
-    alpha_new <- ad$alpha[in_state, , drop = FALSE] + dV[, -1, drop = FALSE] - dV[, 1]
-
     p0 <- ad$p0[in_state, , drop = FALSE]
-    id_err <- max(abs(compute_probs_from_alpha(alpha_new, V_state) - p0))
-    if (id_err > 1e-6) {
-      stop('State ', state_postal, ' ', pu_type, ': repriced alpha does not reproduce p0 at state ',
-           'prices (max gap ', signif(id_err, 3), ').')
-    }
+    rr <- reprice_alpha_rows(ad$alpha[in_state, , drop = FALSE], p0, ad$beta, ad$rho,
+                             NI_nat, NI_state, label)
 
-    out[[pu_type]] <- list(alpha = alpha_new, p0 = p0,
+    out[[pu_type]] <- list(alpha = rr$alpha, p0 = p0,
                            child_weights = ad$child_weights[in_state, , drop = FALSE],
                            row_ids = rid, beta = ad$beta, rho = ad$rho)
-    V_by_type[[pu_type]] <- V_state
-    diag[[pu_type]] <- data.frame(type = pu_type, units = nrow(alpha_new),
-                                  max_abs_dV = max(abs(dV)), mean_abs_dV = mean(abs(dV)),
-                                  ni_check_error = ni_err, identity_error = id_err)
+    V_by_type[[pu_type]] <- rr$V_state
+    diag[[pu_type]] <- data.frame(type = pu_type, units = nrow(rr$alpha),
+                                  max_abs_dV = max(abs(rr$dV)), mean_abs_dV = mean(abs(rr$dV)),
+                                  ni_check_error = ni_err, identity_error = rr$id_err)
   }
 
   list(alpha_data_by_type = out, V_by_type = V_by_type, diagnostics = do.call(rbind, diag))

@@ -48,7 +48,7 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   #   - P (dbl[4]): Price vector for 4 market sectors
   #   - n_children (int): Number of children (1 or 2)
   #   - agi_matrix (matrix): n_units x n_choices AGI values
-  #   - taxes_matrix (matrix): n_units x n_choices tax liability values
+  #   - taxes_matrix (matrix): n_units x n_choices pre-care tax liability values
   #   - gross_ecec_cost_matrix (matrix): n_units x n_choices care costs
   #   - child1_cost_matrix (matrix): n_units x n_choices child 1 care costs
   #   - child2_cost_matrix (matrix): n_units x n_choices child 2 care costs
@@ -71,9 +71,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   n_choices <- nrow(catalog)
 
   # Secondary parent work requirement (for two-parent families)
-  # TRUE if single parent (hours_secondary is NA) or secondary works (hours > 0)
-  secondary_works <- is.na(parent_units_df$hours_secondary) |
-                     parent_units_df$hours_secondary > 0
+  # TRUE if single parent, at work last week, or has job but absent from it
+  # (built in prepare_parent_units())
+  secondary_works <- parent_units_df$secondary_works
 
   # Paid care sectors eligible for subsidy (sectors 2, 3, 4)
   is_paid_care <- function(sector_id) {
@@ -82,9 +82,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
 
   employment_choices <- catalog$employment_choice
 
-  # Pre-compute copay cap by employment type (AGI varies by employment choice)
+  # Precompute eligibility and copay caps for working states ('none' is ineligible)
   precomputed <- list()
-  for (emp in c('none', 'pt', 'ft')) {
+  for (emp in c('pt', 'ft')) {
     choice_indices <- which(employment_choices == emp)
     if (length(choice_indices) == 0) next
 
@@ -94,45 +94,35 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
     # threshold, so the schedule is continuous at the threshold (copay = 0)
     income_above_threshold <- pmax(0, agi - FREE_CARE_THRESHOLD * median_income)
 
-    # Work requirement: all parents must be employed
-    is_eligible <- emp != 'none' & secondary_works
-
     precomputed[[emp]] <- list(
       agi = agi,
-      is_eligible = is_eligible,
+      is_eligible = secondary_works,
       max_family_contribution = COPAY_PHASEOUT_RATE * income_above_threshold
     )
   }
 
+  # Build the matrix of subsidizable care costs (n_units x n_choices).
+  # Only paid market care (sectors 2-4) counts; unpaid and Other Paid stay 0.
+  sub_cost <- matrix(0, nrow = n_units, ncol = n_choices)
+  c1_paid <- is_paid_care(catalog$child1_market_sector_id)
+  sub_cost[, c1_paid] <- child1_cost_matrix[, c1_paid]
+  if (n_children == 2) {
+    c2_paid <- is_paid_care(catalog$child2_market_sector_id)
+    sub_cost[, c2_paid] <- sub_cost[, c2_paid] + child2_cost_matrix[, c2_paid]
+  }
+
+  # Fill in subsidies for eligible working families ('pt' and 'ft' only;
+  # 'none' fails the work requirement so those columns stay 0).
+  # Subsidy = max(0, cost - min(cost, copay cap)).
   subsidy_matrix <- matrix(0, nrow = n_units, ncol = n_choices)
+  for (emp in c('pt', 'ft')) {
+    cols <- which(employment_choices == emp)
+    elig <- which(precomputed[[emp]]$is_eligible)
+    if (length(cols) == 0 || length(elig) == 0) next
 
-  for (k in 1:n_choices) {
-    choice <- catalog[k, ]
-    emp <- choice$employment_choice
-
-    is_eligible <- precomputed[[emp]]$is_eligible
-    max_family_contribution <- precomputed[[emp]]$max_family_contribution
-
-    c1_is_paid <- is_paid_care(choice$child1_market_sector_id)
-
-    # Use if/else (not ifelse) because c1_is_paid is scalar — ifelse would
-    # truncate the vector result to length 1, using only row 1's cost
-    if (n_children == 1) {
-      total_subsidizable_cost <- if (c1_is_paid) child1_cost_matrix[, k] else rep(0, n_units)
-    } else {
-      c2_is_paid <- is_paid_care(choice$child2_market_sector_id)
-      c1_subsid_cost <- if (c1_is_paid) child1_cost_matrix[, k] else rep(0, n_units)
-      c2_subsid_cost <- if (c2_is_paid) child2_cost_matrix[, k] else rep(0, n_units)
-      total_subsidizable_cost <- c1_subsid_cost + c2_subsid_cost
-    }
-
-    # Subsidy = cost - min(cost, copay cap)
-    # For eligible working families only
-    subsidy_matrix[, k] <- ifelse(
-      is_eligible,
-      pmax(0, total_subsidizable_cost - pmin(total_subsidizable_cost, max_family_contribution)),
-      0
-    )
+    cost <- sub_cost[elig, cols, drop = FALSE]
+    cap <- precomputed[[emp]]$max_family_contribution[elig]
+    subsidy_matrix[elig, cols] <- pmax(0, cost - pmin(cost, cap))
   }
 
   return(subsidy_matrix)

@@ -547,7 +547,7 @@ inc_base <- rexp(5000, 1 / 50000)
 inc_grp  <- c(inc_base, 3 * inc_base, inc_base / 2)
 grp      <- rep(c(36L, 21L, 51L), each = length(inc_base))
 cuts <- lapply(split(inc_grp, grp), function(x) quantile(x, seq(0.01, 0.99, 0.01), names = FALSE))
-pct  <- assign_income_pctile(inc_grp, grp, cuts)
+pct  <- assign_income_pctile_grouped(inc_grp, grp, cuts)
 
 stopifnot(all(pct >= 1L & pct <= 100L), is.integer(pct))
 # Each group spreads ~1% per bin
@@ -558,7 +558,7 @@ for (g in unique(grp)) {
 # Scaled incomes rank identically -- rank is relative to own state
 stopifnot(identical(pct[grp == 36L], pct[grp == 21L]), identical(pct[grp == 36L], pct[grp == 51L]))
 # One national ranking would not: 3x state sits higher
-nat <- assign_income_pctile(inc_grp, rep('US', length(inc_grp)),
+nat <- assign_income_pctile_grouped(inc_grp, rep('US', length(inc_grp)),
                             list(US = quantile(inc_grp, seq(0.01, 0.99, 0.01), names = FALSE)))
 stopifnot(mean(nat[grp == 21L]) > mean(nat[grp == 36L]) + 10)
 cat('PASS: income ranks uniform within each state, independent of state income level\n')
@@ -568,16 +568,17 @@ old <- as.integer(as.character(cut(inc_base, c(-Inf, cuts[['36']], Inf), labels 
 stopifnot(identical(pct[grp == 36L], old))
 cat('PASS: matches cut() bins on unique cutpoints\n')
 
-# Tied cutpoints (small state, heavy record) -- no error; NA income/group -> NA
+# Tied cutpoints (small state, heavy record) -- no error, tie at mid-rank of
+# its span (income 10 spans bins 1-51 -> 26, v2-dev rule); NA income/group -> NA
 tied <- list(a = sort(c(rep(10, 50), seq(11, 59))))
-p_t  <- assign_income_pctile(c(5, 10, 10.5, 100, NA), c('a', 'a', 'a', 'a', 'a'), tied)
-stopifnot(identical(p_t, c(1L, 1L, 51L, 100L, NA)))
-stopifnot(is.na(assign_income_pctile(50, NA, tied)))
+p_t  <- assign_income_pctile_grouped(c(5, 10, 10.5, 100, NA), c('a', 'a', 'a', 'a', 'a'), tied)
+stopifnot(identical(p_t, c(1L, 26L, 51L, 100L, NA)))
+stopifnot(is.na(assign_income_pctile_grouped(50, NA, tied)))
 cat('PASS: tied cutpoints take bins, NA income or group gives NA\n')
 
-expect_error(assign_income_pctile(c(1, 2), c('a', 'zz'), tied),
+expect_error(assign_income_pctile_grouped(c(1, 2), c('a', 'zz'), tied),
              'no income cutpoints for group.*zz', 'group w/out cutpoints stops')
-expect_error(assign_income_pctile(c(1, 2), 'a', tied),
+expect_error(assign_income_pctile_grouped(c(1, 2), 'a', tied),
              'income has 2 values, group 1', 'length mismatch stops')
 
 
@@ -839,19 +840,20 @@ expect_error(compute_price_wedge_cache_state(tw_pu, tw_ch, tw_hh, tw_models, NUL
              'income_pctiles needs hh_id', 'missing income_pctiles stops')
 
 # -- Urban-density mismatch stops (price forest built under other setting);
-# unlabeled forest = built before switch = density on
+# unlabeled forest = built without switch (v2-dev, main) = density off
 den_pm <- tw_models; den_pm$urban_density <- '1'
 expect_error(tw_cache(pm = den_pm), 'built under ECEC_URBAN_DENSITY=1, this run uses 0',
              'price forest built w/ density on stops under density off')
 unl_den <- tw_models; unl_den$urban_density <- NULL
-expect_error(tw_cache(pm = unl_den), 'unlabeled: built before the switch, density on',
-             'unlabeled price forest stops under density off')
+stopifnot(identical(tw_cache(pm = unl_den), base_w))
 urban_density_setting <- '1'
-stopifnot(identical(tw_cache(pm = den_pm), base_w), identical(tw_cache(pm = unl_den), base_w))
+stopifnot(identical(tw_cache(pm = den_pm), base_w))
+expect_error(tw_cache(pm = unl_den), 'unlabeled: built without the switch, density off',
+             'unlabeled price forest stops under density on')
 expect_error(tw_cache(), 'built under ECEC_URBAN_DENSITY=0, this run uses 1',
              'price forest built w/ density off stops under density on')
 urban_density_setting <- '0'
-cat('PASS: price wedge cache -- price forest from other urban-density setting stops, unlabeled = density on\n')
+cat('PASS: price wedge cache -- price forest from other urban-density setting stops, unlabeled = density off\n')
 
 # -- ACS parent unit AGI percentiles for price forest (price_wedge_income_pctiles()),
 # as original simulator: unit AGI = baseline_agi1 + baseline_agi2, weight =
@@ -872,7 +874,7 @@ wt0 <- (tw_pua0$per_weight1 + coalesce(tw_pua0$per_weight2, tw_pua0$per_weight1)
 ok_k <- !is.na(agi0)
 jit <- keyed_unif_2_32(tw_pua0$hh_id, parent_unit_key(tw_pua0$parent_unit_id), random_seed_base + 4)
 man_cut <- Hmisc::wtd.quantile(agi0[ok_k] + jit[ok_k], wt0[ok_k], seq(0.01, 0.99, 0.01))
-man_p <- assign_income_pctile(agi0, rep(0L, 600), list(`0` = man_cut))
+man_p <- assign_income_pctile_grouped(agi0, rep(0L, 600), list(`0` = man_cut))
 stopifnot(identical(names(ip_nat), c('hh_id', 'parent_unit_id', 'income_pctile')),
           identical(ip_nat$hh_id, tw_pua0$hh_id), identical(ip_nat$income_pctile, man_p),
           all(ip_nat$income_pctile[5:6] == 1L), is.na(ip_nat$income_pctile[7]), all(jit >= 0 & jit < 1))
@@ -910,10 +912,10 @@ invisible(capture.output(ip_nyc <- price_wedge_income_pctiles(tw_pua, tw_hh, 'NY
 ri_rpp <- income_rank_inputs(agi, tw_hh$region, tw_hh$statefip, 'acs')
 rpp_cut <- Hmisc::wtd.quantile(ri_rpp$income + jit, wt, seq(0.01, 0.99, 0.01))
 stopifnot(identical(ip_rpp$income_pctile,
-                    assign_income_pctile(ri_rpp$income, rep(0L, 600), list(`0` = rpp_cut))),
+                    assign_income_pctile_grouped(ri_rpp$income, rep(0L, 600), list(`0` = rpp_cut))),
           identical(ip_nyc$income_pctile[!is_nyc], ip_rpp$income_pctile[!is_nyc]),
           identical(ip_nyc$income_pctile[is_nyc],
-                    assign_income_pctile(agi[is_nyc] / 1.14899, rep(0L, sum(is_nyc)),
+                    assign_income_pctile_grouped(agi[is_nyc] / 1.14899, rep(0L, sum(is_nyc)),
                                          list(`0` = rpp_cut))),
           all(ip_nyc$income_pctile[is_nyc] <= ip_rpp$income_pctile[is_nyc]),
           any(ip_nyc$income_pctile[is_nyc] < ip_rpp$income_pctile[is_nyc]))
@@ -960,16 +962,19 @@ for (s in list(NULL, 'state', 'region')) {
 }
 
 # Urban-density setting of sub-state alpha vs run: mismatch stops, unlabeled
-# = built before switch = density on
+# = built without switch = density off
 write_alpha_rds('national_rpp', density = '1')
 expect_error(load_substate_alpha('NYC', est_dir, 2019),
              'built under ECEC_URBAN_DENSITY=1, this run uses 0',
              'sub-state alpha built w/ density on stops under density off')
 write_alpha_rds('national_rpp', density = NULL)
-expect_error(load_substate_alpha('NYC', est_dir, 2019),
-             'unlabeled: built before the switch, density on',
-             'unlabeled sub-state alpha stops under density off')
+invisible(capture.output(r <- load_substate_alpha('NYC', est_dir, 2019)))
+stopifnot(identical(names(r), PARENT_UNIT_NAMES))
 urban_density_setting <- '1'
+expect_error(load_substate_alpha('NYC', est_dir, 2019),
+             'unlabeled: built without the switch, density off',
+             'unlabeled sub-state alpha stops under density on')
+write_alpha_rds('national_rpp', density = '1')
 invisible(capture.output(r <- load_substate_alpha('NYC', est_dir, 2019)))
 stopifnot(identical(names(r), PARENT_UNIT_NAMES))
 write_alpha_rds('national_rpp', density = '0')
@@ -977,7 +982,7 @@ expect_error(load_substate_alpha('NYC', est_dir, 2019),
              'built under ECEC_URBAN_DENSITY=0, this run uses 1',
              'sub-state alpha built w/ density off stops under density on')
 urban_density_setting <- '0'
-cat('PASS: load_substate_alpha -- urban-density setting mismatch stops, unlabeled = density on\n')
+cat('PASS: load_substate_alpha -- urban-density setting mismatch stops, unlabeled = density off\n')
 unlink(est_dir, recursive = TRUE)
 
 # -- 2a helper: NYC alpha w/ national wedge rows, national beta / rho, NYC rows only
@@ -992,10 +997,9 @@ tw_puw <- tibble(hh_id = tw_hh$hh_id, parent_unit_id = 1L, pseudofamily_id = 1L,
   mutate(across(all_of(wedge_cols), ~ coalesce(.x, 1.0)))   # callers fill 1.0 (2a)
 # Stand-in for 2a build_calibration_type_data(): cost = wedge x 100 x choice
 # index, p0 uniform -- alpha then reads back wedge used
-mock_build <- function(pu_type, n_children, child_cat, parent_units_wide, enrollment,
-                       enrollment_joint, supply_prices, other_paid_base_price,
-                       wage_perturbation, tax_max) {
-  s <- filter(parent_units_wide, child_category == child_cat)
+mock_build <- function(pu_type, n_children, pu_subset, enrollment, enrollment_joint,
+                       supply_prices, other_paid_base_price, policies) {
+  s <- pu_subset
   if (nrow(s) == 0) return(tibble())
   K <- nrow(get_choice_catalog(n_children))
   mk <- function(m, stub) setNames(as_tibble(m, .name_repair = 'minimal'), paste0(stub, 1:K))
@@ -1010,10 +1014,10 @@ saveRDS(list(row_ids = as.data.frame(tw_puw[, c('hh_id', 'parent_unit_id', 'pseu
         file.path(est_dir, 'alpha_c1_2019.rds'))
 run_helper <- function() {
   capture.output(r <- compute_substate_alphas(
-    parent_units_wide = tw_puw, acs_tables = list(households = tw_hh, parent_units = tw_pua, children = tw_ch),
+    parent_units_by_type = list(c1 = tw_puw, c2plus = tw_puw[0, ]), acs_tables = list(households = tw_hh, parent_units = tw_pua, children = tw_ch),
     build_type_data = mock_build, compute_V = mock_V,
-    supply_prices = c(0, 1, 1, 1), other_paid_base_price = 1, wage_perturbation = 1.01,
-    tax_max = 1, data_dir = est_dir, estimation_dir = est_dir, year = 2019))
+    supply_prices = c(0, 1, 1, 1), other_paid_base_price = 1, policies = list(),
+    data_dir = est_dir, estimation_dir = est_dir, year = 2019))
   r
 }
 stopifnot(identical(run_helper(), 'NYC'))
@@ -1031,10 +1035,10 @@ cat('PASS: compute_substate_alphas -- NYC rows, national wedge rows in V, nation
 rpp_pm <- tw_models; rpp_pm$income_rank_scheme <- 'national_rpp'
 invisible(capture.output({
   compute_substate_alphas(
-    parent_units_wide = tw_puw, acs_tables = list(households = tw_hh, parent_units = tw_pua, children = tw_ch),
+    parent_units_by_type = list(c1 = tw_puw, c2plus = tw_puw[0, ]), acs_tables = list(households = tw_hh, parent_units = tw_pua, children = tw_ch),
     build_type_data = mock_build, compute_V = mock_V,
-    supply_prices = c(0, 1, 1, 1), other_paid_base_price = 1, wage_perturbation = 1.01,
-    tax_max = 1, data_dir = est_dir, estimation_dir = est_dir, year = 2019,
+    supply_prices = c(0, 1, 1, 1), other_paid_base_price = 1, policies = list(),
+    data_dir = est_dir, estimation_dir = est_dir, year = 2019,
     price_qrf_models = rpp_pm)
   ip_nyc <- price_wedge_income_pctiles(tw_pua, tw_hh, 'NYC')
 }))
@@ -1149,18 +1153,17 @@ expect_error(require_urban_density_on('state script'), 'state script needs urban
 check_urban_density_built('0', 'piece', '1a')
 expect_error(check_urban_density_built('1', 'piece', '1a'), 'piece built under ECEC_URBAN_DENSITY=1, this run uses 0.*rerun 1a',
              'piece built w/ density on stops under off')
-expect_error(check_urban_density_built(NULL, 'piece', '1a'), 'unlabeled', 'unlabeled piece = density on, stops under off')
+check_urban_density_built(NULL, 'piece', '1a')   # unlabeled = density off (v2-dev, main)
 ud_dir <- file.path(tempdir(), 'ud_markers'); dir.create(ud_dir, showWarnings = FALSE)
 invisible(write_urban_density_marker(ud_dir, '1a'))
 stopifnot(identical(readLines(file.path(ud_dir, 'urban_density_1a.txt')), '0'))
-check_interface_urban_density(ud_dir, '1a')
-expect_error(check_interface_urban_density(ud_dir), 'stage 1b.*built under ECEC_URBAN_DENSITY=1',
-             'missing 1b marker = legacy density on, stops under off')
+check_interface_urban_density(ud_dir)   # missing 1b marker = density off
 urban_density_setting <- '1'
 require_urban_density_on('state script')
 expect_error(check_interface_urban_density(ud_dir, '1a'), 'stage 1a.*built under ECEC_URBAN_DENSITY=0, this run uses 1',
              '1a marker density off stops under on')
-check_interface_urban_density(ud_dir, '1b')
+expect_error(check_interface_urban_density(ud_dir, '1b'), 'stage 1b.*unlabeled: built without the switch',
+             'missing 1b marker = density off, stops under on')
 unlink(ud_dir, recursive = TRUE)
 rm(urban_density_setting)
 cat('PASS: urban-density switch -- setting from global / env var, default off, markers, mismatch stops\n')
@@ -1172,7 +1175,9 @@ cat('PASS: urban-density switch -- setting from global / env var, default off, m
 
 source('src/shared_functions/reprice_alpha_to_state_supply.R')
 source('src/shared_functions/get_sector_hours_matrices.R')
-rp_V <- function(x, beta, rho) beta * log(pmax(x, 1))
+source('src/shared_functions/compute_probs_from_alpha.R')
+source('src/shared_functions/get_labor_cost_matrix.R')
+compute_V_crra <- function(consumption, beta, rho) beta * ((pmax(consumption, 1))^(1 - rho)) / (1 - rho)
 
 # State base supply prices: unit cost (L_req %*% w) + residual, sector 1 = 0
 rp_sp <- list(L_req = rbind(c(0.04, 0.05), c(0.16, 0.04), c(0.13, 0.06), c(0.18, 0.04)),
@@ -1191,95 +1196,74 @@ assign('state_alpha_price_mode', 'bogus', envir = globalenv())
 stopifnot(inherits(tryCatch(get_state_alpha_price_mode(), error = function(e) e), 'error'))
 if (is.null(old_mode)) rm('state_alpha_price_mode', envir = globalenv()) else assign('state_alpha_price_mode', old_mode, envir = globalenv())
 
+# Alpha update on synthetic net income: care cost scales with price, state
+# prices lower -> NI_state > NI_nat on paid-care choices
 rp_build <- function(n_children, n_units, hh_start) {
-  catalog <- get_choice_catalog(n_children)
-  K <- nrow(catalog)
-  wedge <- list(center_low = runif(n_units, 0.5, 1.5), center_high = runif(n_units, 0.5, 1.5),
-                home = runif(n_units, 0.5, 1.5), other_paid = runif(n_units, 0.5, 1.5))
+  K <- nrow(get_choice_catalog(n_children))
   Y <- matrix(runif(n_units * K, 40000, 90000), n_units)
-  P_nat <- c(0, 3.5, 7.8, 5.0); P_state <- c(0, 2.6, 6.0, 4.0)
-  op <- 5.4
-  C_nat <- compute_care_cost_matrix(catalog, n_children, wedge, P_nat, op)
-  V_nat <- rp_V(Y - C_nat, 2.5, 0.05)
+  C_nat <- matrix(runif(n_units * K, 0, 15000), n_units); C_nat[, 1] <- 8000
+  NI_nat <- Y - C_nat
+  NI_state <- Y - 0.8 * C_nat
   p0 <- matrix(runif(n_units * K, 0.01, 1), n_units); p0 <- p0 / rowSums(p0)
-  raw <- log(p0) - V_nat
+  raw <- log(p0) - compute_V_crra(NI_nat, 2.5, 0.05)
   alpha <- (raw - raw[, 1])[, -1, drop = FALSE]
   ids <- data.frame(hh_id = hh_start:(hh_start + n_units - 1), parent_unit_id = 1, pseudofamily_id = 1)
-  wts <- data.frame(child_weight.1 = runif(n_units, 50, 150))
-  if (n_children == 2) wts$child_weight.2 <- runif(n_units, 50, 150)
-  list(ad = list(alpha = alpha, p0 = p0, child_weights = wts, row_ids = ids, beta = 2.5, rho = 0.05),
-       Y = Y, NI = Y - C_nat, wedge = wedge, P_nat = P_nat, P_state = P_state, op = op, K = K, ids = ids)
+  list(alpha = alpha, p0 = p0, Y = Y, C = C_nat, NI_nat = NI_nat, NI_state = NI_state, K = K, ids = ids)
 }
-rp_write_csv <- function(b, dir, type, ni = b$NI) {
-  d <- cbind(b$ids, setNames(as.data.frame(b$Y), paste0('Y.', 1:b$K)),
-             setNames(as.data.frame(ni), paste0('net_income.', 1:b$K)))
-  utils::write.csv(d, file.path(dir, paste0('calibration_', type, '_2019.csv')), row.names = FALSE)
-}
-rp_wedge_rows <- function(b) {
-  tibble(hh_id = b$ids$hh_id, parent_unit_id = b$ids$parent_unit_id,
-         price_wedge.center_low = b$wedge$center_low, price_wedge.center_high = b$wedge$center_high,
-         price_wedge.home = b$wedge$home, price_wedge.other_paid = b$wedge$other_paid)
-}
-rp_dir <- file.path(tempdir(), 'reprice_alpha_test'); dir.create(rp_dir, showWarnings = FALSE)
 b1 <- rp_build(1, 40, 1); b2 <- rp_build(2, 8, 1001)
-rp_write_csv(b1, rp_dir, 'c1'); rp_write_csv(b2, rp_dir, 'c2plus')
-rp_ads <- list(c1 = b1$ad, c2plus = b2$ad)
-rp_wedges <- bind_rows(rp_wedge_rows(b1), rp_wedge_rows(b2))
-rp_ids <- c(1:30, 1001:1006)    # geography: first 30 one-child units, first 6 two-child units
-rp_call <- function(ads = rp_ads, P_state = b1$P_state, csv_dir = rp_dir) {
-  reprice_alpha_to_supply(ads, rp_ids, csv_dir, rp_wedges, b1$P_nat, P_state, b1$op,
-                          state_postal = 'XX', v_fn = rp_V)
-}
-r_same <- rp_call(P_state = b1$P_nat)
-for (t in c('c1', 'c2plus')) {
-  ins <- rp_ads[[t]]$row_ids$hh_id %in% rp_ids
+for (b in list(b1, b2)) {
   # State prices = national prices: alpha unchanged
-  stopifnot(max(abs(r_same$alpha_data_by_type[[t]]$alpha - rp_ads[[t]]$alpha[ins, ])) < 1e-9)
+  r_same <- reprice_alpha_rows(b$alpha, b$p0, 2.5, 0.05, b$NI_nat, b$NI_nat)
+  stopifnot(max(abs(r_same$alpha - b$alpha)) < 1e-9)
+  # Alpha moved, identity: p0 recovered at state V
+  r <- reprice_alpha_rows(b$alpha, b$p0, 2.5, 0.05, b$NI_nat, b$NI_state)
+  stopifnot(max(abs(r$alpha - b$alpha)) > 1e-3, r$id_err < 1e-9,
+            max(abs(compute_probs_from_alpha(r$alpha, r$V_state) - b$p0)) < 1e-9)
 }
-r <- rp_call()
-for (t in c('c1', 'c2plus')) {
-  ins <- rp_ads[[t]]$row_ids$hh_id %in% rp_ids
-  a_new <- r$alpha_data_by_type[[t]]
-  # Rows restricted to the geography, alpha moved, identity: p0 recovered at state V
-  stopifnot(nrow(a_new$alpha) == sum(ins), max(abs(a_new$alpha - rp_ads[[t]]$alpha[ins, ])) > 1e-3,
-            max(abs(compute_probs_from_alpha(a_new$alpha, r$V_by_type[[t]]) - rp_ads[[t]]$p0[ins, ])) < 1e-9)
-}
-stopifnot(all(r$diagnostics$identity_error < 1e-9), all(r$diagnostics$ni_check_error < 1e-9))
-# Direction. Stored alpha is normalised to choice 1, a high-price center choice
-# whose price falls. A choice with no care cost (employment none, Parent Only)
-# keeps its V, so its alpha moves by -dV_1, positive when state prices are lower
-cat1 <- get_choice_catalog(1)
-po <- which(cat1$child1_ecec_type == 'Parent Only' & cat1$employment_choice == 'none')
-stopifnot(length(po) == 1, po > 1)
-d_po <- r$alpha_data_by_type$c1$alpha[, po - 1] - rp_ads$c1$alpha[rp_ads$c1$row_ids$hh_id %in% rp_ids, po - 1]
-stopifnot(all(d_po > 0))
-# Net income check: calibration net income that disagrees with rebuilt Y - C stops
-b1_bad <- b1; ni_bad <- b1$NI; ni_bad[3, 5] <- ni_bad[3, 5] + 50
-rp_dir_bad <- file.path(tempdir(), 'reprice_alpha_test_bad'); dir.create(rp_dir_bad, showWarnings = FALSE)
-rp_write_csv(b1_bad, rp_dir_bad, 'c1', ni = ni_bad); rp_write_csv(b2, rp_dir_bad, 'c2plus')
-stopifnot(inherits(tryCatch(rp_call(csv_dir = rp_dir_bad), error = function(e) e), 'error'))
-# Missing calibration row stops
-stopifnot(inherits(tryCatch(rp_call(ads = list(c1 = modifyList(b1$ad, list(row_ids = transform(b1$ad$row_ids, parent_unit_id = 99)))),
-                                    csv_dir = rp_dir), error = function(e) e), 'error'))
+# Direction. Stored alpha normalised to choice 1, whose care cost falls. A
+# choice w/ unchanged net income keeps its V, so its alpha moves by -dV_1,
+# positive when state prices are lower
+b_dir <- b1; b_dir$NI_state[, 5] <- b_dir$NI_nat[, 5]
+r_dir <- reprice_alpha_rows(b_dir$alpha, b_dir$p0, 2.5, 0.05, b_dir$NI_nat, b_dir$NI_state)
+stopifnot(all(r_dir$alpha[, 4] - b_dir$alpha[, 4] > 0))
+
+# Calibration net income: Y.k - C.k in row order; missing rows stop
+rp_dir <- file.path(tempdir(), 'reprice_alpha_test'); dir.create(rp_dir, showWarnings = FALSE)
+d <- cbind(b1$ids, setNames(as.data.frame(b1$Y), paste0('Y.', 1:b1$K)),
+           setNames(as.data.frame(b1$C), paste0('C.', 1:b1$K)))
+utils::write.csv(d[rev(seq_len(nrow(d))), ], file.path(rp_dir, 'calibration_c1_2019.csv'), row.names = FALSE)
+ni_cal <- calibration_net_income(rp_dir, 'c1', 2019, b1$ids[1:30, ], b1$K)
+stopifnot(max(abs(ni_cal - b1$NI_nat[1:30, ]) / pmax(1, abs(ni_cal))) < 1e-9)
+stopifnot(inherits(tryCatch(calibration_net_income(rp_dir, 'c1', 2019, transform(b1$ids, parent_unit_id = 99), b1$K),
+                            error = function(e) e), 'error'))
+stopifnot(inherits(tryCatch(calibration_net_income(rp_dir, 'c2plus', 2019, b2$ids, b2$K),
+                            error = function(e) e), 'error'))
 
 # Frozen base year: no re-anchoring shift -> sector hours at state V equal the
 # hours implied by p0; a 1% different expectation stops
+rp_ad <- list(c1 = list(child_weights = data.frame(child_weight.1 = runif(40, 50, 150))),
+              c2plus = list(child_weights = data.frame(child_weight.1 = runif(8, 50, 150),
+                                                       child_weight.2 = runif(8, 50, 150))))
+rp_r <- list(c1 = reprice_alpha_rows(b1$alpha, b1$p0, 2.5, 0.05, b1$NI_nat, b1$NI_state),
+             c2plus = reprice_alpha_rows(b2$alpha, b2$p0, 2.5, 0.05, b2$NI_nat, b2$NI_state))
 expected <- rep(0, 4)
+p0s <- list(c1 = b1$p0, c2plus = b2$p0)
 for (t in c('c1', 'c2plus')) {
   nc <- PARENT_UNIT_N_CHILDREN[match(t, PARENT_UNIT_NAMES)]
   sh <- get_sector_hours_matrices(nc)
-  w <- r$alpha_data_by_type[[t]]$child_weights
-  e <- crossprod(w$child_weight.1, r$alpha_data_by_type[[t]]$p0) %*% sh$H1
-  if (nc == 2) e <- e + crossprod(w$child_weight.2, r$alpha_data_by_type[[t]]$p0) %*% sh$H2
+  w <- rp_ad[[t]]$child_weights
+  e <- crossprod(w$child_weight.1, p0s[[t]]) %*% sh$H1
+  if (nc == 2) e <- e + crossprod(w$child_weight.2, p0s[[t]]) %*% sh$H2
   expected <- expected + as.vector(e)
 }
-alpha_only <- lapply(r$alpha_data_by_type, function(x) x$alpha)
-capture.output(gap <- check_state_base_year(alpha_only, r$V_by_type, r$alpha_data_by_type, expected, 'XX'))
+alpha_only <- lapply(rp_r, function(x) x$alpha)
+V_only <- lapply(rp_r, function(x) x$V_state)
+capture.output(gap <- check_state_base_year(alpha_only, V_only, rp_ad, expected, 'XX'))
 stopifnot(gap < 1e-9)
-capture.output(bad <- tryCatch(check_state_base_year(alpha_only, r$V_by_type, r$alpha_data_by_type, expected * 1.01, 'XX'),
+capture.output(bad <- tryCatch(check_state_base_year(alpha_only, V_only, rp_ad, expected * 1.01, 'XX'),
                                error = function(e) e))
 stopifnot(inherits(bad, 'error'))
-cat('PASS: state-price alpha -- supply prices, switch, unchanged at equal prices, p0 identity at state V, net income check, frozen base year\n')
+cat('PASS: state-price alpha -- supply prices, switch, unchanged at equal prices, p0 identity at state V, calibration net income, frozen base year\n')
 
 
 cat('\nAll state-analysis tests passed.\n')

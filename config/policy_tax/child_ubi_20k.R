@@ -42,7 +42,7 @@ do_tax_policy <- function(parent_units_df, n_children, year) {
 
   # Apply credit uniformly across employment choices
   for (emp in c('none', 'pt', 'ft')) {
-    tax_col <- paste0('total_tax.', emp)
+    tax_col <- paste0('policy_tax_adj.', emp)
     parent_units_df[[tax_col]] <- parent_units_df[[tax_col]] - credit_per_child * actual_n_children
   }
 

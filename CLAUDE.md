@@ -50,21 +50,25 @@ src/
 │   └── slurm.R                        # SLURM parallel execution handlers
 ├── 4_output/
 │   └── 4a_finalize_output.R          # finalize_simulation() (summaries, deltas, Excel)
-└── shared_functions/                   # Mostly one function per file (multi-caller utilities)
-    ├── constants.R                    # Global constants (care hours, tax rates, optimizer, parent unit types)
+├── tax_shells/                         # Tax-shell build (Python, Bouchet only; see its README)
+└── shared_functions/                   # One function per file (multi-caller utilities)
+    ├── constants.R                    # Global constants (care hours, Box 1 wage rates, optimizer, parent unit types)
     ├── get_choice_catalog.R           # Choice set definitions + catalog cache
     ├── get_working_choice_mask.R      # Working choice mask for employment targeting
     ├── get_sector_hours_matrices.R    # Choice-to-sector-hours mapping matrices (cached)
     ├── compute_probs_from_alpha.R    # Choice probability computation from alpha matrices
-    ├── compute_policy_components.R   # Policy component computation (offer-variant aware)
-    ├── compute_policy_utility_matrix.R # Policy pipeline -> NI -> V (single V-construction path)
-    ├── compute_utility_from_net_income.R # CRRA utility + 2019 deflation + employment shifts
-    ├── match_alpha_to_parent_units.R  # Alpha matrix row alignment by household keys
+    ├── compute_policy_components.R   # Taxes, credits, subsidies, cost, income by choice (2a, 3c, 3d)
+    ├── prepare_parent_units.R         # Parent units for demand: choices, tax shells, pseudofamilies
+    ├── load_tax_shells.R              # Tax shells: read a year, check they belong to the run
+    ├── load_credit_params.R           # CTC, EITC, CDCTC law for a year
+    ├── load_scenario_policies.R       # All of a scenario's policy functions, tax policies applied
+    ├── calc_eitc.R                    # EITC formula
+    ├── calc_ctc.R                     # CTC formula (before the cap at income tax)
+    ├── calc_cdctc.R                   # CDCTC formula
+    ├── stack_credits.R                # Nonrefundable credit ordering on one return
+    ├── check_tax_inputs_current.R     # Stops when the income run behind the shells was replaced
     ├── rationing.R                    # Quantity-limited program machinery (offer states,
-    │                                  #   nested offer-rate solve, lottery collapse, Option A helpers)
-    ├── compute_target_employment_rates.R        # Employment targeting targets (shared 3b + slurm)
-    ├── write_employment_targeting_diagnostics.R # Targeting diagnostics CSV (shared 3b + slurm)
-    ├── prepare_donor_pool.R           # Tax donor pool preparation + AGI binning helpers
+    │                                  #   nested offer-rate solve, lottery collapse)
     ├── reconstruct_tax_unit_agi.R     # Corrected-tax-unit AGI from legacy fragments
     ├── compute_price_wedge_cache.R   # Price wedge cache (price forest QRF at main's set.seed + sample percentile draw;
     │                                  #   features income percentile via price_wedge_income_pctiles(), region, n_parents, child age)
@@ -91,8 +95,11 @@ config/
 ├── runscripts/               # Scenario definitions (CSV files)
 ├── policy_demand/            # Demand-side subsidy policies
 ├── policy_supply/            # Supply-side policies
+├── tax_shells.yaml           # Tax-shell build settings
 ├── cdctc/                    # Child & Dependent Care Tax Credit policies
-├── policy_tax/               # Tax policies (CTC-like credits)
+├── policy_ctc/               # Child Tax Credit policies
+├── policy_eitc/              # Earned Income Tax Credit policies
+├── policy_tax/               # Other tax changes by work choice
 ├── policy_transfer/          # Choice-dependent cash transfer policies
 ├── employer_subsidy/         # Employer wage subsidy configs (YAML)
 ├── wage_floor/               # Wage floor configs (YAML)
@@ -100,8 +107,7 @@ config/
 # Calibrated demand/supply parameters are written to the output root
 # (default_paths.yaml) under <timestamp>/estimation/, not config/
 
-tests/                        # testthat test suite
-cache/                        # Cached donor pools & ETRs
+cache/                        # Cached price models
 docs/                         # Documentation & memos
 ```
 
@@ -131,8 +137,10 @@ Policies are pluggable R functions. See existing files for full signatures:
   `is_child_program_eligible()`, and offer-conditional `do_demand_policy(..., offered1, offered2)`;
   see `ny_2k_style.R` and README. Unrationed policies need no changes (auto-wrapped).
 - Supply: `config/policy_supply/*.R` — `do_supply_policy(P)` returns supplier-received prices
-- CDCTC: `config/cdctc/*.R` — `do_cdctc_policy()` returns CDCTC credit matrix
-- Tax: `config/policy_tax/*.R` — `do_tax_policy()` modifies total_tax columns by employment status
+- CDCTC: `config/cdctc/*.R` — `do_cdctc_policy()` returns nonrefundable and refundable credit by choice for one return and work choice
+- CTC: `config/policy_ctc/*.R` — `do_ctc_policy()` returns the credit before the cap at income tax, and the cap on the refundable part
+- EITC: `config/policy_eitc/*.R` — `do_eitc_policy()` returns the credit
+- Tax: `config/policy_tax/*.R` — `do_tax_policy()` writes `policy_tax_adj.{none,pt,ft}`, added to taxes
 - Transfer: `config/policy_transfer/*.R` — `do_transfer_policy()` returns choice-dependent cash transfer matrix (n_units x n_choices); enters income (Y), not care cost (C)
 - Employer subsidy: `config/employer_subsidy/*.yaml` — percentage or dollar wage subsidies
 
@@ -149,9 +157,11 @@ Policies are pluggable R functions. See existing files for full signatures:
   the policy run's offer draws) — see `docs/mechanical_effect_rationed_programs.html`
 
 ### Tax Integration
-- Percentile-based AGI donor matching from Tax-Simulator output
-- Donor pools cached in `cache/donor_pools/`
-- EMTR (effective marginal tax rates) used for employment choice taxation
+- Tax shells: federal taxes computed ahead of the run by `src/tax_shells/` (Bouchet only) for every parent unit, return, work choice, and year, with the CDCTC, CTC, and EITC off. `Tax-Shells` in `config/default_paths.yaml`, or `--tax-shells-dir`
+- The simulation computes the three credits on each return: EITC, then CDCTC, then CTC
+- `taxes` = federal income and payroll tax after all credits except the CDCTC. The CDCTC lowers the cost of care instead. CTC and EITC costs in the outputs are memo columns, already inside `taxes`
+- One function, `compute_policy_components()`, computes taxes and income for the calibration, the solver, and the results. Do not write a second copy of the arithmetic
+- A run stops if its ACS data or demand parameters do not belong to the tax shells
 
 
 ## Code Organization Guidelines
@@ -169,9 +179,10 @@ Policies are pluggable R functions. See existing files for full signatures:
 
 ## Testing
 
-- Unit tests in `tests/` directory (testthat framework)
-- Run the tests: `Rscript tests/test_state_analysis.R`, and each `Rscript state_data/tests/check_*.R`
-- Diagnostic scripts prefixed with `analyze_`, `compare_`, `debug_`
+- State-level tests in `tests/` and `state_data/tests/`: `Rscript tests/test_state_analysis.R`, and each `Rscript state_data/tests/check_*.R`.
+- Check a model code change with the 1% test below. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
+- After the run, check the logs for errors, solver convergence, the tax-input check, and the tax-shell check.
+- A change to the tax-shell build or to the credit functions (`calc_ctc.R`, `calc_eitc.R`, `calc_cdctc.R`, `stack_credits.R`) also needs the parity checks in `src/tax_shells/README.md`.
 
 
 ## Common Tasks
@@ -188,17 +199,17 @@ Rscript src/main.R -r policy_bc_smoke -C 202601151200
 ```
 
 ### Minimal Testing (Quick Verification)
-When doing a quick smoke test to verify code changes, use a 1% sample:
+When doing a quick smoke test to verify code changes, simulate a 1% sample on a finished run's data:
 ```bash
-# Run with 1% ACS sample (rebuilds donor pools fresh)
-# NOTE: --sim-sample must accompany -a (sim_sample defaults to 100 and must be <= calib_sample)
-Rscript src/main.R -r policy_bc_smoke -a 1 --sim-sample 1
+# Reuse ACS data and calibration from the run the tax shells were built on
+Rscript src/main.R -r policy_bc_smoke -C 202601151200 --sim-sample 1
+# Reuse only its ACS data, and calibrate again (after a change to 2a or to taxes)
+Rscript src/main.R -r policy_bc_smoke -A 202601151200 --sim-sample 1
 ```
 This runs the full policy_bc_smoke runscript with 1% of the ACS sample for fast verification.
 
-**IMPORTANT**: Never use `-d` (cached donors) or `-c` (cached ETRs) flags during testing after code changes. Cached files may be stale and cause confusing errors that have nothing to do with your changes. Always rebuild fresh during verification testing.
+`-a 1` does not work for this: the tax shells hold taxes for one 100% ACS interface, and a run on any other interface stops with an error. A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
 
 ### Debugging Equilibrium Issues
 - Check `models/equilibrium/` output for solver diagnostics
 - Verify convergence: both optimizer code=0 AND residual gap < threshold
-- Use `tests/` scripts for isolated component testing

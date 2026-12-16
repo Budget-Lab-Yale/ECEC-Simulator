@@ -1,0 +1,33 @@
+---
+# Inputs to the tax-shell build (src/tax_shells/). Bouchet only: the returns are
+# built on the IRS public use file, which cannot leave the cluster.
+
+# Tax calculator: one commit of tax-simulator-gpu, extracted with git archive
+calculator:
+  repo: '/nfs/roberts/project/pi_nrs36/jar335/Repositories/tax-simulator-gpu'
+  commit: '0db9c8a72926f9044c3c25ed13c7c07ae3ed2bc6'
+  # Shared env from src/tax_shells/make_env.sh (group-readable); rebuild when commit changes
+  python: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/tax_env/0db9c8a72926/python'
+  draw_seed: 76
+
+# Affordability-Index income run: each ACS tax unit's federal return.
+# snapshot = fixed copy of the run; live = the folder John Iselin promotes into
+affordability_index:
+  run: 'R1_census'
+  snapshot: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/ai_income/R1_census'
+  live: '/nfs/roberts/project/pi_nrs36/ji252/repos/budget-lab/Affordability-Index/data/interim/weights_census/income'
+
+# Tax-Data vintage the income run's donors came from. Projection years grow each
+# dollar input by this file's per-record growth, base-year weights held fixed
+tax_data:
+  vintage: '2026111310_rebuild_issue33'
+  # John Iselin's copy (group-readable), years 2017-2026 only; not yet in shared model_data/Tax-Data
+  dir: '/nfs/roberts/project/pi_nrs36/ji252/model_data_local/Tax-Data/v1/2026111310_rebuild_issue33/baseline'
+  # growth.py output for this vintage (built by John Ricco from full run, 2015-2075). Copy
+  # growth_<base>.csv from here into <work_dir> instead of step 2 -- dir above lacks years past 2026
+  growth: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/tax_growth/2026111310_rebuild_issue33'
+
+# Simulation years by ACS base year
+years:
+  '2019': [2019, 2024, 2055]   # base year, then first and last projection year
+  '2024': [2024, 2025, 2055]

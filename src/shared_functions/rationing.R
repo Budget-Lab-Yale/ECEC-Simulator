@@ -7,27 +7,32 @@
 # drawn PER ELIGIBLE CHILD, per rationed sector, as independent Bernoulli
 # draws with sector-specific offer rates r. The equilibrium treats offer
 # rates as additional equilibrium objects: r is solved (nested inside each
-# price evaluation) so that expected program take-up equals the slot count,
-# or r = 1 with slack when the program is undersubscribed.
+# price evaluation) so expected program take-up equals the slot count, or
+# r = 1 with slack when the program is undersubscribed.
 #
-# Key structural facts exploited here:
-#   - State-conditional choice probabilities p_s do not depend on r; only the
-#     mixture weights w_s(r) do. So per price vector we compute per-state
-#     aggregates (Qd_s, takeup_s) once, and solving r is a cheap root-find
-#     on precomputed quantities.
-#   - The component pipeline is column-local: choice column k's utility under
-#     state s depends only on whether child 1 holds an offer for the sector
-#     child 1 uses in column k (and same for child 2). So at most 4 variant
-#     utility matrices are needed; every state assembles column-wise from them.
-#   - Households partition by eligibility pattern: ineligible units face a
-#     single state; one-eligible-child units face 2^|R| states; both-eligible
-#     units face 4^|R| states (R = sectors with slots).
+# Structure used here:
+#   - State-conditional choice probabilities p_s do not depend on r -- only
+#     mixture weights w_s(r) do. Per price vector, per-state aggregates
+#     (Qd_s, takeup_s) are computed once; solving r is a cheap root-find on
+#     them.
+#   - Budgets are column-local: choice column k under state s depends only on
+#     whether child 1 holds an offer for the sector it uses in column k (same
+#     for child 2). At most 4 offer variants ('00', '10', '01', '11') of
+#     compute_policy_components() are needed; every state assembles
+#     column-wise from them. Taxes, CTC, CDCTC all vary by variant (credits
+#     stack on each return), AGI, gross cost, transfers do not.
+#   - Households partition by eligibility pattern: ineligible units face one
+#     state, one-eligible-child units 2^|R| states, both-eligible units 4^|R|
+#     (R = sectors with slots).
+#   - Discrete stage, accounting: a "rationed pc" (make_rationed_pc()) holds
+#     the variants plus each draw's offers. extract_matrix_at_choices() reads
+#     it like an ordinary compute_policy_components() result.
 #
-# Take-up counts weighted CHILDREN (slot = child): a child consumes a slot in
+# Take-up counts weighted CHILDREN (slot = child): a child uses a slot in
 # sector j iff it holds an offer for j and enrolls in j (pt or ft).
 #
-# Called from: 3c (run_scenario equilibrium + discrete stage), 3d (mechanical
-# effect), offer-aware employment-rate helpers
+# Called from: 3c (run_scenario solve, discrete stage), 3d (mechanical,
+# distributional, poverty accounting), compute_group_employment_rate()
 #------------------------------------------------------------------------------
 
 
@@ -35,16 +40,16 @@
 get_rationing_slots <- function(rationing, year) {
 
   #----------------------------------------------------------------------------
-  # Resolves the slot vector for a simulation year from rationing metadata.
-  # Slots may be a numeric vector (constant across years) or a function of
-  # year (slot schedule, e.g. a program ramp).
+  # Slot vector for a simulation year from rationing metadata. Slots may be a
+  # numeric vector (constant across years) or a function of year (slot
+  # schedule, e.g. program ramp).
   #
   # Params:
-  #   - rationing (list): Rationing metadata from the policy file with $slots
+  #   - rationing (list): Rationing metadata from policy file with $slots
   #   - year (int): Simulation year
   #
   # Returns: (num vec) Length-4 slot counts by market sector (sector 1 must
-  #   be 0; only paid sectors 2:4 can be rationed)
+  #   be 0 -- only paid sectors 2:4 can be rationed)
   #----------------------------------------------------------------------------
 
   slots <- rationing$slots
@@ -69,8 +74,8 @@ get_rationing_slots <- function(rationing, year) {
 all_offer_subsets <- function(sectors) {
 
   #----------------------------------------------------------------------------
-  # Enumerates all subsets of a sector vector (the possible offer sets for
-  # one eligible child).
+  # All subsets of a sector vector (possible offer sets for one eligible
+  # child).
   #
   # Params:
   #   - sectors (int vec): Rationed sector ids (possibly empty)
@@ -90,10 +95,10 @@ all_offer_subsets <- function(sectors) {
 offer_state_weight <- function(r, k, m) {
 
   #----------------------------------------------------------------------------
-  # Mixture weight of an offer state: prod_j r_j^k_j * (1 - r_j)^m_j, where
-  # k_j = eligible children holding an offer for sector j in this state and
-  # m_j = eligible children not holding one. Sectors with k = m = 0 contribute
-  # a factor of 1 (0^0 = 1 in R via ^).
+  # Mixture weight of an offer state: prod_j r_j^k_j * (1 - r_j)^m_j, k_j =
+  # eligible children holding an offer for sector j in this state, m_j =
+  # eligible children without one. Sectors with k = m = 0 give factor 1
+  # (0^0 = 1 in R).
   #
   # Params:
   #   - r (num vec): Length-4 offer rates by sector
@@ -108,95 +113,223 @@ offer_state_weight <- function(r, k, m) {
 
 
 
-iterate_offer_states <- function(P, pu_df, n_children, pu_name, demand_params,
-                                 demand_policy, policy_cdctc, cpi_growth_factor,
-                                 employment_shifts, rationed_sectors, callback) {
+get_program_eligibility <- function(demand_policy, parent_units_df, n_children) {
 
   #----------------------------------------------------------------------------
-  # Core iterator: partitions one parent unit dataframe by program eligibility
-  # pattern, computes offer-variant utility matrices (at most 4 per subgroup),
-  # enumerates offer states, assembles each state's utility matrix column-wise
-  # from the variants, computes state-conditional choice probabilities, and
-  # invokes the callback per state.
+  # Program (lottery) eligibility per child from policy's
+  # is_child_program_eligible(). NA counts as ineligible.
   #
   # Params:
-  #   - P (num vec): Price vector (length 4)
-  #   - pu_df (df): Parent units dataframe for a single type
-  #   - n_children (int): Number of children (1 or 2)
+  #   - demand_policy (list): load_demand_policy() object of rationed policy
+  #   - parent_units_df (df): Parent units of one type
+  #   - n_children (int): 1 or 2
+  #
+  # Returns: (list) elig1, elig2 (lgl vecs, nrow(parent_units_df); elig2 all
+  #   FALSE for one-child units)
+  #----------------------------------------------------------------------------
+
+  flag <- function(child_idx) {
+    e <- as.logical(demand_policy$is_child_program_eligible(parent_units_df, child_idx))
+    e[is.na(e)] <- FALSE
+    e
+  }
+
+  list(
+    elig1 = flag(1),
+    elig2 = if (n_children == 2) flag(2) else rep(FALSE, nrow(parent_units_df))
+  )
+}
+
+
+
+prepare_rationing_inputs <- function(parent_units_df, n_children, pu_name, demand_params,
+                                     policies, cpi_growth_factor,
+                                     alpha = NULL, fixed = NULL, group_rows = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Price-independent inputs of offer-state evaluation for one type: matched
+  # alpha, fixed budget parts, employment-group rows, program eligibility.
+  # run_scenario() passes the alpha, fixed, group rows it already built;
+  # other callers leave them NULL and they are built here.
+  #
+  # Params:
+  #   - parent_units_df (df): Parent units of one type, after
+  #       apply_tax_policies()
+  #   - n_children (int): 1 or 2
   #   - pu_name (chr): Parent unit type name
-  #   - demand_params (list): Demand model parameters by parent unit type
-  #   - demand_policy (list): Loaded demand policy object with $do_demand_policy
-  #       and $is_child_program_eligible
-  #   - policy_cdctc (fn): CDCTC policy function
+  #   - demand_params (list): Demand parameters by type
+  #   - policies (list): load_scenario_policies() of rationed scenario
   #   - cpi_growth_factor (dbl): CPI growth factor
-  #   - employment_shifts (num vec): Fixed employment shifts (or NULL)
-  #   - rationed_sectors (int vec): Sector ids with slots > 0 (possibly empty)
-  #   - callback (fn): Called once per (subgroup, state) as
-  #       callback(idx, p_s, k_j, m_j, s1, s2, e1, e2) where idx are pu_df row
-  #       indices of the subgroup, p_s the state-conditional probability
-  #       matrix for those rows, k_j/m_j the length-4 weight exponents, s1/s2
-  #       the offer sets, and e1/e2 the subgroup eligibility flags
+  #   - alpha (matrix or NULL): match_alpha_to_parent_units() for these rows
+  #   - fixed (list or NULL): prepare_policy_fixed_cache() for these rows
+  #   - group_rows (list or NULL): Row indices by employment group
+  #
+  # Returns: (list) alpha, fixed, group_rows, elig (get_program_eligibility())
+  #----------------------------------------------------------------------------
+
+  if (is.null(group_rows)) {
+    group_rows <- setNames(
+      lapply(EMPLOYMENT_TARGETING_GROUPS, function(g) which(parent_units_df$pc_group == g)),
+      EMPLOYMENT_TARGETING_GROUPS
+    )
+  }
+
+  list(
+    alpha      = alpha %||% match_alpha_to_parent_units(parent_units_df, demand_params[[pu_name]]),
+    fixed      = fixed %||% prepare_policy_fixed_cache(parent_units_df, n_children, demand_params,
+                                                       policies, cpi_growth_factor),
+    group_rows = group_rows,
+    elig       = get_program_eligibility(policies$demand_policy, parent_units_df, n_children)
+  )
+}
+
+
+
+compute_offer_variants <- function(P, parent_units_df, n_children, demand_params, policies,
+                                   cpi_growth_factor, elig, fixed = NULL) {
+
+  #----------------------------------------------------------------------------
+  # compute_policy_components() under each reachable offer variant: '00' (no
+  # offer), '10' (child 1 offered every rationed sector), '01' (child 2),
+  # '11' (both). Variants run on all rows -- policy applies per-child
+  # eligibility itself, so ineligible rows' variants equal '00'. Base
+  # matrices (offer-independent) computed once, shared.
+  #
+  # Params:
+  #   - P (num vec): Prices (length 4)
+  #   - parent_units_df (df): Parent units of one type, after
+  #       apply_tax_policies()
+  #   - n_children (int): 1 or 2
+  #   - demand_params (list): Demand parameters by type
+  #   - policies (list): load_scenario_policies() of rationed scenario
+  #   - cpi_growth_factor (dbl): CPI growth factor
+  #   - elig (list): get_program_eligibility() for these rows
+  #   - fixed (list or NULL): prepare_policy_fixed_cache() for these rows
+  #
+  # Returns: (list) compute_policy_components() results keyed by variant
+  #----------------------------------------------------------------------------
+
+  flags <- list('00' = c(FALSE, FALSE))
+  if (any(elig$elig1)) flags[['10']] <- c(TRUE, FALSE)
+  if (any(elig$elig2)) flags[['01']] <- c(FALSE, TRUE)
+  if (any(elig$elig1 & elig$elig2)) flags[['11']] <- c(TRUE, TRUE)
+
+  if (is.null(fixed)) {
+    fixed <- prepare_policy_fixed_cache(parent_units_df, n_children, demand_params,
+                                        policies, cpi_growth_factor)
+  }
+
+  base <- NULL
+  variants <- list()
+  for (key in names(flags)) {
+    pc <- compute_policy_components(parent_units_df, P, n_children, demand_params, policies,
+                                    cpi_growth_factor, fixed = fixed,
+                                    offered1 = flags[[key]][1], offered2 = flags[[key]][2],
+                                    base = base)
+    base <- pc$base
+    variants[[key]] <- pc
+  }
+  variants
+}
+
+
+
+compute_variant_utilities <- function(P, parent_units_df, n_children, pu_name, demand_params,
+                                      policies, cpi_growth_factor, employment_shifts, prep,
+                                      variants = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Utility of net income, employment shifts added, under each offer variant.
+  #
+  # Params:
+  #   - P (num vec): Prices (length 4)
+  #   - parent_units_df (df): Parent units of one type
+  #   - n_children (int): 1 or 2
+  #   - pu_name (chr): Parent unit type name
+  #   - demand_params (list): Demand parameters by type
+  #   - policies (list): load_scenario_policies() of rationed scenario
+  #   - cpi_growth_factor (dbl): CPI growth factor
+  #   - employment_shifts (num vec or NULL): Shifts by employment group
+  #   - prep (list): prepare_rationing_inputs() for these rows
+  #   - variants (list or NULL): compute_offer_variants() at P when caller
+  #       already has it, else computed here
+  #
+  # Returns: (list) n_units x n_choices utility matrices keyed by variant
+  #----------------------------------------------------------------------------
+
+  if (is.null(variants)) {
+    variants <- compute_offer_variants(P, parent_units_df, n_children, demand_params, policies,
+                                       cpi_growth_factor, prep$elig, prep$fixed)
+  }
+  lapply(variants, function(pc) {
+    V <- utility_from_net_income(pc$net_income_matrix, parent_units_df, demand_params[[pu_name]], pu_name)
+    apply_employment_shifts(V, n_children, employment_shifts, prep$group_rows)
+  })
+}
+
+
+
+iterate_offer_states <- function(P, pu_df, n_children, pu_name, demand_params, policies,
+                                 cpi_growth_factor, employment_shifts, rationed_sectors,
+                                 callback, prep = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Core iterator: partitions one type's parent units by eligibility pattern,
+  # enumerates offer states, assembles each state's utility column-wise from
+  # offer-variant utilities, computes state-conditional choice probabilities,
+  # calls callback once per (subgroup, state).
+  #
+  # Params:
+  #   - P (num vec): Prices (length 4)
+  #   - pu_df (df): Parent units of one type, after apply_tax_policies()
+  #   - n_children (int): 1 or 2
+  #   - pu_name (chr): Parent unit type name
+  #   - demand_params (list): Demand parameters by type
+  #   - policies (list): load_scenario_policies() of rationed scenario
+  #   - cpi_growth_factor (dbl): CPI growth factor
+  #   - employment_shifts (num vec or NULL): Fixed employment shifts
+  #   - rationed_sectors (int vec): Sector ids with slots > 0 (may be empty)
+  #   - callback (fn): callback(idx, p_s, k_j, m_j, s1, s2, e1, e2) -- idx
+  #       pu_df rows of subgroup, p_s state-conditional probabilities for
+  #       those rows, k_j/m_j length-4 weight exponents, s1/s2 offer sets,
+  #       e1/e2 subgroup eligibility flags
+  #   - prep (list or NULL): prepare_rationing_inputs() for pu_df
   #
   # Returns: nothing (side effects via callback only)
   #----------------------------------------------------------------------------
+
+  if (is.null(prep)) {
+    prep <- prepare_rationing_inputs(pu_df, n_children, pu_name, demand_params, policies,
+                                     cpi_growth_factor)
+  }
 
   catalog <- get_choice_catalog(n_children)
   j1 <- catalog$child1_market_sector_id
   j2 <- if (n_children == 2) catalog$child2_market_sector_id else NULL
 
-  # Program eligibility per child (framework-level lottery participation)
-  elig_fn <- demand_policy$is_child_program_eligible
-  elig1 <- as.logical(elig_fn(pu_df, 1))
-  elig2 <- if (n_children == 2) as.logical(elig_fn(pu_df, 2)) else rep(FALSE, nrow(pu_df))
-  elig1[is.na(elig1)] <- FALSE
-  elig2[is.na(elig2)] <- FALSE
+  V_var <- compute_variant_utilities(P, pu_df, n_children, pu_name, demand_params, policies,
+                                     cpi_growth_factor, employment_shifts, prep)
 
-  # Offer-variant utilities on the FULL dataframe (base matrices computed once
-  # and reused across variants). The policy applies per-child eligibility
-  # internally, so ineligible units' variant utilities equal their no-offer
-  # utilities; computing on the full dataframe also keeps the base-matrix
-  # sanity assertions (price-wedge variation) meaningful for tiny subgroups.
-  variant_flags <- list('00' = c(FALSE, FALSE))
-  if (any(elig1)) variant_flags[['10']] <- c(TRUE, FALSE)
-  if (any(elig2)) variant_flags[['01']] <- c(FALSE, TRUE)
-  if (any(elig1 & elig2)) variant_flags[['11']] <- c(TRUE, TRUE)
-
-  base <- NULL
-  V_var <- list()
-  for (key in names(variant_flags)) {
-    fl <- variant_flags[[key]]
-    um <- compute_policy_utility_matrix(
-      P, pu_df, n_children, demand_params, pu_name,
-      demand_policy$do_demand_policy, policy_cdctc, cpi_growth_factor,
-      employment_shifts = employment_shifts,
-      offered1 = fl[1], offered2 = fl[2], base = base
-    )
-    base <- um$base
-    V_var[[key]] <- um$V
-  }
-
-  alpha_full <- match_alpha_to_parent_units(pu_df, demand_params[[pu_name]], pu_name)
-
-  pattern <- as.integer(elig1) + 2L * as.integer(elig2)
+  pattern <- as.integer(prep$elig$elig1) + 2L * as.integer(prep$elig$elig2)
 
   for (pat in sort(unique(pattern))) {
     idx <- which(pattern == pat)
     e1 <- pat %in% c(1L, 3L)
     e2 <- pat %in% c(2L, 3L)
-    alpha_sub <- alpha_full[idx, , drop = FALSE]
+    alpha_sub <- prep$alpha[idx, , drop = FALSE]
 
-    # Enumerate offer states for this eligibility pattern
+    # Offer states for this eligibility pattern
     s1_sets <- if (e1) all_offer_subsets(rationed_sectors) else list(integer(0))
     s2_sets <- if (e2) all_offer_subsets(rationed_sectors) else list(integer(0))
 
     for (s1 in s1_sets) {
-      # Column-wise: child 1 holds an offer for the sector used in column k
+      # Column-wise: child 1 holds offer for sector used in column k
       a_k <- e1 & !is.na(j1) & (j1 %in% s1)
 
       for (s2 in s2_sets) {
         b_k <- if (e2) !is.na(j2) & (j2 %in% s2) else rep(FALSE, nrow(catalog))
 
-        # Assemble state utility matrix column-wise from variants
+        # State utility, column-wise from variants
         V_s <- V_var[['00']][idx, , drop = FALSE]
         if (e1 && any(a_k & !b_k)) V_s[, a_k & !b_k] <- V_var[['10']][idx, a_k & !b_k, drop = FALSE]
         if (e2 && any(!a_k & b_k)) V_s[, !a_k & b_k] <- V_var[['01']][idx, !a_k & b_k, drop = FALSE]
@@ -223,32 +356,30 @@ iterate_offer_states <- function(P, pu_df, n_children, pu_name, demand_params,
 
 
 
-compute_offer_state_aggregates <- function(P, parent_units_list, demand_params,
-                                           demand_policy, policy_cdctc,
+compute_offer_state_aggregates <- function(P, parent_units_list, demand_params, policies,
                                            cpi_growth_factor, employment_shifts,
-                                           rationed_sectors) {
+                                           rationed_sectors, prep_list = NULL) {
 
   #----------------------------------------------------------------------------
-  # Computes per-offer-state demand and take-up aggregates at prices P for all
-  # parent unit types. These aggregates are all the nested offer-rate solve
-  # needs: total demand and take-up are analytic (polynomial) functions of r
-  # given them.
+  # Per-offer-state demand, take-up aggregates at prices P over all types.
+  # All the nested offer-rate solve needs: total demand, take-up are
+  # polynomials in r given these.
   #
   # Params:
-  #   - P (num vec): Price vector (length 4)
-  #   - parent_units_list (list): Named list of parent unit dataframes by type
-  #   - demand_params (list): Demand model parameters by parent unit type
-  #   - demand_policy (list): Loaded demand policy object
-  #   - policy_cdctc (fn): CDCTC policy function
+  #   - P (num vec): Prices (length 4)
+  #   - parent_units_list (list): Parent units by type, after
+  #       apply_tax_policies()
+  #   - demand_params (list): Demand parameters by type
+  #   - policies (list): load_scenario_policies() of rationed scenario
   #   - cpi_growth_factor (dbl): CPI growth factor
-  #   - employment_shifts (num vec): Fixed employment shifts (or NULL)
+  #   - employment_shifts (num vec or NULL): Fixed employment shifts
   #   - rationed_sectors (int vec): Sector ids with slots > 0
+  #   - prep_list (list or NULL): prepare_rationing_inputs() by type
   #
-  # Returns: (list) with elements:
-  #   - base_Qd (num vec): Length-4 demand hours from states with weight 1
-  #       (ineligible subgroups and, when no sectors are rationed, all states)
-  #   - states (list): Per lottery-relevant state: Qd (4-vec, hours),
-  #       takeup (4-vec, weighted children), k/m (4-vec weight exponents)
+  # Returns: (list) base_Qd (length-4 demand hours from weight-1 states:
+  #   ineligible subgroups, or all states when nothing rationed); states (per
+  #   lottery-relevant state: Qd hours, takeup weighted children, k/m
+  #   exponents, each length 4)
   #----------------------------------------------------------------------------
 
   base_Qd <- rep(0, 4)
@@ -275,25 +406,24 @@ compute_offer_state_aggregates <- function(P, parent_units_list, demand_params,
     }
 
     iterate_offer_states(
-      P, pu_df, n_children, pu_name, demand_params,
-      demand_policy, policy_cdctc, cpi_growth_factor,
+      P, pu_df, n_children, pu_name, demand_params, policies, cpi_growth_factor,
       employment_shifts, rationed_sectors,
+      prep = prep_list[[pu_name]],
       callback = function(idx, p_s, k_j, m_j, s1, s2, e1, e2) {
 
         W1 <- W1_all[idx]
         Qd_s <- colSums(W1 * (p_s %*% sector_hours$H1))
         if (n_children == 2) {
-          W2 <- W2_all[idx]
-          Qd_s <- Qd_s + colSums(W2 * (p_s %*% sector_hours$H2))
+          Qd_s <- Qd_s + colSums(W2_all[idx] * (p_s %*% sector_hours$H2))
         }
 
-        # Degenerate state (no lottery variation): contributes with weight 1
+        # Degenerate state (no lottery variation): weight 1
         if (all(k_j == 0L) && all(m_j == 0L)) {
           base_Qd <<- base_Qd + Qd_s
           return(invisible(NULL))
         }
 
-        # Take-up: offered children enrolling in the offered sector (child count)
+        # Take-up: offered children enrolling in offered sector (child count)
         takeup_s <- rep(0, 4)
         for (j in rationed_sectors) {
           if (e1 && (j %in% s1)) {
@@ -306,9 +436,7 @@ compute_offer_state_aggregates <- function(P, parent_units_list, demand_params,
           }
         }
 
-        states[[length(states) + 1L]] <<- list(
-          Qd = Qd_s, takeup = takeup_s, k = k_j, m = m_j
-        )
+        states[[length(states) + 1L]] <<- list(Qd = Qd_s, takeup = takeup_s, k = k_j, m = m_j)
         invisible(NULL)
       }
     )
@@ -322,11 +450,11 @@ compute_offer_state_aggregates <- function(P, parent_units_list, demand_params,
 rationed_takeup_at <- function(states, r) {
 
   #----------------------------------------------------------------------------
-  # Total expected program take-up by sector at offer rates r, summing
-  # mixture-weighted per-state take-up.
+  # Expected program take-up by sector at offer rates r: mixture-weighted sum
+  # of per-state take-up.
   #
   # Params:
-  #   - states (list): State aggregates from compute_offer_state_aggregates
+  #   - states (list): compute_offer_state_aggregates()$states
   #   - r (num vec): Length-4 offer rates
   #
   # Returns: (num vec) Length-4 expected take-up (weighted children)
@@ -345,22 +473,21 @@ solve_offer_rates <- function(states, slots, rationed_sectors, r_start = NULL,
                               tol = 1e-9, max_iter = 200) {
 
   #----------------------------------------------------------------------------
-  # Solves sector offer rates r so that expected take-up equals the slot count
-  # in each rationed sector, subject to the complementarity condition: if the
-  # program is undersubscribed even at r_j = 1, the corner r_j = 1 holds with
-  # slack (take-up < slots).
+  # Offer rates r with expected take-up = slots in each rationed sector,
+  # subject to complementarity: if undersubscribed even at r_j = 1, corner
+  # r_j = 1 holds with slack.
   #
-  # Take-up in sector j is monotone increasing in r_j and weakly decreasing in
-  # other sectors' rates (offer competition), so projected Gauss-Seidel with a
-  # scalar root-find per sector converges.
+  # Take-up in j increases in r_j, weakly decreases in other sectors' rates
+  # (offer competition) -- projected Gauss-Seidel with scalar root-find per
+  # sector converges.
   #
   # Params:
-  #   - states (list): State aggregates from compute_offer_state_aggregates
-  #   - slots (num vec): Length-4 slot counts by sector
+  #   - states (list): compute_offer_state_aggregates()$states
+  #   - slots (num vec): Length-4 slot counts
   #   - rationed_sectors (int vec): Sector ids with slots > 0
   #   - r_start (num vec or NULL): Warm-start rates (length 4)
   #   - tol (dbl): uniroot tolerance on r
-  #   - max_iter (int): Maximum Gauss-Seidel sweeps
+  #   - max_iter (int): Max Gauss-Seidel sweeps
   #
   # Returns: (num vec) Length-4 offer rates (0 for non-rationed sectors)
   #----------------------------------------------------------------------------
@@ -371,7 +498,7 @@ solve_offer_rates <- function(states, slots, rationed_sectors, r_start = NULL,
   }
 
   # No lottery-relevant states (no eligible families): all offers extended,
-  # zero take-up, corner solution with full slack
+  # zero take-up, corner with full slack
   if (length(states) == 0) {
     r[rationed_sectors] <- 1
     return(r)
@@ -394,10 +521,10 @@ solve_offer_rates <- function(states, slots, rationed_sectors, r_start = NULL,
       }
 
       if (gap_j(1) <= 0) {
-        # Undersubscribed: everyone eligible holds an offer, slots have slack
+        # Undersubscribed: every eligible child holds offer, slots have slack
         r[j] <- 1
       } else {
-        # gap_j(0) = 0 - slots_j < 0 and gap_j(1) > 0: root bracketed in (0, 1)
+        # gap_j(0) = -slots_j < 0, gap_j(1) > 0: root bracketed in (0, 1)
         r[j] <- uniroot(gap_j, interval = c(0, 1), tol = tol)$root
       }
     }
@@ -410,43 +537,36 @@ solve_offer_rates <- function(states, slots, rationed_sectors, r_start = NULL,
 
 
 
-solve_rationed_equilibrium_demand <- function(P, parent_units_list, demand_params,
-                                              demand_policy, policy_cdctc,
-                                              cpi_growth_factor, employment_shifts,
-                                              slots, r_start = NULL) {
+solve_rationed_equilibrium_demand <- function(P, parent_units_list, demand_params, policies,
+                                              cpi_growth_factor, employment_shifts, slots,
+                                              r_start = NULL, prep_list = NULL) {
 
   #----------------------------------------------------------------------------
-  # Computes aggregate demand under a quantity-limited program at prices P:
-  # builds per-state aggregates, solves the offer rates, and returns the
-  # mixture demand plus rationing diagnostics.
-  #
-  # This is the rationed replacement for the per-type get_total_demand loop
-  # inside the equilibrium objective.
+  # Aggregate demand under quantity-limited program at prices P: per-state
+  # aggregates, offer-rate solve, mixture demand. Rationed replacement for
+  # per-type get_total_demand() loop in equilibrium objective.
   #
   # Params:
-  #   - P (num vec): Price vector (length 4)
-  #   - parent_units_list (list): Named list of parent unit dataframes by type
-  #   - demand_params (list): Demand model parameters by parent unit type
-  #   - demand_policy (list): Loaded demand policy object (with rationing)
-  #   - policy_cdctc (fn): CDCTC policy function
+  #   - P (num vec): Prices (length 4)
+  #   - parent_units_list (list): Parent units by type, after
+  #       apply_tax_policies()
+  #   - demand_params (list): Demand parameters by type
+  #   - policies (list): load_scenario_policies() of rationed scenario
   #   - cpi_growth_factor (dbl): CPI growth factor
-  #   - employment_shifts (num vec): Fixed employment shifts (or NULL)
-  #   - slots (num vec): Length-4 slot counts by sector for this year
-  #   - r_start (num vec or NULL): Warm-start offer rates from prior evaluation
+  #   - employment_shifts (num vec or NULL): Fixed employment shifts
+  #   - slots (num vec): Length-4 slot counts for this year
+  #   - r_start (num vec or NULL): Warm-start offer rates
+  #   - prep_list (list or NULL): prepare_rationing_inputs() by type
   #
-  # Returns: (list) with elements:
-  #   - Qd (num vec): Length-4 demand hours at solved offer rates
-  #   - offer_rates (num vec): Length-4 solved offer rates
-  #   - takeup (num vec): Length-4 expected take-up (weighted children)
-  #   - rationed_sectors (int vec): Sector ids with slots > 0
+  # Returns: (list) Qd (length-4 demand hours at solved rates), offer_rates,
+  #   takeup (expected, weighted children), rationed_sectors
   #----------------------------------------------------------------------------
 
   rationed_sectors <- which(slots > 0)
 
-  aggs <- compute_offer_state_aggregates(
-    P, parent_units_list, demand_params, demand_policy, policy_cdctc,
-    cpi_growth_factor, employment_shifts, rationed_sectors
-  )
+  aggs <- compute_offer_state_aggregates(P, parent_units_list, demand_params, policies,
+                                         cpi_growth_factor, employment_shifts,
+                                         rationed_sectors, prep_list)
 
   r <- solve_offer_rates(aggs$states, slots, rationed_sectors, r_start = r_start)
 
@@ -462,61 +582,50 @@ solve_rationed_equilibrium_demand <- function(P, parent_units_list, demand_param
     stop('solve_rationed_equilibrium_demand: non-finite or negative mixture Qd.')
   }
 
-  list(
-    Qd = Qd,
-    offer_rates = r,
-    takeup = takeup,
-    rationed_sectors = rationed_sectors
-  )
+  list(Qd = Qd, offer_rates = r, takeup = takeup, rationed_sectors = rationed_sectors)
 }
 
 
 
-get_rationed_prob_matrix <- function(P, parent_units_df, n_children, demand_params,
-                                     pu_name, demand_policy, policy_cdctc,
-                                     cpi_growth_factor, employment_shifts,
+get_rationed_prob_matrix <- function(P, parent_units_df, n_children, demand_params, pu_name,
+                                     policies, cpi_growth_factor, employment_shifts,
                                      offer_rates, rationed_sectors) {
 
   #----------------------------------------------------------------------------
-  # Computes the expected (offer-mixture) choice probability matrix for one
-  # parent unit type under a rationed policy at given offer rates:
-  #   p_bar = sum_s w_s(r) * p_s
-  #
-  # All linear aggregates (sector demand, employment rates) are exact
-  # functions of p_bar, which makes this the offer-aware replacement for
-  # get_demand_prob_matrix in diagnostic helpers.
+  # Expected (offer-mixture) choice probabilities for one type at given offer
+  # rates: p_bar = sum_s w_s(r) * p_s. Linear aggregates (sector demand,
+  # employment rates) are exact functions of p_bar -- offer-aware
+  # replacement for get_demand_prob_matrix() in diagnostics.
   #
   # Params:
-  #   - P (num vec): Price vector (length 4)
-  #   - parent_units_df (df): Parent units dataframe for a single type
-  #   - n_children (int): Number of children (1 or 2)
-  #   - demand_params (list): Demand model parameters by parent unit type
+  #   - P (num vec): Prices (length 4)
+  #   - parent_units_df (df): Parent units of one type, after
+  #       apply_tax_policies()
+  #   - n_children (int): 1 or 2
+  #   - demand_params (list): Demand parameters by type
   #   - pu_name (chr): Parent unit type name
-  #   - demand_policy (list): Loaded demand policy object (with rationing)
-  #   - policy_cdctc (fn): CDCTC policy function
+  #   - policies (list): load_scenario_policies() of rationed scenario
   #   - cpi_growth_factor (dbl): CPI growth factor
-  #   - employment_shifts (num vec): Fixed employment shifts (or NULL)
-  #   - offer_rates (num vec): Length-4 offer rates (from the equilibrium)
+  #   - employment_shifts (num vec or NULL): Fixed employment shifts
+  #   - offer_rates (num vec): Length-4 equilibrium offer rates
   #   - rationed_sectors (int vec): Sector ids with slots > 0
   #
-  # Returns: (matrix) n_units x n_choices expected probability matrix
+  # Returns: (matrix) n_units x n_choices expected probabilities
   #----------------------------------------------------------------------------
 
   n_choices <- if (n_children == 1) N_CHOICES_1_CHILD else N_CHOICES_2_CHILD
   p_bar <- matrix(0, nrow = nrow(parent_units_df), ncol = n_choices)
 
   iterate_offer_states(
-    P, parent_units_df, n_children, pu_name, demand_params,
-    demand_policy, policy_cdctc, cpi_growth_factor,
+    P, parent_units_df, n_children, pu_name, demand_params, policies, cpi_growth_factor,
     employment_shifts, rationed_sectors,
     callback = function(idx, p_s, k_j, m_j, s1, s2, e1, e2) {
-      w_s <- offer_state_weight(offer_rates, k_j, m_j)
-      p_bar[idx, ] <<- p_bar[idx, ] + w_s * p_s
+      p_bar[idx, ] <<- p_bar[idx, ] + offer_state_weight(offer_rates, k_j, m_j) * p_s
       invisible(NULL)
     }
   )
 
-  # Rows must sum to 1 (mixture of probability distributions)
+  # Mixture of probability distributions: rows sum to 1
   stopifnot(all(abs(rowSums(p_bar) - 1.0) < 1e-8))
 
   p_bar
@@ -524,25 +633,63 @@ get_rationed_prob_matrix <- function(P, parent_units_df, n_children, demand_para
 
 
 
+draw_program_offers <- function(elig1, elig2, n_children, offer_rates, rationed_sectors,
+                                offer_seed = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Per-child, per-sector program offers for each draw, from own RNG stream
+  # (seeded apart from Gumbel shocks -- epsilon draws stay aligned with
+  # baseline). Draws for every record, then masks by eligibility, so draw
+  # count does not depend on eligibility.
+  #
+  # Params:
+  #   - elig1, elig2 (lgl vec): Eligibility of each draw's child 1, child 2
+  #   - n_children (int): 1 or 2
+  #   - offer_rates (num vec): Length-4 equilibrium offer rates
+  #   - rationed_sectors (int vec): Sector ids with slots > 0
+  #   - offer_seed (int or NULL): Seed of offer stream
+  #
+  # Returns: (list) offers1, offers2 (int matrices, n_draws x 4, 1 = offer)
+  #----------------------------------------------------------------------------
+
+  if (!is.null(offer_seed)) {
+    set.seed(offer_seed)
+  }
+
+  n <- length(elig1)
+  offers1 <- matrix(0L, nrow = n, ncol = 4)
+  offers2 <- matrix(0L, nrow = n, ncol = 4)
+  for (j in rationed_sectors) {
+    offers1[, j] <- as.integer(runif(n) < offer_rates[j]) * as.integer(elig1)
+    if (n_children == 2) {
+      offers2[, j] <- as.integer(runif(n) < offer_rates[j]) * as.integer(elig2)
+    }
+  }
+
+  list(offers1 = offers1, offers2 = offers2)
+}
+
+
+
 get_policy_offer_draws <- function(baseline_pu, policy_pu, n_children, rationed_sectors) {
 
   #----------------------------------------------------------------------------
-  # Joins the policy run's persisted offer draws onto baseline records
-  # (Option A: the mechanical/distributional/poverty decompositions evaluate
-  # policy rules using the SAME lottery draws as the behavioral run, matched
-  # record-for-record by household and epsilon draw).
+  # Policy run's offer draws matched onto baseline draws by household and
+  # epsilon draw. Mechanical, distributional, poverty accounting evaluate
+  # policy rules with SAME lottery draws as behavioral run.
   #
   # Params:
   #   - baseline_pu (df): Baseline collapsed parent units (with epsilon_id)
-  #   - policy_pu (df): Policy collapsed parent units with offer_child*.j cols
-  #   - n_children (int): Number of children (1 or 2)
+  #   - policy_pu (df): Policy collapsed parent units with offer_child*.j
+  #   - n_children (int): 1 or 2
   #   - rationed_sectors (int vec): Sector ids with slots > 0
   #
-  # Returns: (df) One row per baseline_pu row (same order) with the
-  #   offer_child*.j columns
+  # Returns: (list) offers1, offers2 (int matrices, nrow(baseline_pu) x 4,
+  #   baseline row order)
   #----------------------------------------------------------------------------
 
   join_keys <- c('hh_id', 'parent_unit_id', 'pseudofamily_id', 'epsilon_id')
+  join_keys <- intersect(join_keys, names(baseline_pu))
   offer_cols <- c(paste0('offer_child1.', rationed_sectors),
                   if (n_children == 2) paste0('offer_child2.', rationed_sectors))
 
@@ -552,504 +699,214 @@ get_policy_offer_draws <- function(baseline_pu, policy_pu, n_children, rationed_
          paste(missing_cols, collapse = ', '))
   }
 
-  n_before <- nrow(baseline_pu)
   offers_df <- baseline_pu %>%
     select(all_of(join_keys)) %>%
     left_join(policy_pu %>% select(all_of(c(join_keys, offer_cols))), by = join_keys)
 
-  stopifnot(nrow(offers_df) == n_before)
-  if (any(is.na(as.matrix(offers_df[, offer_cols])))) {
+  stopifnot(nrow(offers_df) == nrow(baseline_pu))
+  if (anyNA(as.matrix(offers_df[, offer_cols]))) {
     stop('get_policy_offer_draws: baseline records without matching policy offer ',
          'draws (join on ', paste(join_keys, collapse = ', '), ' failed).')
   }
 
-  offers_df
+  offers1 <- matrix(0L, nrow = nrow(offers_df), ncol = 4)
+  offers2 <- matrix(0L, nrow = nrow(offers_df), ncol = 4)
+  for (j in rationed_sectors) {
+    offers1[, j] <- as.integer(offers_df[[paste0('offer_child1.', j)]])
+    if (n_children == 2) offers2[, j] <- as.integer(offers_df[[paste0('offer_child2.', j)]])
+  }
+
+  list(offers1 = offers1, offers2 = offers2)
 }
 
 
 
-extract_offer_conditional_values <- function(pu_clean, P, n_children, demand_params,
-                                             policy_demand_obj, policy_cdctc,
-                                             cpi_growth_factor, choices, offers_df,
-                                             rationed_sectors) {
+make_rationed_pc <- function(variants, offers, n_children) {
 
   #----------------------------------------------------------------------------
-  # Evaluates a rationed policy's components at prices P and extracts scalar
-  # values at each record's given choice, conditional on the record's offer
-  # state (variant-selected subsidy/CDCTC; offer-independent agi/taxes/cost).
-  #
-  # Used by the mechanical fiscal, distributional, and poverty decompositions,
-  # which evaluate policy rules at baseline behavior.
+  # Rationed stand-in for one compute_policy_components() result: offer
+  # variants plus each draw's offers. extract_matrix_at_choices() reads each
+  # draw's value from variant matching offers held at chosen sectors.
   #
   # Params:
-  #   - pu_clean (df): Stripped parent units with policy tax rules applied
-  #   - P (num vec): Price vector to evaluate at (baseline or policy prices)
-  #   - n_children (int): Number of children (1 or 2)
-  #   - demand_params (list): Demand model parameters
-  #   - policy_demand_obj (list): Loaded rationed demand policy object
-  #   - policy_cdctc (fn): CDCTC policy function
-  #   - cpi_growth_factor (dbl): CPI growth factor
-  #   - choices (int vec): Choice index per record (e.g. baseline choices)
-  #   - offers_df (df): Offer draws per record from get_policy_offer_draws
-  #   - rationed_sectors (int vec): Sector ids with slots > 0
+  #   - variants (list): compute_offer_variants() (or slimmed copies)
+  #   - offers (list): offers1, offers2 (n_draws x 4) -- draw_program_offers()
+  #       or get_policy_offer_draws()
+  #   - n_children (int): 1 or 2
   #
-  # Returns: (list) Scalar vectors per record: agi, taxes, gross_ecec_cost,
-  #   subsidy, cdctc, net_income, plus offered1/offered2 (offer status at the
-  #   given choice's sectors)
+  # Returns: (list) variants, offers1, offers2, n_children
+  #----------------------------------------------------------------------------
+
+  list(variants = variants, offers1 = offers$offers1, offers2 = offers$offers2,
+       n_children = n_children)
+}
+
+
+
+offer_status_at_choices <- function(rationed_pc, choices) {
+
+  #----------------------------------------------------------------------------
+  # Whether each draw's child 1, child 2 holds an offer for sector of its
+  # chosen care. Non-rationed sectors carry no offers (0 columns).
+  #
+  # Params:
+  #   - rationed_pc (list): make_rationed_pc()
+  #   - choices (int vec): Choice of each draw (length n_draws)
+  #
+  # Returns: (list) offered1, offered2 (lgl vecs, length n_draws)
+  #----------------------------------------------------------------------------
+
+  if (length(choices) != nrow(rationed_pc$offers1)) {
+    stop('offer_status_at_choices: ', length(choices), ' choices for ',
+         nrow(rationed_pc$offers1), ' offer draws.')
+  }
+  catalog <- get_choice_catalog(rationed_pc$n_children)
+
+  held <- function(offers, sector) {
+    out <- rep(FALSE, length(sector))
+    ok <- which(!is.na(sector))
+    out[ok] <- offers[cbind(ok, sector[ok])] == 1L
+    out
+  }
+
+  list(
+    offered1 = held(rationed_pc$offers1, catalog$child1_market_sector_id[choices]),
+    offered2 = if (rationed_pc$n_children == 2) {
+      held(rationed_pc$offers2, catalog$child2_market_sector_id[choices])
+    } else {
+      rep(FALSE, length(choices))
+    }
+  )
+}
+
+
+
+extract_rationed_at_choices <- function(rationed_pc, column_prefix, unit_idx, choices) {
+
+  #----------------------------------------------------------------------------
+  # Each draw's budget item at its choice, from offer variant matching offers
+  # held at chosen sectors. Called by extract_matrix_at_choices().
+  #
+  # Params:
+  #   - rationed_pc (list): make_rationed_pc()
+  #   - column_prefix (chr): Budget item (see extract_matrix_at_choices())
+  #   - unit_idx (int vec): Household row of each draw
+  #   - choices (int vec): Choice of each draw
+  #
+  # Returns: (num vec) Value at chosen option, one per draw
+  #----------------------------------------------------------------------------
+
+  status <- offer_status_at_choices(rationed_pc, choices)
+  key <- paste0(as.integer(status$offered1), as.integer(status$offered2))
+
+  out <- extract_matrix_at_choices(rationed_pc$variants[['00']], column_prefix, unit_idx, choices)
+  for (k in setdiff(unique(key), '00')) {
+    pc_k <- rationed_pc$variants[[k]]
+    if (is.null(pc_k)) {
+      stop('extract_rationed_at_choices: draws hold offer variant ', k,
+           ' that was not computed. Check is_child_program_eligible() against offer draws.')
+    }
+    m <- which(key == k)
+    out[m] <- extract_matrix_at_choices(pc_k, column_prefix, unit_idx[m], choices[m])
+  }
+  out
+}
+
+
+
+rationed_choice_argmax <- function(alpha, V_variants, offers, unit_row, n_children) {
+
+  #----------------------------------------------------------------------------
+  # Discrete choice under rationed policy: argmax over alpha + V_state +
+  # Gumbel shock, V_state assembled per draw and column from offer variants.
+  # Streams shocks one column at a time, in choice order, same as unrationed
+  # collapse in run_scenario() -- caller sets seed first, so draws match
+  # baseline (common random numbers). argmax(alpha + V + eps) differs from
+  # argmax(log p + eps) by row constant only: same choice distribution.
+  #
+  # Params:
+  #   - alpha (matrix): n_units x n_choices matched alpha (zero column first)
+  #   - V_variants (list): compute_variant_utilities() (n_units x n_choices)
+  #   - offers (list): offers1, offers2 (n_draws x 4)
+  #   - unit_row (int vec): Household row of each draw
+  #   - n_children (int): 1 or 2
+  #
+  # Returns: (int vec) Choice of each draw
   #----------------------------------------------------------------------------
 
   catalog <- get_choice_catalog(n_children)
   j1 <- catalog$child1_market_sector_id
   j2 <- if (n_children == 2) catalog$child2_market_sector_id else NULL
-  elig_fn <- policy_demand_obj$is_child_program_eligible
+  n_total <- length(unit_row)
+  no_offer <- rep(FALSE, n_total)
 
-  n_rec <- length(choices)
+  best_util <- rep(-Inf, n_total)
+  choices <- integer(n_total)
+  for (k in seq_len(nrow(catalog))) {
+    a_k <- if (!is.na(j1[k])) offers$offers1[, j1[k]] == 1L else no_offer
+    b_k <- if (n_children == 2 && !is.na(j2[k])) offers$offers2[, j2[k]] == 1L else no_offer
 
-  # Evaluate a contiguous block of records. Base matrices are n x n_choices and
-  # dominate peak memory at production scale (c2plus: 675 choices), so we
-  # evaluate rows in chunks and concatenate the per-record vectors. Every step
-  # here is row-local and every output is per-record, so chunking is
-  # numerically identical to evaluating all rows at once; only peak memory
-  # (one chunk's base matrices, not the full parent-unit count) changes.
-  eval_chunk <- function(idx) {
+    # State-conditional utility of column k, by draw
+    v_k <- V_variants[['00']][unit_row, k]
+    m <- which(a_k & !b_k)
+    if (length(m) > 0) v_k[m] <- V_variants[['10']][unit_row[m], k]
+    m <- which(!a_k & b_k)
+    if (length(m) > 0) v_k[m] <- V_variants[['01']][unit_row[m], k]
+    m <- which(a_k & b_k)
+    if (length(m) > 0) v_k[m] <- V_variants[['11']][unit_row[m], k]
 
-    pu_ch      <- pu_clean[idx, , drop = FALSE]
-    choices_ch <- choices[idx]
-    offers_ch  <- offers_df[idx, , drop = FALSE]
-    n_ch       <- length(idx)
-
-    # Eligibility determines which offer variants are reachable in this chunk
-    elig1 <- as.logical(elig_fn(pu_ch, 1))
-    elig1[is.na(elig1)] <- FALSE
-    elig2 <- if (n_children == 2) {
-      e <- as.logical(elig_fn(pu_ch, 2))
-      e[is.na(e)] <- FALSE
-      e
-    } else {
-      rep(FALSE, n_ch)
-    }
-
-    variant_flags <- list('00' = c(FALSE, FALSE))
-    if (any(elig1)) variant_flags[['10']] <- c(TRUE, FALSE)
-    if (any(elig2)) variant_flags[['01']] <- c(FALSE, TRUE)
-    if (any(elig1 & elig2)) variant_flags[['11']] <- c(TRUE, TRUE)
-
-    # Record-diagonal selector: [i, choices[i]] per record. Collapsing each
-    # variant to this per-record vector immediately (rather than retaining a
-    # full subsidy AND CDCTC matrix per offer variant) keeps only one
-    # base-matrix set live at a time.
-    sel <- cbind(seq_len(n_ch), choices_ch)
-
-    base_mats <- NULL
-    var_comp <- list()
-    for (key in names(variant_flags)) {
-      fl <- variant_flags[[key]]
-      pcv <- compute_policy_components(pu_ch, P, n_children, demand_params,
-                                        policy_demand_obj$do_demand_policy, policy_cdctc,
-                                        cpi_growth_factor,
-                                        offered1 = fl[1], offered2 = fl[2],
-                                        base = base_mats, build_components = FALSE,
-                                        check_subsidy_variation = FALSE)
-      base_mats <- pcv$base
-      var_comp[[key]] <- list(subsidy = pcv$subsidy_matrix[sel],
-                              cdctc   = pcv$cdctc_matrix[sel])
-    }
-
-    # Offer status at each record's chosen sectors
-    j1_k <- j1[choices_ch]
-    offered1 <- rep(FALSE, n_ch)
-    for (j in rationed_sectors) {
-      rows <- which(!is.na(j1_k) & j1_k == j)
-      if (length(rows) > 0) {
-        offered1[rows] <- offers_ch[[paste0('offer_child1.', j)]][rows] == 1
-      }
-    }
-    offered2 <- rep(FALSE, n_ch)
-    if (n_children == 2) {
-      j2_k <- j2[choices_ch]
-      for (j in rationed_sectors) {
-        rows <- which(!is.na(j2_k) & j2_k == j)
-        if (length(rows) > 0) {
-          offered2[rows] <- offers_ch[[paste0('offer_child2.', j)]][rows] == 1
-        }
-      }
-    }
-
-    # Variant-selected subsidy/CDCTC at the record's choice (var_comp entries
-    # are already collapsed to the per-record selected value).
-    subsidy <- var_comp[['00']]$subsidy
-    cdctc <- var_comp[['00']]$cdctc
-    m10 <- offered1 & !offered2
-    if (any(m10)) {
-      subsidy[m10] <- var_comp[['10']]$subsidy[m10]
-      cdctc[m10] <- var_comp[['10']]$cdctc[m10]
-    }
-    if (n_children == 2) {
-      m01 <- !offered1 & offered2
-      if (any(m01)) {
-        subsidy[m01] <- var_comp[['01']]$subsidy[m01]
-        cdctc[m01] <- var_comp[['01']]$cdctc[m01]
-      }
-      m11 <- offered1 & offered2
-      if (any(m11)) {
-        subsidy[m11] <- var_comp[['11']]$subsidy[m11]
-        cdctc[m11] <- var_comp[['11']]$cdctc[m11]
-      }
-    }
-
-    list(
-      agi = base_mats$agi_matrix[sel],
-      taxes = base_mats$taxes_matrix[sel],
-      gross_ecec_cost = base_mats$gross_ecec_cost_matrix[sel],
-      subsidy = subsidy,
-      cdctc = cdctc,
-      offered1 = offered1,
-      offered2 = offered2
-    )
-  }
-
-  # Preallocate per-record outputs and fill chunk by chunk
-  agi <- numeric(n_rec); taxes <- numeric(n_rec); gross_ecec_cost <- numeric(n_rec)
-  subsidy <- numeric(n_rec); cdctc <- numeric(n_rec)
-  offered1 <- logical(n_rec); offered2 <- logical(n_rec)
-
-  if (n_rec > 0) {
-    for (s in seq(1L, n_rec, by = MFC_CHUNK_ROWS)) {
-      idx <- s:min(s + MFC_CHUNK_ROWS - 1L, n_rec)
-      r <- eval_chunk(idx)
-      agi[idx]             <- r$agi
-      taxes[idx]           <- r$taxes
-      gross_ecec_cost[idx] <- r$gross_ecec_cost
-      subsidy[idx]         <- r$subsidy
-      cdctc[idx]           <- r$cdctc
-      offered1[idx]        <- r$offered1
-      offered2[idx]        <- r$offered2
+    eps_k <- -log(-log(runif(n_total)))
+    util_k <- alpha[unit_row, k] + v_k + eps_k
+    better <- which(util_k > best_util)
+    if (length(better) > 0L) {
+      best_util[better] <- util_k[better]
+      choices[better] <- k
     }
   }
 
-  list(
-    agi = agi,
-    taxes = taxes,
-    gross_ecec_cost = gross_ecec_cost,
-    subsidy = subsidy,
-    cdctc = cdctc,
-    net_income = agi - taxes - gross_ecec_cost + subsidy + cdctc,
-    offered1 = offered1,
-    offered2 = offered2
-  )
+  choices
 }
 
 
 
-prepare_rationed_pu_variants <- function(pu_df, P, n_children, pu_name, demand_params,
-                                         demand_policy, policy_cdctc, cpi_growth_factor,
-                                         employment_shifts) {
+write_rationing_diagnostics <- function(result, mechanical_effect, scenario_info, year) {
 
   #----------------------------------------------------------------------------
-  # Precomputes everything the rationed discrete stage needs on the UNEXPANDED
-  # parent units: per-offer-variant utility/subsidy/CDCTC matrices, the base
-  # (offer-independent) matrices, program eligibility flags, and the aligned
-  # alpha matrix.
-  #
-  # Variants are computed on the full dataframe: the policy's subsidy function
-  # applies per-child eligibility internally, so ineligible units' variant
-  # values equal the no-offer values, and the discrete stage never assigns
-  # offers to ineligible children anyway.
+  # Writes models/equilibrium/rationing_<year>.csv for rationed scenario:
+  # slots, offer rates, expected, realized, mechanical take-up side by side
+  # (guards against reading mechanical line as full program cost). No-op for
+  # unrationed scenarios.
   #
   # Params:
-  #   - pu_df (df): Parent units dataframe for a single type (unexpanded)
-  #   - P (num vec): Equilibrium price vector (length 4)
-  #   - n_children (int): Number of children (1 or 2)
-  #   - pu_name (chr): Parent unit type name
-  #   - demand_params (list): Demand model parameters by parent unit type
-  #   - demand_policy (list): Loaded demand policy object (with rationing)
-  #   - policy_cdctc (fn): CDCTC policy function
-  #   - cpi_growth_factor (dbl): CPI growth factor
-  #   - employment_shifts (num vec): Fixed employment shifts (or NULL)
+  #   - result (list): run_scenario() result of the scenario
+  #   - mechanical_effect (df): compute_mechanical_fiscal_effect() (may be
+  #       empty)
+  #   - scenario_info (list): Scenario configuration (output path)
+  #   - year (int): Simulation year
   #
-  # Returns: (list) with elements:
-  #   - elig1, elig2 (logical vec): Program eligibility per child
-  #   - alpha (matrix): n_units x (K-1) alpha matrix aligned to pu_df rows
-  #   - base (list): Offer-independent base matrices (agi, taxes, gross cost)
-  #   - variants (list): Keyed '00'/'10'/'01'/'11', each with V, subsidy,
-  #       cdctc matrices (only the variants reachable given eligibility)
+  # Returns: nothing (side effects only)
   #----------------------------------------------------------------------------
 
-  elig_fn <- demand_policy$is_child_program_eligible
-  elig1 <- as.logical(elig_fn(pu_df, 1))
-  elig1[is.na(elig1)] <- FALSE
-  elig2 <- if (n_children == 2) {
-    e <- as.logical(elig_fn(pu_df, 2))
-    e[is.na(e)] <- FALSE
-    e
-  } else {
-    rep(FALSE, nrow(pu_df))
-  }
+  if (is.null(result$program_slots)) return(invisible(NULL))
 
-  # Only compute variants that some record can actually reach
-  variant_flags <- list('00' = c(FALSE, FALSE))
-  if (any(elig1)) variant_flags[['10']] <- c(TRUE, FALSE)
-  if (any(elig2)) variant_flags[['01']] <- c(FALSE, TRUE)
-  if (any(elig1 & elig2)) variant_flags[['11']] <- c(TRUE, TRUE)
+  sectors <- which(result$program_slots > 0)
+  mech_cols <- paste0('mechanical_program_takeup_s', sectors)
+  mech_available <- nrow(mechanical_effect) > 0 && all(mech_cols %in% names(mechanical_effect))
+  at <- function(x) if (is.null(x)) NA_real_ else x[sectors]
 
-  base <- NULL
-  variants <- list()
-  for (key in names(variant_flags)) {
-    fl <- variant_flags[[key]]
-    um <- compute_policy_utility_matrix(
-      P, pu_df, n_children, demand_params, pu_name,
-      demand_policy$do_demand_policy, policy_cdctc, cpi_growth_factor,
-      employment_shifts = employment_shifts,
-      offered1 = fl[1], offered2 = fl[2],
-      base = base, keep_components = TRUE
-    )
-    base <- um$base
-    variants[[key]] <- list(
-      V = um$V,
-      subsidy = um$pc$subsidy_matrix,
-      cdctc = um$pc$cdctc_matrix
-    )
-  }
-
-  alpha <- match_alpha_to_parent_units(pu_df, demand_params[[pu_name]], pu_name)
-
-  list(
-    elig1 = elig1,
-    elig2 = elig2,
-    alpha = alpha,
-    base = base,
-    variants = variants
-  )
-}
-
-
-
-collapse_rationed_choices <- function(df_expanded, pu_variants, n_children,
-                                      offer_rates, rationed_sectors,
-                                      n_draws_per_record, offer_seed = NULL) {
-
-  #----------------------------------------------------------------------------
-  # Discrete-choice collapse for a rationed policy: draws per-child, per-sector
-  # program offers for each expanded record (from a dedicated RNG stream so
-  # epsilon draws stay aligned with the baseline), assembles state-conditional
-  # utilities column-wise from the precomputed variants, takes the argmax over
-  # utility + epsilon, and extracts scalar outcomes at the chosen alternative
-  # from the offer-appropriate variant.
-  #
-  # argmax(alpha + V_s + epsilon) is used directly: it differs from the
-  # unrationed argmax(log p + epsilon) only by a row-constant log-normalizer,
-  # so the two stages draw from identical choice distributions.
-  #
-  # Params:
-  #   - df_expanded (df): Epsilon-expanded parent units (n_units x n_draws
-  #       rows, in slice(rep(...)) order) with epsilon.k columns
-  #   - pu_variants (list): Output of prepare_rationed_pu_variants (matrices
-  #       indexed by unexpanded unit row)
-  #   - n_children (int): Number of children (1 or 2)
-  #   - offer_rates (num vec): Length-4 equilibrium offer rates
-  #   - rationed_sectors (int vec): Sector ids with slots > 0
-  #   - n_draws_per_record (int): Epsilon draws per unexpanded unit
-  #   - offer_seed (int or NULL): Seed for the offer RNG stream
-  #
-  # Returns: (df) Collapsed dataframe with choice, scalar outcomes, decoded
-  #   choice columns, offer_child*.j columns, program_eligible1/2, and
-  #   program_slot_used.1/.2 flags
-  #----------------------------------------------------------------------------
-
-  catalog <- get_choice_catalog(n_children)
-  n_choices <- nrow(catalog)
-  n_exp <- nrow(df_expanded)
-  n_units <- n_exp / n_draws_per_record
-  stopifnot(n_units == round(n_units))
-  n_units <- as.integer(n_units)
-
-  # Row mapping: expansion used slice(rep(1:n(), each = n_draws_per_record))
-  unit_idx <- rep(seq_len(n_units), each = n_draws_per_record)
-
-  j1 <- catalog$child1_market_sector_id
-  j2 <- if (n_children == 2) catalog$child2_market_sector_id else NULL
-
-  V <- pu_variants$variants
-  elig1_exp <- pu_variants$elig1[unit_idx]
-  elig2_exp <- pu_variants$elig2[unit_idx]
-
-  #--------------------------
-  # Draw program offers (dedicated RNG stream; masked by eligibility)
-  #--------------------------
-
-  if (!is.null(offer_seed)) {
-    set.seed(offer_seed)
-  }
-
-  offers1 <- matrix(0L, nrow = n_exp, ncol = 4)
-  offers2 <- matrix(0L, nrow = n_exp, ncol = 4)
-  for (j in rationed_sectors) {
-    # Draw for all records (deterministic draw count), then mask by eligibility
-    offers1[, j] <- as.integer(runif(n_exp) < offer_rates[j]) * as.integer(elig1_exp)
-    if (n_children == 2) {
-      offers2[, j] <- as.integer(runif(n_exp) < offer_rates[j]) * as.integer(elig2_exp)
-    }
-  }
-
-  #--------------------------
-  # Argmax over alpha + V_state + epsilon, column by column
-  #--------------------------
-
-  # Reconstruct full alpha (first column is the zero normalization column)
-  alpha_full <- cbind(0, pu_variants$alpha)
-
-  best_util <- rep(-Inf, n_exp)
-  choices <- integer(n_exp)
-
-  for (k in seq_len(n_choices)) {
-    # Per-record offer status for the sectors used in this column
-    a_k <- if (!is.na(j1[k]) && j1[k] %in% rationed_sectors) {
-      offers1[, j1[k]] == 1L
-    } else {
-      rep(FALSE, n_exp)
-    }
-    b_k <- if (n_children == 2 && !is.na(j2[k]) && j2[k] %in% rationed_sectors) {
-      offers2[, j2[k]] == 1L
-    } else {
-      rep(FALSE, n_exp)
-    }
-
-    # Assemble the state-conditional utility for this column from variants
-    v_k <- V[['00']]$V[unit_idx, k]
-    m10 <- a_k & !b_k
-    if (any(m10)) v_k[m10] <- V[['10']]$V[unit_idx[m10], k]
-    if (n_children == 2) {
-      m01 <- !a_k & b_k
-      if (any(m01)) v_k[m01] <- V[['01']]$V[unit_idx[m01], k]
-      m11 <- a_k & b_k
-      if (any(m11)) v_k[m11] <- V[['11']]$V[unit_idx[m11], k]
-    }
-
-    util_k <- alpha_full[unit_idx, k] + v_k + df_expanded[[paste0('epsilon.', k)]]
-    better <- util_k > best_util
-    best_util[better] <- util_k[better]
-    choices[better] <- k
-  }
-  rm(best_util)
-
-  #--------------------------
-  # Decode choice indices to human-readable columns
-  #--------------------------
-
-  decoded <- tibble(
-    employment_choice = catalog$employment_choice[choices],
-    ecec_type.1 = catalog$child1_ecec_type[choices],
-    ecec_hours.1 = catalog$child1_hours_choice[choices]
+  diag_df <- tibble(
+    year              = year,
+    sector            = SECTOR_MAPPING$ecec_type[sectors],
+    sector_id         = sectors,
+    slots             = result$program_slots[sectors],
+    offer_rate        = at(result$offer_rates),
+    expected_takeup   = at(result$program_takeup),
+    realized_takeup   = at(result$program_takeup_realized),
+    mechanical_takeup = if (mech_available) as.numeric(unlist(mechanical_effect[1, mech_cols])) else NA_real_
   )
 
-  if (n_children == 2) {
-    decoded <- decoded %>%
-      mutate(
-        ecec_type.2 = catalog$child2_ecec_type[choices],
-        ecec_hours.2 = catalog$child2_hours_choice[choices]
-      )
-  }
-
-  #--------------------------
-  # Extract scalar outcomes at the chosen alternative
-  #--------------------------
-
-  sel <- cbind(unit_idx, choices)
-  agi <- pu_variants$base$agi_matrix[sel]
-  taxes <- pu_variants$base$taxes_matrix[sel]
-  gross_ecec_cost <- pu_variants$base$gross_ecec_cost_matrix[sel]
-
-  # Offer status at the chosen alternative (per child)
-  j1_of_choice <- j1[choices]
-  a_sel <- rep(FALSE, n_exp)
-  ok1 <- !is.na(j1_of_choice) & j1_of_choice %in% rationed_sectors
-  if (any(ok1)) {
-    a_sel[ok1] <- offers1[cbind(which(ok1), j1_of_choice[ok1])] == 1L
-  }
-
-  b_sel <- rep(FALSE, n_exp)
-  if (n_children == 2) {
-    j2_of_choice <- j2[choices]
-    ok2 <- !is.na(j2_of_choice) & j2_of_choice %in% rationed_sectors
-    if (any(ok2)) {
-      b_sel[ok2] <- offers2[cbind(which(ok2), j2_of_choice[ok2])] == 1L
-    }
-  }
-
-  # Subsidy/CDCTC from the offer-appropriate variant
-  subsidy <- V[['00']]$subsidy[sel]
-  cdctc <- V[['00']]$cdctc[sel]
-
-  m10 <- a_sel & !b_sel
-  if (any(m10)) {
-    sel10 <- sel[m10, , drop = FALSE]
-    subsidy[m10] <- V[['10']]$subsidy[sel10]
-    cdctc[m10] <- V[['10']]$cdctc[sel10]
-  }
-  if (n_children == 2) {
-    m01 <- !a_sel & b_sel
-    if (any(m01)) {
-      sel01 <- sel[m01, , drop = FALSE]
-      subsidy[m01] <- V[['01']]$subsidy[sel01]
-      cdctc[m01] <- V[['01']]$cdctc[sel01]
-    }
-    m11 <- a_sel & b_sel
-    if (any(m11)) {
-      sel11 <- sel[m11, , drop = FALSE]
-      subsidy[m11] <- V[['11']]$subsidy[sel11]
-      cdctc[m11] <- V[['11']]$cdctc[sel11]
-    }
-  }
-
-  net_income <- agi - taxes - gross_ecec_cost + subsidy + cdctc
-
-  # -- Assertions: extraction validity ----
-  stopifnot(all(is.finite(net_income)))
-
-  #--------------------------
-  # Build collapsed dataframe
-  #--------------------------
-
-  wide_prefixes <- c('u', 'p', 'V', 'epsilon', 'agi', 'taxes', 'gross_ecec_cost',
-                     'subsidy', 'cdctc', 'net_income', 'Y', 'C')
-  wide_pattern <- paste0('^(', paste(wide_prefixes, collapse = '|'), ')\\.\\d+$')
-  cols_to_keep <- names(df_expanded)[!grepl(wide_pattern, names(df_expanded))]
-
-  collapsed <- df_expanded %>%
-    select(all_of(cols_to_keep)) %>%
-    mutate(
-      choice            = choices,
-      agi               = agi,
-      taxes             = taxes,
-      gross_ecec_cost   = gross_ecec_cost,
-      subsidy           = subsidy,
-      cdctc             = cdctc,
-      net_income        = net_income,
-      employment_choice = decoded$employment_choice,
-      ecec_type.1       = decoded$ecec_type.1,
-      ecec_hours.1      = decoded$ecec_hours.1
-    )
-
-  if (n_children == 2) {
-    collapsed <- collapsed %>%
-      mutate(
-        ecec_type.2  = decoded$ecec_type.2,
-        ecec_hours.2 = decoded$ecec_hours.2
-      )
-  }
-
-  # Persist offer state, eligibility, and realized slot usage (consumed by the
-  # mechanical/distributional/poverty decompositions and diagnostics)
-  for (j in rationed_sectors) {
-    collapsed[[paste0('offer_child1.', j)]] <- offers1[, j]
-    if (n_children == 2) {
-      collapsed[[paste0('offer_child2.', j)]] <- offers2[, j]
-    }
-  }
-  collapsed$program_eligible1 <- as.integer(elig1_exp)
-  collapsed$program_eligible2 <- if (n_children == 2) as.integer(elig2_exp) else 0L
-  collapsed$program_slot_used.1 <- as.integer(a_sel)
-  collapsed$program_slot_used.2 <- if (n_children == 2) as.integer(b_sel) else 0L
-
-  collapsed
+  diag_dir <- file.path(scenario_info$paths$output, 'models', 'equilibrium')
+  dir.create(diag_dir, showWarnings = FALSE, recursive = TRUE)
+  fwrite(diag_df, file.path(diag_dir, paste0('rationing_', year, '.csv')), na = 'NA')
+  invisible(NULL)
 }
