@@ -128,7 +128,8 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
   #       employment_cost, hours_income
   #   - start (num vec): named beta, rho, lambda (reference point)
   #   - control (list): fit_calibration_inner() control
-  #   - max_evals (int): cap on objective evaluations
+  #   - max_evals (int): cap on objective evaluations (inner-loop refits);
+  #       at the cap the best point so far is used
   #   - fixed_lambda (dbl): hold lambda at this value and search beta and rho
   #       only (NULL = search lambda too)
   #
@@ -152,7 +153,14 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
   }
 
   trace <- list()
+  best <- list(err = Inf, x = from_par(start))
   objective <- function(x) {
+    # Stop at the evaluation cap (optim's maxit counts Nelder-Mead
+    # iterations, each of which can take several evaluations)
+    if (length(trace) >= max_evals) {
+      stop(structure(class = c('calib_eval_cap', 'error', 'condition'),
+                     list(message = 'evaluation cap', call = NULL)))
+    }
     p <- to_par(x)
     f <- fit_calibration_inner(data, p[['beta']], p[['rho']], p[['lambda']], structure = ref, control = control)
     el <- calib_elasticities(f, data, margins = f$margins)
@@ -162,10 +170,17 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
     cat(sprintf('  eval %d: beta %.4g rho %.4f lambda %.3f | (a) %.3f (b) %.3f (c) %.3f | err %.2e\n',
                 length(trace), p[['beta']], p[['rho']], p[['lambda']],
                 got[1], got[2], got[3], err))
+    if (is.finite(err) && err < best$err) best <<- list(err = err, x = x)
     if (!is.finite(err)) 1e6 else err
   }
-  opt <- optim(from_par(start), objective, method = 'Nelder-Mead',
-               control = list(maxit = max_evals, reltol = 1e-6))
+  opt <- tryCatch(
+    optim(from_par(start), objective, method = 'Nelder-Mead',
+          control = list(maxit = 10 * max_evals, reltol = 1e-6)),
+    calib_eval_cap = function(e) {
+      cat('Outer loop: stopped at the cap of', max_evals, 'evaluations; using the best point\n')
+      list(par = best$x, value = best$err, convergence = 1L, message = 'evaluation cap')
+    }
+  )
   par <- to_par(opt$par)
 
   cat('Outer loop: re-selecting tree structures at the solution\n')

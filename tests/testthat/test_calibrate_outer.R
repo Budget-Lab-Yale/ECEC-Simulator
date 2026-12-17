@@ -52,6 +52,7 @@ test_that('elasticities have the expected signs and the outer loop runs', {
                          control = ctl, max_evals = 6)
   expect_true(all(c('beta', 'rho', 'lambda') %in% names(out$par)))
   expect_true(nrow(out$trace) >= 4)
+  expect_lte(nrow(out$trace), 6)  # the cap counts evaluations
   expect_true(all(is.finite(out$trace$err)))
 })
 
