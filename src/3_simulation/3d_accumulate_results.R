@@ -37,6 +37,25 @@ map_over_parent_units <- function(result, fn) {
 
 
 
+get_pair_factor <- function(df) {
+
+  #----------------------------------------------------------------------------
+  # pair_factor of each row (m/2 on pseudofamily rows of families with m >= 3
+  # under-5 children, else 1; set by pseudofamily_split()). Family weight x
+  # pair_factor = the pair weight W/(m-1), which counts each child once when
+  # summing child-additive quantities over a family's choose(m,2) pairs.
+  #
+  # Params:
+  #   - df (df): parent-unit rows
+  #
+  # Returns: (num vec) pair factor per row (1 when the column is absent)
+  #----------------------------------------------------------------------------
+
+  if ('pair_factor' %in% names(df)) coalesce(df$pair_factor, 1) else rep(1, nrow(df))
+}
+
+
+
 validate_cols <- function(df, cols, context) {
 
   #----------------------------------------------------------------------------
@@ -960,6 +979,10 @@ aggregate_year_fiscal_cost_by_age <- function(result, year) {
     pu_df <- pu_df %>%
       mutate(
         parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
+        # Child-additive items (subsidies, CDCTC) use the pair weight W/(m-1)
+        # so 3+ child families count each child once (transfers are already
+        # scaled by m/2 inside the transfer policies)
+        pair_weight = parent_unit_weight * get_pair_factor(pu_df),
         cost_share = 1 / n_children,
         taxes_revenue = taxes + get_employer_payroll_tax(pu_df)
       )
@@ -976,13 +999,13 @@ aggregate_year_fiscal_cost_by_age <- function(result, year) {
         left_join(SECTOR_MAPPING, by = setNames('ecec_type', ecec_type_col)) %>%
         mutate(
           child_age = .data[[child_age_col]],
-          demand_subsidy = subsidy * cost_share * parent_unit_weight,
+          demand_subsidy = subsidy * cost_share * pair_weight,
           tax_revenue = taxes_revenue * cost_share * parent_unit_weight,
-          cdctc_cost = cdctc * cost_share * parent_unit_weight,
+          cdctc_cost = cdctc * cost_share * pair_weight,
           transfer_cost = transfer * cost_share * parent_unit_weight,
           c_hours = HOURS_ANNUAL[.data[[ecec_hours_col]]],
-          supply_subsidy = c_hours * ifelse(is.na(sector_id), 0, supply_subsidy[sector_id]) * parent_unit_weight,
-          employer_subsidy = c_hours * ifelse(is.na(sector_id), 0, employer_subsidy_rate[sector_id]) * parent_unit_weight
+          supply_subsidy = c_hours * ifelse(is.na(sector_id), 0, supply_subsidy[sector_id]) * pair_weight,
+          employer_subsidy = c_hours * ifelse(is.na(sector_id), 0, employer_subsidy_rate[sector_id]) * pair_weight
         ) %>%
         select(child_age, demand_subsidy, supply_subsidy, employer_subsidy, cdctc_cost,
                transfer_cost, tax_revenue)
@@ -1047,6 +1070,8 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
   fiscal_data <- parent_units_df %>%
     mutate(
       parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
+      # Child-additive items use the pair weight W/(m-1) (see get_pair_factor())
+      pair_weight = parent_unit_weight * get_pair_factor(parent_units_df),
       total_child_weight = child_weight.1 + coalesce(child_weight.2, 0),
       taxes_revenue = taxes + get_employer_payroll_tax(parent_units_df)
     )
@@ -1096,10 +1121,10 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
   results <- fiscal_data %>%
     group_by(sector, hours_choice) %>%
     summarise(
-      demand_subsidy = sum(subsidy * parent_unit_weight),
-      supply_subsidy = sum(total_supply_subsidy * parent_unit_weight),
-      employer_subsidy = sum(total_employer_subsidy * parent_unit_weight),
-      cdctc_cost = sum(cdctc * parent_unit_weight),
+      demand_subsidy = sum(subsidy * pair_weight),
+      supply_subsidy = sum(total_supply_subsidy * pair_weight),
+      employer_subsidy = sum(total_employer_subsidy * pair_weight),
+      cdctc_cost = sum(cdctc * pair_weight),
       ctc_cost = sum(ctc * parent_unit_weight),
       eitc_cost = sum(eitc * parent_unit_weight),
       transfer_cost = sum(transfer * parent_unit_weight),
@@ -1168,6 +1193,7 @@ compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
       mfc_combined <- baseline_pu %>%
         mutate(
           parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
+          pair_weight = parent_unit_weight * get_pair_factor(baseline_pu),
           total_child_weight = child_weight.1 + coalesce(child_weight.2, 0),
           policy_subsidy = mfc_policy_subsidy,
           policy_cdctc = mfc_policy_cdctc,
@@ -1186,10 +1212,10 @@ compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
 
       mfc_combined %>%
         summarise(
-          demand_subsidy = sum(policy_subsidy * parent_unit_weight, na.rm = TRUE),
-          supply_subsidy = sum(total_supply_subsidy * parent_unit_weight, na.rm = TRUE),
-          employer_subsidy = sum(total_employer_subsidy * parent_unit_weight, na.rm = TRUE),
-          cdctc_cost = sum(policy_cdctc * parent_unit_weight, na.rm = TRUE),
+          demand_subsidy = sum(policy_subsidy * pair_weight, na.rm = TRUE),
+          supply_subsidy = sum(total_supply_subsidy * pair_weight, na.rm = TRUE),
+          employer_subsidy = sum(total_employer_subsidy * pair_weight, na.rm = TRUE),
+          cdctc_cost = sum(policy_cdctc * pair_weight, na.rm = TRUE),
           transfer_cost = sum(policy_transfer * parent_unit_weight, na.rm = TRUE),
           n_parent_units_weighted = sum(parent_unit_weight, na.rm = TRUE),
           n_children_weighted = sum(total_child_weight, na.rm = TRUE),
@@ -1867,6 +1893,26 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
 
         pov_baseline_cap_earnings <- get_cap_earnings(baseline_pu, 'employment_choice', pov_baseline_earnings)
         pov_policy_cap_earnings <- get_cap_earnings(policy_pu, 'employment_choice', pov_policy_earnings)
+
+        # Families with m >= 3 under-5 children appear as choose(m,2) pair
+        # rows, all summed into one SPM unit below. Family-level deltas
+        # (taxes, transfers, earnings) are carried by every pair row: count
+        # each 1 / choose(m,2). Child care deltas cover the pair's two
+        # children, each child in m - 1 pairs: count each 1 / (m - 1)
+        pov_m <- if ('n_children_original' %in% names(baseline_pu)) {
+          coalesce(as.numeric(baseline_pu$n_children_original), 1)
+        } else {
+          rep(1, nrow(baseline_pu))
+        }
+        pov_family_share <- if_else(pov_m >= 3, 1 / choose(pov_m, 2), 1)
+        pov_child_share  <- if_else(pov_m >= 3, 1 / (pov_m - 1), 1)
+        pov_mechanical_delta_childcare <- pov_mechanical_delta_childcare * pov_child_share
+        pov_total_delta_childcare      <- pov_total_delta_childcare * pov_child_share
+        pov_mechanical_delta_taxes     <- pov_mechanical_delta_taxes * pov_family_share
+        pov_mechanical_delta_transfer  <- pov_mechanical_delta_transfer * pov_family_share
+        pov_total_delta_earnings       <- pov_total_delta_earnings * pov_family_share
+        pov_total_delta_taxes          <- pov_total_delta_taxes * pov_family_share
+        pov_total_delta_transfer       <- pov_total_delta_transfer * pov_family_share
 
         tibble(
           hh_id = baseline_pu$hh_id,
