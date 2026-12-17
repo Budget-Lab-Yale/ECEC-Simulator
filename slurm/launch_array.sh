@@ -20,7 +20,7 @@
 #   -C, --calibration   Calibration interface timestamp
 #   -b, --baseline      Baseline interface timestamp (reuse converged baseline results)
 #   -f, --fiscal-npv    Enable fiscal NPV calculations
-#   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2019)
+#   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
 #   --time              Time limit per job (default: 4:00:00)
 #   --partition         SLURM partition (default: day)

@@ -106,7 +106,7 @@ ACS_REF_PERIOD_SCALAR <- list(
 #       stand-in.
 #------------------------------------------------------------------------------
 
-DEFAULT_NSECE_YEAR <- 2019
+DEFAULT_NSECE_YEAR <- 2024  # production; 2019 for comparison (Harris, 2026-12-17)
 
 NSECE_ACS_YEAR_PAIRS <- c(
   '2019' = 2019,
