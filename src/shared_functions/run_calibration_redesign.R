@@ -16,7 +16,8 @@
 run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, price_wedge_cache,
                                      supply_prices, other_paid_base_price, policies, calib_year,
                                      output_dir, data_dir, start = NULL, targets = NULL,
-                                     control = list(), max_evals = 60, b_rounds = 1) {
+                                     control = list(), max_evals = 60, b_rounds = 1,
+                                     data_only = FALSE) {
 
   #----------------------------------------------------------------------------
   # Runs the redesigned calibration and writes its outputs.
@@ -40,6 +41,8 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   #   - control (list): fit_calibration_inner() control
   #   - max_evals (int): outer-loop evaluations
   #   - b_rounds (int): budget-term updates from the fitted model
+  #   - data_only (logical): save the inner-loop data and stop (diagnostics,
+  #       e.g. tests/debug_calib_target_b.R)
   #
   # Returns: (list) outer-loop result (invisible)
   #----------------------------------------------------------------------------
@@ -94,6 +97,14 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
     P
   })
   data <- apply_budget_term(data, budget_term_B(data, expected_child_oop(data, label_P)))
+
+  # Inner-loop data, for diagnostics outside the calibration run
+  data_path <- file.path(data_dir, paste0('calibration_inner_data_', calib_year, '.rds'))
+  saveRDS(data, data_path)
+  cat('  Calibration inner-loop data saved to', data_path, '\n')
+  if (data_only) {
+    return(invisible(NULL))
+  }
 
   # Reference point: coarse constants-only grid when none is given
   if (is.null(start)) {

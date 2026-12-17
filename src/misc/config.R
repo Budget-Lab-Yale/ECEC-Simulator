@@ -33,6 +33,7 @@ parse_args <- function() {
   seed_offset             <- 0
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
+  calib_data_only         <- FALSE # If TRUE, redesigned calibration saves its inner-loop data and stops
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
@@ -106,6 +107,9 @@ parse_args <- function() {
       }
     } else if (arg == '--setup-only') {
       setup_only <- TRUE
+      i <- i + 1
+    } else if (arg == '--calib-data-only') {
+      calib_data_only <- TRUE
       i <- i + 1
     } else if (arg == '--acs-only') {
       acs_only <- TRUE
@@ -218,6 +222,7 @@ parse_args <- function() {
     seed_offset             = seed_offset,
     setup_only              = setup_only,
     acs_only                = acs_only,
+    calib_data_only         = calib_data_only,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
     slurm_year_index        = slurm_year_index,
@@ -277,6 +282,7 @@ print_usage <- function() {
   cat('  --setup-only                Run processing + calibration only, skip simulation\n')
   cat('                              Useful for verifying setup before launching simulation jobs\n')
   cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
+  cat('  --calib-data-only           Calibration saves its inner-loop data and stops (diagnostics)\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')

@@ -55,6 +55,7 @@ if (interactive()) {
   seed_offset              <- 0
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
+  calib_data_only          <- F  # Set to TRUE to save the calibration inner-loop data and stop
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector

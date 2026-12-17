@@ -52,6 +52,7 @@ Rscript src/main.R --help
 | `--tax-shells-dir` | | Tax-shell folder (with `2019/` and `2024/` inside) to use instead of `Tax-Shells` in `config/default_paths.yaml` |
 | `--output-root` | | Folder for run output instead of the `output` root in `config/default_paths.yaml`. Interfaces (`-N`, `-A`, `-C`, `-b`) are read from it too |
 | `--acs-only` | | Stop after the NSECE and ACS processing. Produces the ACS data a tax-shell build reads |
+| `--calib-data-only` | | With `--setup-only`: the redesigned calibration saves its inner-loop data (`estimation/data/calibration_inner_data_<year>.rds`, also saved on every full run) and stops before fitting. For diagnostics such as `tests/debug_calib_target_b.R` |
 | `--nsece-year` | | NSECE survey year to calibrate on: `2024` (default, production) or `2019` (comparison). Sets the paired ACS year, which is the model base year (see Calibration year below). Pass the same value when reusing a run with `-N`, `-A`, or `-C` |
 | `--calib-target1-name` | | First calibration target (default: `part_cost`) |
 | `--calib-target1-value` | | Value for first calibration target |
