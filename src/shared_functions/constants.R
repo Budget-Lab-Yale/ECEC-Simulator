@@ -206,11 +206,12 @@ LOG_PROB_FLOOR <- 1e-300
 # Used when computing employment and care shares for percentage changes
 SHARE_FLOOR <- 1e-12
 
-# Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based)
-# Median estimate from the Budget Lab literature review. A participation
-# elasticity (use of those two options), confirmed Dec 2026; calibration use
-# pending the calibration redesign
-DEFAULT_CARE_ELASTICITY_TARGET <- -0.468
+# Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based):
+# target (a) of the redesigned calibration, a participation elasticity (use
+# of those two options). -1.3 from a Stanford team's literature review
+# (Harris, Dec 17 2026; interim, pending a literature check and team
+# discussion). The Budget Lab literature review's median was -0.468
+DEFAULT_CARE_ELASTICITY_TARGET <- -1.3
 
 # Care cost employment elasticity target for demand calibration
 # Measures employment response to childcare cost changes

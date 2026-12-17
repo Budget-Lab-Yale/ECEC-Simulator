@@ -338,7 +338,8 @@ compute_household_components <- function(baseline_result, policies, P, year,
   #   - year (int): Simulation year
   #   - demand_params (list): Demand model parameters
   #   - cpi_growth_factor (dbl): CPI growth factor for price inflation
-  #   - net_income_only (lgl): Keep only net_income_matrix in $pc (saves RAM)
+  #   - net_income_only (lgl): Keep only net_income_matrix and C_matrix in $pc
+  #       (saves RAM)
   #
   # Returns: (list) Per-type list(pc, unit_map) named by PARENT_UNIT_NAMES
   #----------------------------------------------------------------------------
@@ -355,7 +356,9 @@ compute_household_components <- function(baseline_result, policies, P, year,
     pc <- compute_policy_components(pu_unique, P, n_children, demand_params,
                                     policies, cpi_growth_factor)
     if (net_income_only) {
-      pc <- list(net_income_matrix = pc$net_income_matrix)
+      # Net care cost too: the distributional tables scale its change on
+      # pair rows of 3+ child families
+      pc <- list(net_income_matrix = pc$net_income_matrix, C_matrix = pc$C_matrix)
     }
     components[[pu_name]] <- list(pc = pc, unit_map = unit_map)
   }
@@ -1385,9 +1388,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
             mechanical_gross_ecec_cost = extract_matrix_at_choices(pc_mech, 'gross_ecec_cost', unit_idx, baseline_choices),
             mechanical_subsidy         = extract_matrix_at_choices(pc_mech, 'subsidy', unit_idx, baseline_choices),
             mechanical_cdctc           = extract_matrix_at_choices(pc_mech, 'cdctc', unit_idx, baseline_choices),
-            welfare_net_ecec_cost_k0   = extract_matrix_at_choices(pc_welfare, 'gross_ecec_cost', unit_idx, baseline_choices)
-                                       - extract_matrix_at_choices(pc_welfare, 'subsidy', unit_idx, baseline_choices)
-                                       - extract_matrix_at_choices(pc_welfare, 'cdctc', unit_idx, baseline_choices),
+            welfare_net_ecec_cost_k0   = extract_matrix_at_choices(pc_welfare, 'C', unit_idx, baseline_choices),
             # 3+ child families: each pair row nets out only its pair's care
             # costs, so its cost parts are scaled by m/2 (pair_factor) to give
             # the family's change when rows are averaged with family weights
@@ -1413,9 +1414,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
             # inner_join keeps baseline row order, and passing the full baseline index
             # keeps the length check that stops on missing draws
             baseline_ni_at_k1 = extract_matrix_at_choices(pc_baseline, 'net_income', .env$unit_idx, policy_choice),
-            baseline_net_ecec_cost_k1 = extract_matrix_at_choices(pc_baseline, 'gross_ecec_cost', .env$unit_idx, policy_choice)
-                                      - extract_matrix_at_choices(pc_baseline, 'subsidy', .env$unit_idx, policy_choice)
-                                      - extract_matrix_at_choices(pc_baseline, 'cdctc', .env$unit_idx, policy_choice),
+            baseline_net_ecec_cost_k1 = extract_matrix_at_choices(pc_baseline, 'C', .env$unit_idx, policy_choice),
 
             parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
 

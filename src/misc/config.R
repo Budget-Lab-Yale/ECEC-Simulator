@@ -319,7 +319,7 @@ print_usage <- function() {
   cat('                              Useful for verifying setup before launching simulation jobs\n')
   cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
   cat('  --calib-data-only           Calibration saves its inner-loop data and stops (diagnostics)\n')
-  cat('  --calib-care-target <x>     Redesign target (a), center own-price elasticity (default -0.468)\n')
+  cat('  --calib-care-target <x>     Redesign target (a), center own-price elasticity (default -1.3)\n')
   cat('  --calib-care-measure <m>    Target (a) outcome: participation (default) or hours\n')
   cat('  --calib-emp-target <x>      Redesign target (b), employment w.r.t. care cost (default -0.15)\n')
   cat('  --calib-hours-target <x>    Redesign target (c), hours w.r.t. income (default -0.05)\n')
