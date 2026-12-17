@@ -38,8 +38,7 @@ test_that('Home-Based is market sector 4 in the catalog and sector mapping', {
 test_that('zero Home-Based wedge gives zero care cost (hence zero subsidy)', {
   cat1 <- get_choice_catalog(1, cache = FALSE)
   pu <- tibble(hh_id = 1:2, parent_unit_id = '1')
-  for (pref in c('agi', 'total_tax', 'income_tax', 'agi1', 'agi2', 'liab_iit1',
-                 'liab_iit2', 'earnings1', 'earnings2')) {
+  for (pref in c('agi', 'magi')) {
     # Values must differ by employment (compute_base_matrices checks AGI varies)
     for (emp in c('none', 'pt', 'ft')) {
       pu[[paste0(pref, '.', emp)]] <- c(none = 2e4, pt = 3.5e4, ft = 5e4)[[emp]]
@@ -52,7 +51,10 @@ test_that('zero Home-Based wedge gives zero care cost (hence zero subsidy)', {
     n_children              = 1,
     price_wedge.center_low  = c(1, 1),
     price_wedge.center_high = c(1, 1),
-    price_wedge.home        = c(0, 1)
+    price_wedge.home        = c(0, 1),
+    agi_matrix              = build_employment_matrix(pu, cat1$employment_choice, 'agi'),
+    magi_matrix             = build_employment_matrix(pu, cat1$employment_choice, 'magi'),
+    other_paid_cost         = list()
   )
   hb_cols <- which(cat1$child1_ecec_type == 'Home-Based')
   expect_true(all(base$child1_cost_matrix[1, hb_cols] == 0))

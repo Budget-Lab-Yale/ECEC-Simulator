@@ -145,8 +145,8 @@ Policies are pluggable R functions. See existing files for full signatures:
 
 ## Testing
 
-- This branch has no unit test suite. The `tests/` folder exists only on the old `state-inputs` branch.
-- Check a code change with the 1% test below. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
+- Unit tests (testthat) cover the care-choice imputation chain and the Home-Based merge: `Rscript tests/run_tests.R` (run through `srun` or `sbatch`, not on a login node). `tests/analyze_ecec_imputation_cv.R` is the imputation model-selection harness, not a unit test.
+- Check a code change with the 1% test below. Production is the 2024 survey; 2019 is for comparison. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
 - After the run, check the logs for errors, solver convergence, the tax-input check, and the tax-shell check.
 - A change to the tax-shell build or to the credit functions (`calc_ctc.R`, `calc_eitc.R`, `calc_cdctc.R`, `stack_credits.R`) also needs the parity checks in `src/tax_shells/README.md`.
 
