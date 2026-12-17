@@ -1,0 +1,213 @@
+#------------------------------------------------------------------------------
+# build_ecec_features.R
+#
+# Child-level feature construction for the ECEC imputation chain, shared by
+# NSECE (training) and ACS (prediction) so that every feature is defined
+# identically on both sides.
+#
+# Universe: children under 5 who belong to a parent unit present in the
+# parent unit table. Zero-parent children (no co-resident parent) are
+# excluded pending a separate review of how they are handled.
+#
+# Features (pinned D1/D2, Nov 2026 change list):
+#   age, male                  child age (years) and sex
+#   income_pctile              household income percentile (1-100)
+#   n_members                  household size
+#   region                     Census region, unordered factor ('1'-'4')
+#   has_partner                second parent present in the parent unit
+#   p.age_pc                   primary caregiver's age
+#   p.age_partner              partner's age; PLACEHOLDER_PARTNER_AGE for
+#                              single parents
+#   single_father              sole parent is male
+#   employment_choice_pc       caregiver's work status (none/pt/ft)
+#   partner_employment         partner's work status (no_partner/none/pt/ft)
+#   n_under5                   under-5 children in the parent unit (1/2/3+)
+# Also computed (not production features since Nov 12, 2026; kept for the
+# harness's 'add sibling ages' challenger):
+#   sib_age_min, sib_age_max   youngest / oldest OTHER under-5 sibling in the
+#                              real parent unit; PLACEHOLDER_SIB_AGE for only
+#                              children
+# All factors are unordered (models use respect.unordered.factors).
+#
+# Called from: 1b (ECEC imputation), tests/analyze_ecec_imputation_cv.R
+#------------------------------------------------------------------------------
+
+
+
+# Placeholder values for features undefined for some families. Both sit
+# below the real range so a tree can split the placeholder off at one end.
+PLACEHOLDER_PARTNER_AGE <- 0
+PLACEHOLDER_SIB_AGE     <- -1
+
+# Fixed factor levels shared by NSECE and ACS
+ECEC_REGION_LEVELS         <- c('1', '2', '3', '4')
+ECEC_EMPLOYMENT_LEVELS     <- c('none', 'pt', 'ft')
+ECEC_PARTNER_EMP_LEVELS    <- c('no_partner', 'none', 'pt', 'ft')
+ECEC_N_UNDER5_LEVELS       <- c('1', '2', '3+')
+ECEC_HOURS_OUTCOME_LEVELS  <- c('none', 'pt', 'ft')
+
+
+
+build_ecec_features <- function(children, parent_units, households,
+                                household_members = NULL, enrollment = NULL,
+                                income_pctiles, source_label, is_nsece = FALSE) {
+
+  #----------------------------------------------------------------------------
+  # Build one row per under-5 child in a parent unit with the imputation
+  # features, a within-unit rank (1 = youngest, ties broken by child_id, the
+  # same ordering 2a/3b use for pseudofamily child slots), and, for NSECE,
+  # the observed care type and hours. Children with missing enrollment are
+  # kept (they still count as siblings); callers filter for training.
+  #
+  # Params:
+  #   - children (df): hh_id, child_id, parent_unit_id, child_weight, age, male
+  #   - parent_units (df): hh_id, parent_unit_id, hhm_id1, hhm_id2, male1,
+  #     male2, hours1, hours2 (+ age1, age2 for ACS)
+  #   - households (df): hh_id, income, n_members, region
+  #   - household_members (df): hh_id, hhm_id, age (NSECE parent ages)
+  #   - enrollment (df): hh_id, child_id, ecec_choice, ecec_hours_choice
+  #     (NSECE only; NULL for ACS)
+  #   - income_pctiles (num vec): income percentile cutpoints
+  #   - source_label (chr): 'NSECE' or 'ACS' (messages only)
+  #   - is_nsece (logical): whether the source is NSECE
+  #
+  # Returns: (df) child-level feature table with columns hh_id,
+  #   parent_unit_id, child_id, child_weight, family_id, m, child_rank,
+  #   complete_features, the feature columns, and (NSECE) ecec_type,
+  #   ecec_hours
+  #----------------------------------------------------------------------------
+
+  specs <- get_ecec_imputation_specs()
+
+  # Under-5 children; drop zero-parent children
+  u5 <- children %>%
+    select(hh_id, child_id, parent_unit_id, child_weight, age, male) %>%
+    filter(age < 5)
+
+  n_zero_parent <- sum(is.na(u5$parent_unit_id) | u5$parent_unit_id == '')
+  u5 <- u5 %>%
+    filter(!is.na(parent_unit_id), parent_unit_id != '')
+
+  # Parent attributes (both sources end with p.age1 / p.age2)
+  if (is_nsece) {
+    member_ages <- household_members %>%
+      filter(!is.na(hhm_id)) %>%
+      distinct(hh_id, hhm_id, .keep_all = TRUE) %>%
+      select(hh_id, hhm_id, age)
+
+    pu <- parent_units %>%
+      select(hh_id, parent_unit_id, hhm_id1, hhm_id2, male1, male2, hours1, hours2) %>%
+      left_join(member_ages %>% rename(hhm_id1 = hhm_id, age1 = age), by = c('hh_id', 'hhm_id1')) %>%
+      left_join(member_ages %>% rename(hhm_id2 = hhm_id, age2 = age), by = c('hh_id', 'hhm_id2'))
+  } else {
+    pu <- parent_units %>%
+      select(hh_id, parent_unit_id, hhm_id1, hhm_id2, male1, male2, age1, age2, hours1, hours2)
+  }
+  pu <- pu %>%
+    distinct(hh_id, parent_unit_id, .keep_all = TRUE)
+
+  # Keep children whose parent unit survives parent-unit filters (e.g. the
+  # ACS drops units with a parent under 18; calibration does the same join)
+  n_before <- nrow(u5)
+  u5 <- u5 %>%
+    semi_join(pu, by = c('hh_id', 'parent_unit_id'))
+  n_no_unit <- n_before - nrow(u5)
+
+  # Family structure: count, within-unit rank, sibling ages (real family)
+  u5 <- u5 %>%
+    mutate(family_id = paste0(hh_id, '__', parent_unit_id)) %>%
+    arrange(hh_id, parent_unit_id, age, child_id) %>%
+    group_by(family_id) %>%
+    mutate(
+      m          = n(),
+      child_rank = row_number(),
+      # Ages are sorted within the unit, so the youngest OTHER sibling is the
+      # second entry for the youngest child and the first entry otherwise
+      # (and symmetrically for the oldest other sibling)
+      sib_age_min = case_when(
+        m == 1          ~ PLACEHOLDER_SIB_AGE,
+        child_rank == 1 ~ as.numeric(nth(age, 2)),
+        TRUE            ~ as.numeric(first(age))
+      ),
+      sib_age_max = case_when(
+        m == 1          ~ PLACEHOLDER_SIB_AGE,
+        child_rank == m ~ as.numeric(nth(age, -2)),
+        TRUE            ~ as.numeric(last(age))
+      )
+    ) %>%
+    ungroup() %>%
+    mutate(n_under5 = factor(if_else(m >= 3, '3+', as.character(m)), levels = ECEC_N_UNDER5_LEVELS))
+
+  # Parent and household features
+  feats <- u5 %>%
+    left_join(pu, by = c('hh_id', 'parent_unit_id')) %>%
+    left_join(households %>% select(hh_id, income, n_members, region), by = 'hh_id') %>%
+    mutate(
+      income_pctile = cut(income, c(-Inf, income_pctiles, Inf), labels = 1:100) %>%
+        as.character() %>% as.integer(),
+      region = factor(as.character(region), levels = ECEC_REGION_LEVELS),
+
+      has_partner       = as.integer(!is.na(hhm_id2)),
+      primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2),
+      hours_pc          = if_else(primary_caregiver == 1L, hours1, hours2),
+      hours_partner     = if_else(primary_caregiver == 1L, hours2, hours1),
+      male_pc           = if_else(primary_caregiver == 1L, male1, male2),
+
+      employment_choice_pc = factor(as.character(derive_employment_choice(hours_pc)),
+                                    levels = ECEC_EMPLOYMENT_LEVELS),
+      partner_employment = factor(
+        if_else(has_partner == 1L, as.character(derive_employment_choice(hours_partner)), 'no_partner'),
+        levels = ECEC_PARTNER_EMP_LEVELS
+      ),
+
+      p.age_pc      = if_else(primary_caregiver == 1L, age1, age2),
+      p.age_partner = case_when(
+        has_partner == 0L      ~ PLACEHOLDER_PARTNER_AGE,
+        primary_caregiver == 1L ~ as.numeric(age2),
+        TRUE                   ~ as.numeric(age1)
+      ),
+      single_father = as.integer(has_partner == 0L & male_pc %in% 1L)
+    )
+
+  # Observed care (NSECE)
+  if (is_nsece) {
+    if (is.null(enrollment)) {
+      stop('build_ecec_features: NSECE enrollment table is required for training data.')
+    }
+    feats <- feats %>%
+      left_join(
+        enrollment %>%
+          select(hh_id, child_id, ecec_choice, ecec_hours_choice) %>%
+          distinct(hh_id, child_id, .keep_all = TRUE),
+        by = c('hh_id', 'child_id')
+      ) %>%
+      mutate(
+        ecec_type  = factor(ecec_choice, levels = specs$types),
+        ecec_hours = factor(ecec_hours_choice, levels = ECEC_HOURS_OUTCOME_LEVELS)
+      )
+
+    unknown <- feats %>%
+      filter(!is.na(ecec_choice), is.na(ecec_type) | is.na(ecec_hours))
+    if (nrow(unknown) > 0) {
+      stop('build_ecec_features: NSECE care classes not in the choice catalog: ',
+           paste(unique(paste(unknown$ecec_choice, unknown$ecec_hours_choice)), collapse = '; '),
+           '. Update CHILD_CARE_CHOICES or the NSECE classification.')
+    }
+    feats <- feats %>%
+      select(-ecec_choice, -ecec_hours_choice)
+  }
+
+  feature_cols <- specs$features$A
+  feats <- feats %>%
+    mutate(complete_features = complete.cases(across(all_of(feature_cols)))) %>%
+    select(hh_id, parent_unit_id, child_id, child_weight, family_id, m, child_rank,
+           complete_features, all_of(feature_cols), any_of(specs$sibling_age_features),
+           any_of(c('ecec_type', 'ecec_hours')))
+
+  cat(sprintf('  %s ECEC features: %d under-5 children in %d parent units',
+              source_label, nrow(feats), n_distinct(feats$family_id)),
+      sprintf('(excluded: %d zero-parent, %d without a valid parent unit; %d with incomplete features)\n',
+              n_zero_parent, n_no_unit, sum(!feats$complete_features)))
+
+  feats
+}

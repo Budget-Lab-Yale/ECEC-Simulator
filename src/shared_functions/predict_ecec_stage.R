@@ -1,0 +1,167 @@
+#------------------------------------------------------------------------------
+# predict_ecec_stage.R
+#
+# Predicts outcome probabilities from a stage fitted by fit_ecec_stage(),
+# applying the spec's shrinkage toward the stage baseline:
+#   p = (1 - lambda) p_model + lambda p_baseline
+#
+# Called from: 1b (ECEC imputation), predict_ecec_chain(),
+#   tests/analyze_ecec_imputation_cv.R
+#------------------------------------------------------------------------------
+
+
+
+predict_ecec_stage <- function(stage, newdata, lambda = NULL, raw = FALSE) {
+
+  #----------------------------------------------------------------------------
+  # Predict a probability matrix (rows = newdata, columns = outcome levels).
+  #
+  # Params:
+  #   - stage (list): fitted stage from fit_ecec_stage()
+  #   - newdata (df): rows to predict (must contain the stage features and,
+  #     if the baseline is grouped, the baseline_by column)
+  #   - lambda (num): shrinkage override (NULL = use stage$spec$lambda)
+  #   - raw (logical): if TRUE return list(model = , baseline = ) matrices
+  #     without shrinkage (used to tune lambda without refitting)
+  #
+  # Returns: (matrix) probabilities, or a list of two matrices if raw = TRUE
+  #----------------------------------------------------------------------------
+
+  lv <- stage$outcome_levels
+  n <- nrow(newdata)
+
+  # Baseline matrix
+  p_base <- matrix(rep(stage$baseline$marginal, each = n), nrow = n, dimnames = list(NULL, lv))
+  if (!is.null(stage$baseline_by)) {
+    g <- as.character(newdata[[stage$baseline_by]])
+    idx <- match(g, rownames(stage$baseline$by_table))
+    hit <- !is.na(idx)
+    if (any(hit)) {
+      p_base[hit, ] <- stage$baseline$by_table[idx[hit], lv, drop = FALSE]
+    }
+  }
+
+  if (stage$spec$family == 'baseline') {
+    p_model <- p_base
+  } else {
+    p_model <- predict_ecec_model(stage$fit, stage$spec, newdata, stage$features, lv, p_base)
+  }
+
+  if (raw) {
+    return(list(model = p_model, baseline = p_base))
+  }
+
+  lam <- lambda %||% stage$spec$lambda %||% 0
+  p <- (1 - lam) * p_model + lam * p_base
+  p / rowSums(p)
+}
+
+
+
+predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
+
+  #----------------------------------------------------------------------------
+  # Model-component predictions aligned to the outcome levels (levels the
+  # model never saw get probability 0).
+  #
+  # Params:
+  #   - fit (list): family-specific fit from fit_ecec_model()
+  #   - spec (list): model spec
+  #   - newdata (df): rows to predict
+  #   - features (chr vec): feature names
+  #   - lv (chr vec): outcome levels
+  #   - p_base (matrix): baseline probabilities (used if the training
+  #     outcome was degenerate)
+  #
+  # Returns: (matrix) n x length(lv) probabilities
+  #----------------------------------------------------------------------------
+
+  n <- nrow(newdata)
+  out <- matrix(0, nrow = n, ncol = length(lv), dimnames = list(NULL, lv))
+
+  if (spec$family == 'ensemble') {
+    parts <- lapply(seq_along(spec$components), function(i) {
+      predict_ecec_model(fit[[i]], spec$components[[i]], newdata, features, lv, p_base)
+    })
+    return(Reduce(`+`, parts) / length(parts))
+  }
+
+  if (fit$type == 'constant') {
+    out[, fit$present] <- 1 / length(fit$present)
+    return(out)
+  }
+
+  if (fit$type == 'ranger') {
+    pr <- predict(fit$model, data = newdata[, features, drop = FALSE],
+                  num.threads = getOption('ecec_num_threads', NULL))$predictions
+    out[, colnames(pr)] <- pr
+    return(out)
+  }
+
+  if (fit$type == 'glmnet') {
+    x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
+    if (fit$fam == 'binomial') {
+      p2 <- as.numeric(predict(fit$model, newx = x, s = 'lambda.min', type = 'response'))
+      out[, fit$classes[2]] <- p2
+      out[, fit$classes[1]] <- 1 - p2
+    } else {
+      pr <- predict(fit$model, newx = x, s = 'lambda.min', type = 'response')[, , 1, drop = TRUE]
+      if (is.null(dim(pr))) pr <- matrix(pr, nrow = n, dimnames = list(NULL, fit$classes))
+      out[, colnames(pr)] <- pr
+    }
+    return(out)
+  }
+
+  if (fit$type == 'xgboost') {
+    x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
+    # Seed ensembles: average the members' predicted probabilities (fits
+    # saved before Nov 2026 carry a single 'model')
+    dx <- xgboost::xgb.DMatrix(x)
+    models <- fit$models %||% list(fit$model)
+    pr <- Reduce(`+`, lapply(models, function(m) predict(m, dx))) / length(models)
+    if (fit$K == 2) {
+      out[, lv[2]] <- pr
+      out[, lv[1]] <- 1 - pr
+    } else {
+      out[, ] <- matrix(pr, nrow = n, ncol = fit$K, byrow = TRUE)
+    }
+    return(out)
+  }
+
+  if (fit$type == 'grf') {
+    x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
+    pr <- predict(fit$model, newdata = x,
+                  num.threads = getOption('ecec_num_threads', NULL))$predictions
+    colnames(pr) <- fit$classes
+    out[, fit$classes] <- pr
+    return(out)
+  }
+
+  if (fit$type == 'xgboost_rf') {
+    x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
+    dx <- xgboost::xgb.DMatrix(x, base_margin = rep(fit$margin0, times = n))
+    pr <- predict(fit$model, dx)
+    if (fit$K == 2) {
+      out[, lv[2]] <- pr
+      out[, lv[1]] <- 1 - pr
+    } else {
+      out[, ] <- matrix(pr, nrow = n, ncol = fit$K, byrow = TRUE)
+    }
+    return(out)
+  }
+
+  if (fit$type == 'rfsrc') {
+    x <- newdata[, features, drop = FALSE] %>%
+      mutate(across(all_of(fit$char_features), factor))
+    n_threads <- getOption('ecec_num_threads', NULL)
+    if (!is.null(n_threads)) {
+      old_opt <- options(rf.cores = n_threads)
+      on.exit(options(old_opt), add = TRUE)
+    }
+    pr <- predict(fit$model, newdata = data.frame(x, check.names = FALSE))$predicted
+    out[, fit$classes] <- pr[, fit$classes, drop = FALSE]
+    return(out)
+  }
+
+  stop('predict_ecec_model: unknown fit type ', fit$type)
+}

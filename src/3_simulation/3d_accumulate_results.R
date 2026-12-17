@@ -1073,7 +1073,7 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
         sector_id.1 == 1 ~ 'Unpaid Center-Based',
         sector_id.1 == 2 ~ 'Low-Priced Center-Based',
         sector_id.1 == 3 ~ 'High-Priced Center-Based',
-        sector_id.1 == 4 ~ 'Paid Home-Based'
+        sector_id.1 == 4 ~ 'Home-Based'
       ),
       hours_choice = ecec_hours.1
     )

@@ -103,7 +103,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
   }
 
 
-  train_single_qrf <- function(df, target_col, name) {
+  train_single_qrf <- function(df, target_col, name, min_original_per_leaf = 20) {
 
     #--------------------------------------------------------------------------
     # Trains a single quantile regression forest model.
@@ -112,6 +112,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
     #   - df (df): Input dataframe with predictor and target columns
     #   - target_col (chr): Name of the target column to predict
     #   - name (chr): Display name for logging progress
+    #   - min_original_per_leaf (int): min.node.size is scaled so a leaf
+    #     holds about this many ORIGINAL providers after the 50,000-row
+    #     weighted resample (default 20, used for every wedge forest; NULL =
+    #     min.node.size 10 resampled rows, the pre-Nov-2026 setting, which
+    #     with 200-600 providers meant leaves of under one original provider)
     #
     # Returns: (ranger) Trained QRF model with region_levels attached
     #--------------------------------------------------------------------------
@@ -134,6 +139,14 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
     # across cut -> +$40 bil Universal via resample noise alone; Anna,
     # 2026-12-01)
     set.seed(random_seed_base + 6)
+
+    # Leaf size: historical 10 resampled rows, or scaled to original rows
+    node_size <- if (is.null(min_original_per_leaf)) {
+      10
+    } else {
+      ceiling(min_original_per_leaf * sample_size / nrow(df))
+    }
+
     train_df <- df %>%
       sample_n(size = sample_size, weight = weight, replace = replace_flag) %>%
       rename(target = !!sym(target_col)) %>%
@@ -145,7 +158,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       data          = train_df,
       num.trees     = 500,
       mtry          = 4,
-      min.node.size = 10,
+      min.node.size = node_size,
       quantreg      = TRUE,
       keep.inbag    = TRUE,
       seed          = random_seed_base + 6
@@ -1047,8 +1060,13 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
             is_center & is_paid & is_lowprice                   ~ 'Low-Priced Center-Based',
             is_center & is_paid & is_highprice                  ~ 'High-Priced Center-Based',
             is_center & is_paid & !(is_lowprice | is_highprice) ~ NA,
-            is_home_based & !is_paid                            ~ 'Unpaid Home-Based',
-            is_home_based &  is_paid                            ~ 'Paid Home-Based',
+            # Paid and unpaid home-based care form one market sector; unpaid
+            # users (zero net household payment) get a price wedge of 0.
+            # Exception to the unknown-cost rule above: a home-based
+            # arrangement with unknown cost (is_paid NA) is still typed
+            # Home-Based, since payment no longer defines the type; it stays
+            # out of every price calculation (Harris, 2026-12-17)
+            is_home_based                                       ~ 'Home-Based',
             is_other_kind & !is_paid                            ~ 'Other Unpaid',
             is_other_kind &  is_paid                            ~ 'Other Paid',
             TRUE                                                ~ NA
@@ -1076,9 +1094,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         'High-Priced Center-Based',
         'Low-Priced Center-Based',
         'Unpaid Center-Based',
-        'Paid Home-Based',
+        'Home-Based',
         'Other Paid',
-        'Unpaid Home-Based',
         'Other Unpaid'
       )
 
@@ -1183,11 +1200,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
     # 'K-8' is a legitimate enrollment category here (school-age children
     # whose primary arrangement is school; produced by the provider
     # classification and ranked first in category_priority) even though it
-    # is not one of the 8 model care choices.
+    # is not one of the 7 model care choices.
     valid_ecec_choices <- c(
       'K-8',
       'High-Priced Center-Based', 'Low-Priced Center-Based',
-      'Unpaid Center-Based', 'Paid Home-Based', 'Unpaid Home-Based',
+      'Unpaid Center-Based', 'Home-Based',
       'Other Paid', 'Other Unpaid', 'Parent Only', NA_character_
     )
     stopifnot(all(enrollment$ecec_choice %in% valid_ecec_choices))
@@ -1836,8 +1853,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           processed_nsece_hh$providers,
           by = c('hh_id', 'child_id')
         ) %>%
+        # Supply price comes from PAID users only; unpaid Home-Based users
+        # (zero net payment) enter through a zero price wedge instead
         filter(
-          ecec_choice == 'Paid Home-Based',
+          ecec_choice == 'Home-Based',
+          is_paid,
           age < 5,
           net_hourly_cost_status == 'OK'
         ) %>%
@@ -1909,7 +1929,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           price    = price_home,
           residual = price - labor_cost,
 
-          ecec_choice = 'Paid Home-Based'
+          ecec_choice = 'Home-Based'
 
         )
     }
@@ -1965,7 +1985,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
     # Construct supply parameter output
     #-----------------------------------
 
-    sector_order <- c('Unpaid Center-Based', 'Low-Priced Center-Based', 'High-Priced Center-Based', 'Paid Home-Based')
+    sector_order <- c('Unpaid Center-Based', 'Low-Priced Center-Based', 'High-Priced Center-Based', 'Home-Based')
 
     # Get inputs in pre-specified order
     inputs <- center_inputs %>%
@@ -2124,7 +2144,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       # Extract supply-side prices by sector
       supply_price_center_low  <- supply_prices['Low-Priced Center-Based']
       supply_price_center_high <- supply_prices['High-Priced Center-Based']
-      supply_price_home        <- supply_prices['Paid Home-Based']
+      supply_price_home        <- supply_prices['Home-Based']
 
 
       # Get income percentiles (child-weighted) for the NSECE sample
@@ -2165,7 +2185,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           child_age = age
         )
 
-      make_price_wedge_df <- function(choice, base_price) {
+      make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE) {
 
         #--------------------------------------------------------------------------
         # Creates price wedge dataset for a care type.
@@ -2173,6 +2193,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         # Params:
         #   - choice (chr): ECEC care type choice label
         #   - base_price (dbl): Base supply price for the care type
+        #   - allow_zero (logical): keep providers with zero net hourly cost
+        #     (Home-Based: unpaid users enter with a wedge of exactly 0)
         #
         # Returns: (df) Price wedge data with income_pctile, region, n_parents,
         #   child_age, price_wedge, weight
@@ -2182,10 +2204,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           filter(
             ecec_choice == choice,
             net_hourly_cost_status == 'OK',
-            net_hourly_cost > 0
+            if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0
           ) %>%
           mutate(price_wedge = net_hourly_cost / base_price) %>%
-          select(income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
+          select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
       }
 
       # Other Paid has no supply sector; use weighted mean OOP as base price
@@ -2196,7 +2218,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
       center_low_price  <- make_price_wedge_df('Low-Priced Center-Based', supply_price_center_low)
       center_high_price <- make_price_wedge_df('High-Priced Center-Based', supply_price_center_high)
-      home_price        <- make_price_wedge_df('Paid Home-Based', supply_price_home)
+      home_price        <- make_price_wedge_df('Home-Based', supply_price_home, allow_zero = TRUE)
       other_paid_price  <- make_price_wedge_df('Other Paid', other_paid_base_price)
 
       list(
@@ -2213,6 +2235,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
     price_qrf_models <- {
 
+      # Every wedge forest uses leaves of about 20 original providers after
+      # the 50,000-row weighted resample (train_single_qrf default). For
+      # Home-Based this also means the point mass at zero is estimated from
+      # more than a handful of unpaid providers.
+      cat('Training price-wedge quantile forests (about 20 original providers per leaf)...\n')
       qrf_center_low_price  <- train_single_qrf(qrf_data$center_low_price, 'price_wedge', 'center_low_price')
       qrf_center_high_price <- train_single_qrf(qrf_data$center_high_price, 'price_wedge', 'center_high_price')
       qrf_home_price        <- train_single_qrf(qrf_data$home_price, 'price_wedge', 'home_price')
@@ -2240,7 +2267,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       if (nsece_year != base_year) {
         summary_stats$supply_price_center_low  <- supply_params$prices['Low-Priced Center-Based']
         summary_stats$supply_price_center_high <- supply_params$prices['High-Priced Center-Based']
-        summary_stats$supply_price_home        <- supply_params$prices['Paid Home-Based']
+        summary_stats$supply_price_home        <- supply_params$prices['Home-Based']
         summary_stats$other_paid_base_price    <- qrf_data$other_paid_base_price / dollar_conversion$cpi_factor
         summary_stats$other_paid_base_price_survey_dollars <- qrf_data$other_paid_base_price
         summary_stats$nsece_year <- nsece_year
@@ -2335,7 +2362,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       wedge_stats <- list(
         'Low-priced center'  = ss$center_low_price,
         'High-priced center' = ss$center_high_price,
-        'Paid home-based'    = ss$home_price,
+        'Home-based'         = ss$home_price,
         'Other paid'         = ss$other_paid_price
       )
       price_info <- capture.output({
@@ -2357,6 +2384,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
     saveRDS(price_qrf_models, cache_path)
     cat('Price models cached to', cache_path, '\n')
+
+    # Wedge training rows (with hh_id), for out-of-sample checks of the forests
+    training_path <- sub('\\.rds$', '_training_data.rds', cache_path)
+    saveRDS(qrf_data, training_path)
   }
 
   cat('NSECE estimation data preparation complete!\n')

@@ -309,14 +309,19 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           }
         }
 
-        # Fall back to marginals for rows where joint doesn't sum to 1
+        # Every pseudofamily has its own pair joint (1b writes all choose(m, 2)
+        # pairs, youngest-first). A row that does not sum to 1 means a key
+        # mismatch (child ordering or IDs), so stop rather than silently fall
+        # back to independent marginals.
         row_sums <- rowSums(prob_mat)
-        rows_needing_fallback <- which(abs(row_sums - 1) > 1e-6)
-        if (length(rows_needing_fallback) > 0) {
-          prob_mat <- fill_marginal_probabilities(
-            prob_mat, pu_subset_prob, enrollment, catalog, n_children,
-            row_subset = rows_needing_fallback
-          )
+        bad_rows <- which(abs(row_sums - 1) > 1e-6)
+        if (length(bad_rows) > 0) {
+          bad_ids <- pu_subset_prob[head(bad_rows, 5), ] %>%
+            transmute(id = paste0(hh_id, '/', parent_unit_id, ' (children ', child_id.1, ', ', child_id.2, ')')) %>%
+            pull(id)
+          stop('build_calibration_type_data: ', length(bad_rows), ' two-child pseudofamilies have ',
+               'joint probabilities that do not sum to 1 (e.g. ', paste(bad_ids, collapse = '; '), '). ',
+               'Check that acs_enrollment_joint covers every pair with child_id_1 = younger child.')
         }
       } else {
         prob_mat <- fill_marginal_probabilities(
@@ -484,7 +489,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         }
 
         # Working choices mask
-        n_children_ei <- if (n_choices_ei == 45) 1 else 2
+        n_children_ei <- if (n_choices_ei == N_CHOICES_1_CHILD) 1 else 2
         working_choices_ei <- get_working_choice_mask(n_children_ei)
 
         #----------------------------------------------------------------------
@@ -512,8 +517,10 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         #----------------------------------------------------------------------
         # Build hours_paid_matrix: annual paid care hours by choice
         #----------------------------------------------------------------------
+        # Home-Based counts as market care for all users, including those
+        # with a zero price wedge (their hours count in sector-4 demand too)
         paid_care_types <- c('Low-Priced Center-Based', 'High-Priced Center-Based',
-                             'Paid Home-Based', 'Other Paid')
+                             'Home-Based', 'Other Paid')
 
         hours_annual_ei <- HOURS_ANNUAL
 
@@ -1487,10 +1494,30 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   acs_tables <- c('households', 'household_members', 'parent_units', 'children', 'tax_units',
                   'enrollment', 'enrollment_joint')
   for (table_name in acs_tables) {
+    # The joint enrollment table is written gzipped (it is large); read either form
     table_path <- file.path(estimation_info$paths$data, paste0('acs_', table_name, '_', calib_year, '.csv'))
+    if (!file.exists(table_path) && file.exists(paste0(table_path, '.gz'))) {
+      table_path <- paste0(table_path, '.gz')
+    }
     if (file.exists(table_path)) {
       processed_acs_2019[[table_name]] <- fread(table_path)
     }
+  }
+
+  # Calibration redesign pending (Nov 2026 change list, item 6). ACS
+  # processing now imputes ACTUAL care given observed employment only: the
+  # enrollment tables carry a single p_enrollment / p_joint column and
+  # p_employment is the observed-state indicator (the employment RF was
+  # removed). The alpha inversion below still expects care probabilities
+  # under every employment state (p_enrollment.<emp>, p_joint.<emp>) and RF
+  # employment probabilities, so it cannot run on these inputs.
+  if (!is.null(processed_acs_2019$enrollment) &&
+      !'p_enrollment.none' %in% names(processed_acs_2019$enrollment)) {
+    stop('run_calibration: ACS enrollment imputations no longer include counterfactual ',
+         'employment states (single p_enrollment / p_joint columns). The calibration ',
+         'redesign that replaces the counterfactual-employment alpha inversion is pending ',
+         '(model change list item 6). Next step: implement the redesigned calibration, or ',
+         'use a calibration interface (-C) built before this change.')
   }
 
 
