@@ -50,7 +50,8 @@ ECEC_HOURS_OUTCOME_LEVELS  <- c('none', 'pt', 'ft')
 
 build_ecec_features <- function(children, parent_units, households,
                                 household_members = NULL, enrollment = NULL,
-                                income_pctiles, source_label, is_nsece = FALSE) {
+                                income_pctiles, source_label, is_nsece = FALSE,
+                                pt_line = 35) {
 
   #----------------------------------------------------------------------------
   # Build one row per under-5 child in a parent unit with the imputation
@@ -62,14 +63,19 @@ build_ecec_features <- function(children, parent_units, households,
   # Params:
   #   - children (df): hh_id, child_id, parent_unit_id, child_weight, age, male
   #   - parent_units (df): hh_id, parent_unit_id, hhm_id1, hhm_id2, male1,
-  #     male2, hours1, hours2 (+ age1, age2 for ACS)
-  #   - households (df): hh_id, income, n_members, region
+  #     male2, hours1, hours2 (+ age1, age2 for ACS; caregiver_unit when
+  #     present: caregiver units are left out, 1b gives them the NSECE
+  #     no-parent care distribution)
+  #   - households (df): hh_id, income, n_members, region (+ gp, carried
+  #     through for the harness, not a production feature)
   #   - household_members (df): hh_id, hhm_id, age (NSECE parent ages)
   #   - enrollment (df): hh_id, child_id, ecec_choice, ecec_hours_choice
   #     (NSECE only; NULL for ACS)
   #   - income_pctiles (num vec): income percentile cutpoints
   #   - source_label (chr): 'NSECE' or 'ACS' (messages only)
   #   - is_nsece (logical): whether the source is NSECE
+  #   - pt_line (num): part-time/full-time line for caregiver and partner
+  #     employment: 35 for the ACS, NSECE_WORK_LINE[[survey year]] for NSECE
   #
   # Returns: (df) child-level feature table with columns hh_id,
   #   parent_unit_id, child_id, child_weight, family_id, m, child_rank,
@@ -106,12 +112,23 @@ build_ecec_features <- function(children, parent_units, households,
   pu <- pu %>%
     distinct(hh_id, parent_unit_id, .keep_all = TRUE)
 
-  # Keep children whose parent unit survives parent-unit filters (e.g. the
-  # ACS drops units with a parent under 18; calibration does the same join)
+  # Caregiver units (children with no parent in the household; v2-dev 1b)
+  # are not imputed by the chain
+  n_caregiver_unit <- 0L
+  if ('caregiver_unit' %in% names(parent_units)) {
+    cg_keys <- parent_units %>%
+      filter(caregiver_unit %in% 1L) %>%
+      distinct(hh_id, parent_unit_id)
+    n_caregiver_unit <- sum(paste(u5$hh_id, u5$parent_unit_id) %in% paste(cg_keys$hh_id, cg_keys$parent_unit_id))
+    pu <- pu %>% anti_join(cg_keys, by = c('hh_id', 'parent_unit_id'))
+  }
+
+  # Keep children whose parent unit survives parent-unit filters (and is not
+  # a caregiver unit; calibration does the same join)
   n_before <- nrow(u5)
   u5 <- u5 %>%
     semi_join(pu, by = c('hh_id', 'parent_unit_id'))
-  n_no_unit <- n_before - nrow(u5)
+  n_no_unit <- n_before - nrow(u5) - n_caregiver_unit
 
   # Family structure: count, within-unit rank, sibling ages (real family)
   u5 <- u5 %>%
@@ -141,22 +158,22 @@ build_ecec_features <- function(children, parent_units, households,
   # Parent and household features
   feats <- u5 %>%
     left_join(pu, by = c('hh_id', 'parent_unit_id')) %>%
-    left_join(households %>% select(hh_id, income, n_members, region), by = 'hh_id') %>%
+    left_join(households %>% select(hh_id, income, n_members, region, any_of('gp')), by = 'hh_id') %>%
     mutate(
-      income_pctile = cut(income, c(-Inf, income_pctiles, Inf), labels = 1:100) %>%
-        as.character() %>% as.integer(),
+      # Tied incomes take the middle percentile of the span they cover
+      income_pctile = assign_income_pctile(income, income_pctiles),
       region = factor(as.character(region), levels = ECEC_REGION_LEVELS),
 
       has_partner       = as.integer(!is.na(hhm_id2)),
-      primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2),
+      primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2, hours1, hours2),
       hours_pc          = if_else(primary_caregiver == 1L, hours1, hours2),
       hours_partner     = if_else(primary_caregiver == 1L, hours2, hours1),
       male_pc           = if_else(primary_caregiver == 1L, male1, male2),
 
-      employment_choice_pc = factor(as.character(derive_employment_choice(hours_pc)),
+      employment_choice_pc = factor(as.character(derive_employment_choice(hours_pc, pt_line)),
                                     levels = ECEC_EMPLOYMENT_LEVELS),
       partner_employment = factor(
-        if_else(has_partner == 1L, as.character(derive_employment_choice(hours_partner)), 'no_partner'),
+        if_else(has_partner == 1L, as.character(derive_employment_choice(hours_partner, pt_line)), 'no_partner'),
         levels = ECEC_PARTNER_EMP_LEVELS
       ),
 
@@ -201,13 +218,13 @@ build_ecec_features <- function(children, parent_units, households,
   feats <- feats %>%
     mutate(complete_features = complete.cases(across(all_of(feature_cols)))) %>%
     select(hh_id, parent_unit_id, child_id, child_weight, family_id, m, child_rank,
-           complete_features, all_of(feature_cols), any_of(specs$sibling_age_features),
+           complete_features, all_of(feature_cols), any_of(specs$sibling_age_features), any_of('gp'),
            any_of(c('ecec_type', 'ecec_hours')))
 
   cat(sprintf('  %s ECEC features: %d under-5 children in %d parent units',
               source_label, nrow(feats), n_distinct(feats$family_id)),
-      sprintf('(excluded: %d zero-parent, %d without a valid parent unit; %d with incomplete features)\n',
-              n_zero_parent, n_no_unit, sum(!feats$complete_features)))
+      sprintf('(excluded: %d zero-parent, %d in caregiver units, %d without a valid parent unit; %d with incomplete features)\n',
+              n_zero_parent, n_caregiver_unit, n_no_unit, sum(!feats$complete_features)))
 
   feats
 }

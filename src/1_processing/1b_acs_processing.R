@@ -1169,7 +1169,10 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       enrollment        = processed_nsece_hh$enrollment,
       income_pctiles    = nsece_income_pctiles,
       source_label      = 'NSECE',
-      is_nsece          = TRUE
+      is_nsece          = TRUE,
+      # NSECE hours run lower than the ACS: per-survey line (26 in 2019,
+      # 28 in 2024) for caregivers and partners alike
+      pt_line           = NSECE_WORK_LINE[[as.character(nsece_year)]]
     )
     nsece_pair_features <- build_ecec_pairs(nsece_child_features)
     training <- prepare_ecec_training_data(nsece_child_features, nsece_pair_features)
