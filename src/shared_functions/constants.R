@@ -38,7 +38,7 @@ HOURS_ANNUAL <- c(
 # Sector mapping (ecec_type -> sector_id)
 SECTOR_MAPPING <- tibble(
   ecec_type = c('Unpaid Center-Based', 'Low-Priced Center-Based',
-                'High-Priced Center-Based', 'Paid Home-Based'),
+                'High-Priced Center-Based', 'Home-Based'),
   sector_id = c(1, 2, 3, 4)
 )
 
@@ -220,8 +220,8 @@ EMPLOYMENT_TARGETING_GROUPS <- c('F_u25', 'M_u25', 'F_25_35', 'M_25_35',
 # Parent Unit Types
 #
 # Parent units are split by number of children only:
-#   - c1: 1 child (45 choices)
-#   - c2plus: 2+ children (675 choices, uses 2-child model)
+#   - c1: 1 child (39 choices)
+#   - c2plus: 2+ children (507 choices, uses 2-child model)
 #
 # The p1/p2 (single vs married parent) distinction was removed as all
 # parameters were identical across n_parents. The n_children distinction
@@ -233,7 +233,7 @@ EMPLOYMENT_TARGETING_GROUPS <- c('F_u25', 'M_u25', 'F_25_35', 'M_25_35',
 # Names for the 2 parent unit types (used as list names)
 PARENT_UNIT_NAMES <- c('c1', 'c2plus')
 
-# Effective n_children for choice set size (1 -> 45 choices, 2 -> 675 choices)
+# Effective n_children for choice set size (1 -> 39 choices, 2 -> 507 choices)
 # 2+ children are treated as 2 for the choice set
 PARENT_UNIT_N_CHILDREN <- c(1, 2)
 

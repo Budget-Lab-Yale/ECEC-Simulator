@@ -58,6 +58,8 @@ CARE_TYPE_MAP <- c(
   'High-Priced Center-Based'  = 'Center-Based',
   'Low-Priced Center-Based'   = 'Center-Based',
   'Unpaid Center-Based'       = 'Center-Based',
+  'Home-Based'                = 'Home-Based',
+  # Pre-merge labels (outputs from runs before Paid/Unpaid Home-Based merged)
   'Paid Home-Based'           = 'Home-Based',
   'Unpaid Home-Based'         = 'Home-Based',
   'Other Paid'                = 'Other',
@@ -1857,7 +1859,7 @@ REPORT_SCENARIOS <- report_label(SCENARIO_LABELS[ALL_SCENARIOS])
 REPORT_POLICIES  <- REPORT_SCENARIOS[-1]
 EDUC_SHORT  <- c('Bachelor\'s Degree or Higher' = 'BA+', 'No Bachelor\'s Degree' = 'No BA')
 PRICE_SHORT <- c('high_center' = 'High-Priced Center-Based', 'low_center' = 'Low-Priced Center-Based',
-                 'home_based' = 'Paid Home-Based')
+                 'home_based' = 'Home-Based')
 
 write_sheet <- function(df, sheet) {
   path <- file.path(DATA_DIR, paste0(sheet, '.csv'))

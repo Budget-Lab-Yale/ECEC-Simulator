@@ -125,7 +125,8 @@
 
 \begin{itemize}
   \item When a family did not know or declined to report what it pays for care, the published model treated the care as free.
-  \item The cost is now recorded as missing. The arrangement receives no care type, so the care forest does not train on it.
+  \item The cost is now recorded as missing. The arrangement receives no care type, so the care model does not train on it.
+  \item Home-based care is the exception. A home-based arrangement with an unknown cost stays home-based care, and it stays out of every price calculation.
 \end{itemize}
 
 \subsection{The Price Cut}
@@ -153,6 +154,8 @@
 \subsection{The Home-Based Price}
 
 \begin{itemize}
+  \item The published model divided home-based care into a paid sector and an unpaid sector. Paid and unpaid home-based care now form one sector, so each child has 13 care choices instead of 15.
+  \item A family's \emph{price wedge} is the price it pays relative to the sector price. A family that pays nothing for home-based care has a price wedge of 0, so its care costs nothing at any home-based price. The home-based price comes from paying families only.
   \item The published model calculated the home-based price as the average of each family's hourly price. A small number of short arrangements with very high hourly prices raise that average.
   \item The price is now a \emph{ratio of totals}:
 \end{itemize}
@@ -290,6 +293,7 @@
 \end{equation*}
 \begin{itemize}
   \item Because each arrangement receives hours that another family actually reported, the distribution of hours keeps the spread observed in the data.
+  \item Filled hours decide the care type. They stay out of every price calculation: the price cut, the home-based price, the base price of other paid care, and the price-wedge forests. Filled hours place paid center care on the correct side of the price cut for only about 70 percent of arrangements, too few to set a price.
 \end{itemize}
 
 \subsection{Recoding 2019 Care Types}

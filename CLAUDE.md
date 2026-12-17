@@ -103,8 +103,8 @@ docs/                         # Documentation & memos
 
 ### Parent Unit Classification
 Parent units are split 2 ways by number of children:
-- `c1`: 1-child families (45 choices)
-- `c2plus`: 2+ child families (675 choices, uses 2-child choice set)
+- `c1`: 1-child families (39 choices)
+- `c2plus`: 2+ child families (507 choices, uses 2-child choice set)
 
 ### Policy Functions
 Policies are pluggable R functions. See existing files for full signatures:

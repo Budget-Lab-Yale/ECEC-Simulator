@@ -484,7 +484,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         }
 
         # Working choices mask
-        n_children_ei <- if (n_choices_ei == 45) 1 else 2
+        n_children_ei <- if (n_choices_ei == N_CHOICES_1_CHILD) 1 else 2
         working_choices_ei <- get_working_choice_mask(n_children_ei)
 
         #----------------------------------------------------------------------
@@ -513,7 +513,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         # Build hours_paid_matrix: annual paid care hours by choice
         #----------------------------------------------------------------------
         paid_care_types <- c('Low-Priced Center-Based', 'High-Priced Center-Based',
-                             'Paid Home-Based', 'Other Paid')
+                             'Home-Based', 'Other Paid')
 
         hours_annual_ei <- HOURS_ANNUAL
 
@@ -1529,12 +1529,12 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     supply_params_yaml$labor_requirements$low_price_center_based$ba,
     supply_params_yaml$labor_requirements$high_price_center_based$no_ba,
     supply_params_yaml$labor_requirements$high_price_center_based$ba,
-    supply_params_yaml$labor_requirements$paid_home_based$no_ba,
-    supply_params_yaml$labor_requirements$paid_home_based$ba
+    supply_params_yaml$labor_requirements$home_based$no_ba,
+    supply_params_yaml$labor_requirements$home_based$ba
   ), nrow = 4, byrow = TRUE)
 
   # Labor cost multipliers (absent in supply files before 2026-11-23 -> 1)
-  sector_keys <- c('unpaid_center_based', 'low_price_center_based', 'high_price_center_based', 'paid_home_based')
+  sector_keys <- c('unpaid_center_based', 'low_price_center_based', 'high_price_center_based', 'home_based')
   M <- NULL
   if (!is.null(supply_params_yaml$labor_cost_multipliers)) {
     M <- do.call(rbind, lapply(sector_keys, function(s) {
@@ -1549,7 +1549,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     0,  # Unpaid center (free)
     supply_params_yaml$per_unit_residual$low_price_center_based,
     supply_params_yaml$per_unit_residual$high_price_center_based,
-    supply_params_yaml$per_unit_residual$paid_home_based
+    supply_params_yaml$per_unit_residual$home_based
   )
 
   supply_prices <- unit_costs + delta_0

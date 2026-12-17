@@ -15,7 +15,7 @@ The checks that produced the numbers are in [`src/misc/nsece_2024_checks/`](../s
 
 ## Supply-side terms
 
-Sectors. The supply side has four sectors, which are kinds of provider the model prices on their own: Unpaid Center-Based (families pay nothing), Low-Priced Center-Based, High-Priced Center-Based, and Paid Home-Based. Low and High split at the median posted price of the age group, weighted by FTE enrollment. Each sector has a price, a staff count per child-hour, and a non-labor residual, which is price minus labor cost. Parent care, other paid care, and other unpaid care are not supply-side sectors.
+Sectors. The supply side has four sectors, which are kinds of provider the model prices on their own: Unpaid Center-Based (families pay nothing), Low-Priced Center-Based, High-Priced Center-Based, and Home-Based. Home-Based holds paid and unpaid home-based care: families that pay nothing have a price wedge of 0, and the sector price comes from paying families (merged 2026-12-17, as on Harris Eppsteiner's branch `rf_calib_revisions`, YAML key `home_based`). Low and High split at the median posted price of the age group, weighted by FTE enrollment. Each sector has a price, a staff count per child-hour, and a non-labor residual, which is price minus labor cost. Parent care, other paid care, and other unpaid care are not supply-side sectors.
 
 `L_0`. `L_0` is the care workforce at the base year, by staff type (no BA, BA). `1a` builds it from the provider side (Open item 1):
 - `L_0[type]` is the sum over the four sectors of `L_req[sector, type]` times `child-hours[sector]`.
@@ -132,12 +132,14 @@ Definitions (2024 workforce questionnaire, section B, and user guide pp. WF-95 t
 ## Unchanged (verified codes match)
 `METH_CASEID`, `METH_WEIGHT`, `HHCOMP_MEMBERS`, `HHCOMP_NUMMOTHER/NUMFATHER`, `REGION` (1–4), `RSPOUSEPARTNER_LOOP` (−1 / −2 / HHM index), `HHC_GENDER` (1/2/−1), `PARCH` (adds −2 not-asked, code keeps ==1), `TYPEOFCARE_AGG` (1–8), `CARELOC`, `REGCARE`, `HEADSTART`, `PUBPREK`, `CHILDREN`, `PRIORREL` (2019 code 2 gone), `SUBSIDY`, `WEEKLY_PAYMENT_TC` (0 = free), `HRS_WEEK_PROVY_X` (same provider-then-child order), `HB` `METH_SAMPLE_SOURCE` (1 unlisted / 2 listed), `PRGM_PAID`, `CAREER_EDUC`, `ENRL_TOTAL`, `WF` `WORK_FT`, `WORK_ROLE`, `CHAR_EDUC`, `WORK_WAGE_IMP`, `CB` `WEIGHT_CLSM`.
 
-## Care types (the 15 options)
+## Care types (the 13 options)
 
 The household classification (`1a`, provider-level `ecec_choice`, then primary care per child) uses only
 `TYPEOFCARE_AGG` (1–3 individual, 4 center/HS/pre-K, 5 other org., 6 K-8, 7 irregular, 8 unknown),
 `CARELOC`, `PRIORREL`, `REGCARE`, `WEEKLY_PAYMENT_TC`, and `HRS_WEEK_PROV`. All six have the same
 categories and reserve codes in 2024, so the type logic carries over unchanged once loop sizes are fixed.
+
+Paid and unpaid home-based care are one type, Home-Based, since 2026-12-17, so the model has 7 care types and 13 options with hours. The table below predates the merge: its two home-based rows now add to one.
 
 Primary care of children under 5 in each year, from the `1a` of 2026-10-29 (child weights, the low/high cutoff is $4.75 in 2019 and $6.86 in 2024, runs `19_new` and `24_new`):
 
@@ -200,9 +202,11 @@ The model pairs the 2024 NSECE with the 2024 ACS. `NSECE_ACS_YEAR_PAIRS` maps 20
 
 Decided by Anna on 2026-11-09. `1b` counts a parent as working if at work in the reference week, civilian or armed forces (`EMPSTATD` 10 or 14). `main` counts armed forces at work (14) as not working. They are 1.0% of parents of children under 5 in the 2019, 2023, and 2024 ACS (weighted). The share of these parents at work goes from 74.5% to 75.5% in 2019 and from 75.7% to 76.8% in 2024 (2026-11-09, `newitems1109/af.R` on Bouchet). The NSECE work item, D1a, tells respondents to include work in the military. Parents with a job but not at work (12, 2.2%–2.3%, 15, under 0.01%) stay not working, as in the NSECE, where D1a counts only paid work last week (1.6% of NSECE parents in 2019 and 0.8% in 2024 did no paid work last week but have a job). Students have no ACS employment status: a student with a job is at work, and a parent who only attends school or training gets zero NSECE work hours. The check `11_acs_mother_at_work.R` still uses `EMPSTATD == 10`.
 
-### Don't-know cost → missing, for every care type
+### Don't-know cost → missing, for every care type except Home-Based
 
 `is_paid` is `paid_calc == 1`, so a don't-know cost (−1, which the status helper labels MISS and prices NA) stays NA: the arrangement gets no category, and the child is classified by its other arrangements or is NA. The rule applies to both years. On `main`, the `is_paid` test turns NA into "unpaid", so a don't-know provider of any type lands in an unpaid category.
+
+Home-Based is the exception (decision D7, 2026-12-17). Since paid and unpaid home-based care merged into one Home-Based type, a home-based arrangement with a don't-know cost stays Home-Based (about 21 to 22 arrangements per survey year, about 0.1 million children weighted, about 10% of home-based arrangements). Its cost status is not OK, so it stays out of the Home-Based supply price and the price-wedge forest. The counts below were measured before the merge, when these arrangements had no category.
 
 Measured on 2026-10-28 (`1a` with the `main` rule and this rule, children under 5, child weights): the change moves 2.3 points of 2019 children into no category (4.03% to 6.31%) and 2.7 points of 2024 children (1.18% to 3.87%). Unpaid Center-Based falls from 7.10% to 5.64% in 2019 and from 6.78% to 5.45% in 2024. Other Unpaid falls 0.9 and 1.1 points, and Unpaid Home-Based 0.4 and 0.3 points. Children with no category are left out of the care-choice forest's training data. Among children with a category, Unpaid Center-Based falls 1.4 points in 2019 (7.40% to 6.02%) and 1.2 points in 2024 (6.86% to 5.67%), and Parent Only rises 1.7 and 1.2 points. Regular center arrangements, children under 5:
 
@@ -295,7 +299,7 @@ Weighted staff (runs of 2026-11-18): admin centers add 13,340 FTE staff in 2019 
 Decided on 2026-11-16 (`docs/nsece_2024/decisions.md` decision 7) and agreed at the 2026-11-18 meeting: the model keeps one wage pair for all centers and accepts the negative residual. Wage differences between sectors pass through to prices one for one.
 
 The 2024 Low-priced residual is −$0.45 per child-hour (runs of 2026-11-18) because labor cost uses one wage pair for all centers ($16.80 no-BA, $24.22 BA), while Low-priced centers pay less ($14.25 and $20.40). At their own pair the residual is +$0.27. In 2019 it is +$0.18 at the all-center pair and +$0.61 at its own pair. It is the only negative residual.
-- The wage pair is the weighted mean wage of workforce-survey teachers and assistants. The workforce survey covers classroom staff of interviewed centers only, so it has no home-based wages. Paid Home-Based uses the same pair.
+- The wage pair is the weighted mean wage of workforce-survey teachers and assistants. The workforce survey covers classroom staff of interviewed centers only, so it has no home-based wages. Home-Based uses the same pair.
 - The simulation sets the supplier price as labor cost plus the residual (`P_supply − c(Qd) = delta_0 × cpi_factor`, `3c_run_scenario.R`). With a negative residual, Low-priced labor cost exceeds its price (111% in the 2026-10-29 runs). A 10% wage change then moves that price by 11%.
 
 Sector wage cells (teachers and assistants with known education and a wage, admin centers dropped, unweighted counts of workers, weighted mean hourly wages):
@@ -390,44 +394,78 @@ Measured on 2026-10-28 on the code of `7b12f29`: `09_definition_checks.py` on th
 
 ### Fill rule
 
-Every fill follows the Affordability-Index fill rule (its D180, 2026-12-03).
+Every fill follows the fill-test rule of 2026-12-17 (fill-tests skill, which tightens the Affordability-Index rule D180). The scripts are in `src/fill_tests/`: `fill_test_scoring.R` is the shared scorer, `fill_test_lib.R` holds the folds and fitters, and `t_<fill>.R` is one test.
 
-1. Each fill scores a simple rule (a mean, a flat share, or one constant) against donors, regressions, a random forest, and cell means.
-2. Scores are out of sample only: masked records, or 5 folds repeated 3 times with seed 76. The measures are weighted mean absolute error, bias, and root mean squared error, plus the bias in the shares the model uses. Intervals come from 500 bootstrap draws of the held-out records, by household or provider, with seed 20261203.
-3. A finer method replaces the simple rule only if it cuts the out-of-sample error by 5 percent or more, removes a bias larger than the noise, or has a 95 percent interval that does not overlap the simple rule's interval. A tie or noisy evidence keeps the simple rule.
-4. Each fill keeps one rule, with no switches or variants.
+1. Each fill compares its current rule with 4 to 6 alternatives, listed from simplest to most complex.
+2. The scores are out of sample. The tests use 5 folds repeated 3 times with seed 76, and each fold holds whole households, centers, or providers. Every aggregate that a rule uses is computed again without the held-out records. Forest settings that are not published are tuned inside the training folds only (minimum node size 5, 10, or 25, by 3 inner folds).
+3. Every method is scored on the same eligible rows. A method that leaves an eligible row empty cannot win.
+4. The intervals come from one paired bootstrap of the held-out records by household, center, or provider (seed 20261203). The number of draws gives at least 25 draws in each adjusted tail.
+5. An alternative replaces the current rule only if (a) the upper bound of its loss minus 0.95 times the current loss is below 0, or (b) the current rule's bias interval excludes 0, the alternative's squared bias is lower, and its loss is not more than 2% higher. Each bound is one-sided at 1 − 0.05/(2k), where k is the number of alternatives. Among the alternatives that qualify, the simplest one wins if the data cannot rank it below the leader. Noisy or inconclusive evidence keeps the current rule.
+6. Where the filled values feed a total, each fold also rebuilds that total, and a rule with a worse total does not win.
+7. A sensitivity check reweights the held-out records to resemble the records that the fill really fills, and reports the overlap and the effective sample size.
+8. Each fill keeps one rule, with no switches or variants.
+
+Tests planned on 2026-12-17, before any scores. Each test runs on both survey years where the fill runs in both. The current rule is in bold. The loss is the mean absolute error unless the table says otherwise.
+
+| Fill | Masked truth | Loss and weight | Alternatives, simplest first |
+|---|---|---|---|
+| Parent work hours, missing | Reported weekly hours of parents who worked last week | Hours; household weight | Weighted mean; earner x pay-band cell mean; weighted regression; **forest mean**; tuned forest; average of regression and forest |
+| Parent sex, unknown | Parent 1's sex in couples where one parent is the respondent | Error rate; household weight | Parent with fewer work hours is the mother; younger parent is the mother; logistic regression; **forest**; tuned forest; majority of the hours rule, the age rule, and the logistic regression |
+| Home-based owner hours | Reported owner hours, listed providers | Hours; provider weight; total check | Weighted mean; regression on 5 core items; **regression on 26 items**; tuned forest; average of regression and forest |
+| Home-based helper hours | Reported helper hours, listed providers with helpers | Hours; provider weight x helpers; total check | Same as owner hours, with the owner's hours added |
+| Center full-time share, unknown (2024) | Known share at one age, and all ages of a center masked together | Percentage points; center weight x enrollment | Enrollment-weighted mean; center's other ages, else mean; regression without other ages; **regression with other ages**; tuned forest; average |
+| Enrolled cells with no price | Low or High sector of priced paying cells, one cell masked and whole center masked | Squared error (shares); center weight x FTE; Low-total check | Weighted Low share; Low share by age bin; center's other cells, else age-bin share; **center's other cells, else forest**; logistic regression; tuned forest |
+| 2024 enrollment, whole center unknown | Total children 0-5 of interviewed centers | Children; center weight; total check | Weighted mean; median; auspice cell mean; log regression without smearing; **log regression with Duan smearing**; tuned forest |
+| 2024 enrollment age split | Age shares of responding centers | Share points; center weight | Overall mean shares; **auspice mean shares**; tuned forest by age |
+| Admin center full-time share (2024) | Child-weighted full-time share of interviewed centers | Share; center weight x children | Weighted mean; offering rule 1 / 0 / 0.5; offering cell means; weighted regression; **forest**; average |
+| Admin center Low/High split | Low share of interviewed paying public-school centers | Squared error (shares); center weight x FTE | All paying centers' Low share; **paying public-school share**; logistic regression; tuned forest |
+| Admin center staff counts (2024) | Staff per child of admin centers with counts from records | Log staff per child; center weight; total check; reweighted to look like NORC-imputed centers | Weighted mean ratio; log-size regression; weighted regression on all items; **forest (500 trees, half the items, node 5)**; average |
+| Admin center staff BA share | BA share of interviewed public-school centers | Share; worker weight | All interviewed centers; **public-school centers with the same payment status**; size-band cells; weighted regression |
+| Usual-week hours, 0-hour regular arrangements | Reported hours of regular arrangements | Hours; child weight; checks of the share at 20+ hours and of the hourly price | Type x payment cell mean; type x payment donor draw; weighted regression; forest mean; **PMM on forest**; average |
+| Censored posted rates | Uncensored rates censored by the real pattern | Log price; center weight | Cap value; **lognormal tail mean**; empirical tail of the body beyond the cut; gamma tail |
+| 2019 censored-rate side | Low or high side of 2024 censored cells | Error rate; center weight | Always low; **logistic regression**; tuned forest |
+| 2019 C17 recode | 2024 C17-moved children among eligible children | Squared error; child weight; moved-share check | Hours x payment cells; **calibrated logit**; plain logit; tuned forest |
+| Care mix, children with no parent | Care type and hours group of held-out no-parent children | Share error; child weight | Pooled shares; shares by age; **shares by caregiver work**; shares by caregiver work and age |
+| ACS caregiver, children with no parent | Grandparent who reports being caregiver (GCRESPON) | Error rate; person weight | **Householder**; cell average; logistic regression; tuned forest |
+| Hours and weeks in choices not made (`1b`) | Hours and weeks of units observed in each work state | Hours, weeks; person weight; reweighted to look like units not in that state | State weighted mean; sex x youngest-child cell mean; weighted regression; **forest (1,000 trees, all items, node 5)**; average |
 
 Fills with no true value to score against keep their simple rule: the price wedge for units with no child age (1.0, Harris Eppsteiner's area), caregiver units' own work held at the observed choice, John Iselin's reference-period scalars (his method), the Tax-Data lookup for donors missing from his pool (exact), and the free flag on 2019 FAMPAY = 3 (a definition).
 
 ### Fill methods
 
-Out-of-sample error from the fill tests of 2026-12-08, 2019 / 2024 where both years were tested (Bouchet scratch `fill1208/`).
+Results of the tests planned above, run on 2026-12-17 under the fill rule (Bouchet scratch `20261217-filltest/results/`, one CSV per test). Values are 2019 / 2024. Scored units are unweighted counts of the clusters the bootstrap resamples. Losses are weighted as the plan table says. The best alternative is the one with the lowest loss, so its change is selected and optimistic. A negative change is a cut in loss.
 
-| Fill | Method | Out-of-sample error |
-|---|---|---|
-| Parent work hours, missing | Forest mean | 9.8 / 10.2 hours |
-| Parent sex, unknown | Forest, more likely parent | error rate 0.16 / 0.18 |
-| Home-based owner and helper hours | Weighted regression | |
-| Center full-time share, unknown (2024) | Regression with the center's other ages | 9.6 points |
-| Enrolled cells with no price | Center's other priced cells, else forest | |
-| 2024 enrollment, whole center unknown (55 centers) | Log regression, Duan smearing | 33.5 children |
-| 2024 enrollment, some ages unknown (145 records) | 0 (NORC total matches) | |
-| Admin center full-time share (2024) | Forest | 0.188 |
-| Hours and weeks in choices not made | Forest by state, observed choice keeps its own | annual hours 245 / 235 |
-| Admin center Low/High split | Interviewed paying public-school share | |
-| Admin center staff counts | Forest | |
-| Admin center staff BA share | Interviewed public-school share | |
-| Usual-week hours for 0-hour regular arrangements | PMM on a forest | |
-| Censored posted rates | Lognormal tail mean | |
-| Weekly rates over $2,000 | Missing | |
-| 2019 C17 recode | Calibrated logit draw | |
-| Care mix, children with no parent | Cell shares | |
-| ACS caregiver, children with no parent | Householder rule | |
-| NSECE caregiver picker | Respondent | |
-| Wages for non-working parents | Heckman with noise | |
-| Income percentile for tied incomes | Middle of the tie's span | |
+| Fill | Current rule | Scored units | Current loss | Best alternative, change | Result |
+|---|---|---|---|---|---|
+| Parent work hours, missing | Forest mean | 6,342 / 5,125 households | MAE 9.8 / 10.2 hours | Average of regression and forest, −0.6% / −1.2% | Kept: no alternative qualifies |
+| Parent sex, unknown | Forest | 4,640 / 4,065 households | Error rate 0.166 / 0.178 | Tuned forest, −1.1% / −0.9% | Kept: no alternative qualifies |
+| Usual-week hours, 0-hour regular arrangements | PMM on a forest | 310 / 1,296 households | MAE 12.7 / 11.9 hours | Forest mean, −28% / −26% | Kept: fails the 20+ hours share check |
+| Home-based owner hours | Regression on 26 items | 3,767 / 3,368 providers | MAE 7.6 / 7.4 hours | Tuned forest −5.9% / average −2.1% | Kept: no alternative qualifies |
+| Home-based helper hours | Regression on 26 items | 1,575 / 1,633 providers | MAE 9.0 / 9.9 hours | Average, −4.1% / −0.4% | Kept: no alternative qualifies |
+| Center full-time share, unknown (2024) | Regression with the center's other ages | 5,987 centers | MAE 9.6 points (one age masked), 23.5 points (whole center masked) | Center's other ages −12% (one age only); regression without other ages −7.7% (whole center only) | Kept: no alternative qualifies in both designs |
+| Enrolled cells with no price | Center's other cells, else forest | 4,106 / 4,004 centers | MSE 0.073 / 0.085 (one cell), 0.182 / 0.189 (whole center) | Other cells else age bin, +6.1% / +3.1% (one cell) | Kept: no alternative qualifies |
+| 2024 enrollment, whole center unknown | Log regression, Duan smearing | 6,087 centers | MAE 33.5 children | Log regression without smearing, −4.7% | Kept: no alternative qualifies |
+| 2024 enrollment age split | Auspice mean shares | 5,891 centers | MAE 10.2 points | Tuned forest, −6.2% | Kept: no alternative qualifies |
+| Admin center full-time share (2024) | Forest | 5,987 centers | MAE 0.188 | Average, −0.8% | Kept: no alternative qualifies |
+| Admin center Low/High split | Paying public-school share | 138 / 108 centers | MSE 0.126 / 0.245 | Tuned forest, +8.6% / −5.4% | Kept: no alternative qualifies |
+| Admin center staff counts (2024) | Forest | 518 centers | MAE 0.418 log points of staff per child | Average of forest and regression, −0.7% | Kept: no alternative qualifies |
+| Admin center staff BA share | Public-school centers, same payment status | 442 / 364 centers | MAE 0.481 / 0.463 | Weighted regression, −10% / −12% | Kept: no alternative qualifies |
+| Censored posted rates | Lognormal tail mean | 610 / 652 centers | MAE 0.323 / 0.217 log points | Gamma tail, −6.1% / +5.8% | Kept: gamma qualifies in 2019 only |
+| 2019 censored-rate side, scored on 2024 cells | Logistic regression | 569 centers | Error rate 0.118 | Tuned forest, −3.0% | Kept: no alternative qualifies |
+| 2019 C17 recode, scored on 2024 | Calibrated logit | 255 households | MSE 0.276 | Tuned forest, −6.3% | Kept: no alternative qualifies |
+| Care mix, children with no parent | Shares by caregiver work | 198 / 65 households | MSE 0.055 / 0.080 | Pooled shares, +1.3% / −2.7% | Kept: no alternative qualifies |
+| ACS caregiver, children with no parent | Householder | 5,389 / 4,412 households | Wrong pick 7.1% / 9.9% | Logistic regression −2.7% (2019), tuned forest −11% (2024) | Kept: winner differs by year, and the sensitivity check picks other rules |
+| Hours and weeks in choices not made (`1b`) | Forest by state | 42,926 / 41,116 households (part-time), 130,754 / 133,994 (full-time) | MAE, part-time: 4.7 / 4.7 hours, 8.1 / 7.9 weeks. Full-time: 3.2 / 3.0 hours, 2.0 / 1.8 weeks | Average of regression and forest: +14% / +15% (part-time hours), +14% / +15% (part-time weeks), +10% / +9% (full-time hours), +40% / +43% (full-time weeks) | Kept: the forest wins all eight tests, and no alternative qualifies |
 
-Wages for non-working parents stay open: a holdout of working parents cannot test selection.
+Notes on the results:
+- Usual-week hours. The plan sets the share of arrangements at 20+ hours as a required check. That share is weighted by child weight and covers regular arrangements of typical-week households with reported hours. The forest mean puts 13.4 / 13.1 percentage points too many of them at 20+ hours, against +0.5 / −0.6 points for PMM. The forest mean predicts near the middle of the hours, so it has a lower MAE but the wrong share above 20 hours. The same test answers D14: with PMM hours, paid center arrangements land on the right side of the Low/High cut 69% / 71% of the time (child-weighted), and their hourly price is off by 0.51 / 0.56 log points (MAE). The Home-Based ratio-of-totals price is 4.7% too low in 2024. So filled rows (`hours_imputed`) stay out of every price statistic: the cut, the Home-Based supply price, the Other Paid base price, and the price-wedge forests.
+- Center full-time share. The rule needs an alternative to qualify under every masking design. Only the center's other ages qualifies with one age masked, and only the regression without other ages qualifies with the whole center masked. The 2019 build reads and harmonizes the 2024 center file to fit its censored-side model, so the 2019 test is the 2024 test: rows, folds, predictions, and weights are identical. The same holds for the two enrollment fills.
+- ACS caregiver. Each method picks one adult per household, so each hit is 0 or 1, and the loss is the share of households with a known caregiver where the method picks the wrong adult. A wrong pick is both a missed caregiver and a wrong person named. Every masked truth is 1, so the bias equals minus the loss, and the bias route tests the same measure a second time. The 2019 logit qualified only by that route (7.13% to 6.94%, a cut of 0.2 percentage points or 2.7%). The fill has one rule for both years, and no alternative wins in both. The sensitivity check, weighted to resemble households with no caregiver report, picks the cell rule (2019) and the logit (2024), not the forest.
+- Censored posted rates. In 2019 the gamma tail qualifies by the bias route only: the lognormal tail mean is 0.100 log points too low, the gamma tail 0.078 too low, and the upper bound of the 5% cut contrast is just above 0 (0.0013). In 2024 the gamma tail has a 5.8% higher loss and does not qualify. The fill has one rule for both years, so the lognormal tail mean stays. The 2019 test masks cells beyond artificial cuts that copy the real censored share at each age, and it uses the true side of each cell.
+- Admin center staff counts. No alternative qualifies, but every method, the forest included, overstates staff per child on held-out centers (mean error +0.13 to +0.17 log points). Rebuilt over each fold, the forest's total staff is 5.9% too high, against 0.4% too low for both regressions. This is a finding about the current rule, not a reason to switch under the fill rule.
+- Hours and weeks in choices not made. The forest has the lowest loss in all eight tests, 9 to 43 percent below the next method, so no alternative qualifies. The sensitivity check reweights the held-out units to resemble the units not observed in each work state (overlap 0.9996, effective sample share 0.43) and picks the forest too. The full-time tests ran with 16 threads (Bouchet scratch `20261217-filltest/results_mt/`), with the same seeds as the 1-thread runs.
+
+Other fills, not in the plan: weekly rates over $2,000 stay missing, the NSECE caregiver picker is the respondent, and an income percentile for tied incomes is the middle of the tie's span. Wages for non-working parents (Heckman with noise) stay open: a holdout of working parents cannot test selection.
 
 Parent sex: the forest trains on couples in which one parent is the respondent and predicts for couples in which neither is (124 couples in 2019, 128 in 2024). Check of 2026-12-09 (Bouchet scratch `sexshift1209/`, 5 folds, seed 76, 500 bootstrap draws):
 - The target couples are younger, work less, and have lower incomes. In 2019 no target couple has a reported wage. A classifier tells the two groups apart with an out-of-sample AUC of 0.92 (2019) and 0.71 (2024).
@@ -447,7 +485,7 @@ Forests that are in the published model (care, employment, and price wedge) keep
 | Admin staff counts (`1a`, seed 1117) | 500 | half | 5 |
 | Hours and weeks in choices not made (`1b`, seed base + 1213) | 1,000 | all | 5 |
 | Other fill forests (`1a`, seeds base + 1208 to 1212) | 500 | ranger default | 10 |
-| Price wedge (Harris Eppsteiner's) | 500 | 4 (published) | 10 (published) |
+| Price wedge (Harris Eppsteiner's). Training rows exclude filled usual-week hours (`hours_imputed`, D14). Home-Based keeps unpaid users at a wedge of 0 | 500 | 4 (published) | 10 (published) |
 
 The settings test favored larger nodes for the care forests (square-root predictors, minimum node size 8,000, 4,000 for one child with two parents) and the employment forest (all 11 predictors, minimum node size 100). Those settings spread the care forests' probabilities more evenly across choices, which made families respond more to large price cuts, so they were not adopted. The price wedge forests' result (pinball loss down 25% to 45% at square-root predictors and a minimum node size of 8,000 to 16,000) went to Harris.
 

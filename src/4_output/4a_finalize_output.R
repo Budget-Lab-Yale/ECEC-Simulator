@@ -376,7 +376,7 @@ finalize_simulation <- function(sim_ctx) {
           ecec_choice == 'Parent Only' ~ 'Parent-Only',
           ecec_choice %in% c('High-Priced Center-Based', 'Low-Priced Center-Based',
                              'Unpaid Center-Based') ~ 'Center-Based',
-          ecec_choice %in% c('Paid Home-Based', 'Unpaid Home-Based') ~ 'Home-Based',
+          ecec_choice %in% c('Home-Based', 'Paid Home-Based', 'Unpaid Home-Based') ~ 'Home-Based',
           TRUE ~ 'Other'
         )
       ) %>%
@@ -1657,7 +1657,7 @@ finalize_simulation <- function(sim_ctx) {
     baseline_info <- get_scenario_info(baseline_id)
 
     cat('\n--- EQUILIBRIUM PRICES BY SCENARIO ---\n')
-    cat('Sectors: [Unpaid CB, Low-Priced CB, High-Priced CB, Paid HB]\n\n')
+    cat('Sectors: [Unpaid CB, Low-Priced CB, High-Priced CB, HB]\n\n')
 
     baseline_prices <- list()
     if (length(counterfactual_ids) > 0) {

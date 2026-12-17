@@ -606,7 +606,7 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   #   - n_children (int): Number of children (1 or 2)
   #   - price_wedge.center_low (num vec): Price wedge for low-priced centers
   #   - price_wedge.center_high (num vec): Price wedge for high-priced centers
-  #   - price_wedge.home (num vec): Price wedge for paid home-based care
+  #   - price_wedge.home (num vec): Price wedge for home-based care (can be 0)
   #   - agi_matrix (matrix): build_employment_matrix() of 'agi' for these rows
   #   - magi_matrix (matrix): Same for 'magi'
   #   - other_paid_cost (list): compute_other_paid_cost() for these rows
@@ -747,7 +747,7 @@ write_price_deltas <- function(baseline_result, result, year, scenario_info) {
 
   price_delta_df <- tibble(
     sector               = c('Unpaid Center-Based', 'Low-Priced Center-Based',
-                             'High-Priced Center-Based', 'Paid Home-Based'),
+                             'High-Priced Center-Based', 'Home-Based'),
     baseline_price       = baseline_result$prices,
     counterfactual_price = result$prices,
     delta                = result$prices - baseline_result$prices
@@ -1312,7 +1312,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
     {
       sectors <- c('unpaid_center_based', 'low_price_center_based',
-                   'high_price_center_based', 'paid_home_based')
+                   'high_price_center_based', 'home_based')
 
       labor_requirements <- list()
       per_unit_residual <- list()
@@ -1641,7 +1641,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       cat('\n')
 
       category_names <- c('Unpaid Center-Based', 'Low-Priced Center-Based',
-                          'High-Priced Center-Based', 'Paid Home-Based')
+                          'High-Priced Center-Based', 'Home-Based')
       labor_names <- c('No BA', 'BA+')
 
       print_section <- function(title, data, null_msg, header_fmt, row_fmt, sep_width,

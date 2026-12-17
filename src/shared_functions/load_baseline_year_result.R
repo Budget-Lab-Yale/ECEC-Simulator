@@ -420,7 +420,7 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
          '  The baseline for year ', year, ' did not converge in the source run.')
   }
   sector_keys <- c('unpaid_center_based', 'low_price_center_based',
-                   'high_price_center_based', 'paid_home_based')
+                   'high_price_center_based', 'home_based')
   prices <- as.numeric(unlist(supply_yaml$equilibrium_prices[sector_keys]))
   stopifnot(length(prices) == 4, all(is.finite(prices)))
 

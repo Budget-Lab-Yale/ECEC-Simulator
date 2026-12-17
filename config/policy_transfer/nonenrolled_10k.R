@@ -5,7 +5,7 @@
 # center- or home-based care, indexed to nominal wage growth after 2026.
 #
 # "Enrolled" = the child's chosen arrangement is one of the four market
-# sectors (Unpaid/Low-Priced/High-Priced Center-Based, Paid Home-Based).
+# sectors (Unpaid/Low-Priced/High-Priced Center-Based, Home-Based).
 # Children in Other Paid, informal unpaid care, or Parent Only receive the
 # transfer. No work requirement: the transfer is unconditional on employment.
 #

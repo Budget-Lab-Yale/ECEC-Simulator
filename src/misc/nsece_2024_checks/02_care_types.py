@@ -33,7 +33,7 @@ YEARS = {
     '2024': dict(hh='2024/39466-0005-Data.tsv', cb='2024/39466-0002-Data.tsv', p='HH4', c='HHC4', cp='CB4', n_prov=15),
 }
 PRIORITY = ['K-8', 'High-Priced Center-Based', 'Low-Priced Center-Based', 'Unpaid Center-Based',
-            'Paid Home-Based', 'Other Paid', 'Unpaid Home-Based', 'Other Unpaid']
+            'Home-Based', 'Other Paid', 'Other Unpaid']
 AGE_BINS = {'0-1': ['INF', '1YR'], '2-3': ['2YR', '3YR'], '4-5': ['4YR', '5YR']}
 
 
@@ -90,7 +90,7 @@ def classify(toc, careloc, priorrel, pay, hours, cutoff):
     if is_center:
         return None, nhc
     if home_based is True:
-        return ('Paid Home-Based' if paid else 'Unpaid Home-Based'), nhc
+        return 'Home-Based', nhc  # paid, unpaid, unknown cost merged (2026-12-17)
     if other is True:
         return ('Other Paid' if paid else 'Other Unpaid'), nhc
     return None, nhc

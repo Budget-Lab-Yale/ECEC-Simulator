@@ -105,7 +105,8 @@ walk(
                         '4_output/report_figures_thresh85.R',
                         # Standalone scripts -- top-level code runs on source
                         '4_output/report_chart_data.R',
-                        'misc/make_late_matrices.R')) source(file.path('./src/', .x))
+                        'misc/make_late_matrices.R') &&
+             !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
 # Tax shells, crosswalks must come from John Iselin's newest production income

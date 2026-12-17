@@ -24,7 +24,7 @@ do_supply_policy <- function(P) {
   #              P[1]: Unpaid Center-Based (always 0)
   #              P[2]: Low-Priced Center-Based
   #              P[3]: High-Priced Center-Based
-  #              P[4]: Paid Home-Based
+  #              P[4]: Home-Based
   #
   # Returns:
   #   dbl[4]: Vector of prices received by suppliers (same as input for baseline)
