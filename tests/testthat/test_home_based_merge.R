@@ -93,8 +93,9 @@ test_that('Home-Based wedge clip keeps exact zeros; center clips stay at 0.1', {
   parent_units <- tibble(hh_id = 1:m, parent_unit_id = '1', n_parents = sample(1:2, m, TRUE),
                          baseline_agi1 = runif(m, 1e4, 2e5), baseline_agi2 = NA_real_,
                          per_weight1 = 1, per_weight2 = NA_real_)
-  children <- tibble(hh_id = 1:m, parent_unit_id = '1', age = sample(0:4, m, TRUE))
-  households <- tibble(hh_id = 1:m, region = sample(c('1', '2', '3', '4'), m, TRUE))
+  children <- tibble(hh_id = 1:m, parent_unit_id = '1', age = sample(0:4, m, TRUE), child_weight = 1)
+  households <- tibble(hh_id = 1:m, region = sample(c('1', '2', '3', '4'), m, TRUE),
+                       income = runif(m, 1e4, 2e5))
   if (!exists('random_seed_base')) random_seed_base <<- 0
   cache <- suppressWarnings(compute_price_wedge_cache(parent_units, children, households, qrf_models))
   expect_true(any(cache$price_wedge.home == 0))

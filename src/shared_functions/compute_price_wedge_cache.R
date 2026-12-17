@@ -23,14 +23,16 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
   #   - price_wedge.home: for home-based care (sector 4; can be exactly 0)
   #   - price_wedge.other_paid: for Other Paid care (non-market sector)
   #
-  # Uses baseline AGI for income percentile calculation rather than
-  # employment-choice-specific AGI (which would require full tax imputation).
-  # Computes percentile thresholds internally to match QRF training (1:100 bins).
+  # Ranks families on household income (HHINCOME), with child-weighted
+  # percentile cutpoints over children under 5 (compute_income_pctiles()):
+  # the income concept and rule of the NSECE training records and the
+  # care-choice imputation (Harris, 2026-12-17; previously tax-unit AGI with
+  # family weights).
   #
   # Params:
-  #   - parent_units (tibble): base parent units with baseline_agi1, baseline_agi2
-  #   - children (tibble): children data with ages
-  #   - households (tibble): households data with region
+  #   - parent_units (tibble): base parent units (hh_id, parent_unit_id, n_parents)
+  #   - children (tibble): children data with ages and child_weight
+  #   - households (tibble): households data with region and income
   #   - qrf_models (list): trained QRF models from train_price_qrf_models()
   #       with center_low_price, center_high_price, home_price, other_paid_price models
   #
@@ -51,29 +53,19 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
     group_by(hh_id, parent_unit_id) %>%
     summarise(child_age = mean(age, na.rm = TRUE), .groups = 'drop')
 
-  # Join parent units with child ages and region
-  # Use averaged parent weights (consistent with fiscal_cost.R, distributional_impact.R)
+  # Join parent units with child ages, region and household income
   cache_df <- parent_units_unique %>%
-    mutate(weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2) %>%
-    select(hh_id, parent_unit_id, n_parents, baseline_agi1, baseline_agi2, weight) %>%
+    select(hh_id, parent_unit_id, n_parents) %>%
     left_join(child_ages, by = c('hh_id', 'parent_unit_id')) %>%
-    left_join(households %>% select(hh_id, region), by = 'hh_id') %>%
-    mutate(
-      # Use sum of baseline AGI for income percentile
-      baseline_agi = baseline_agi1 + replace_na(baseline_agi2, 0)
-    )
+    left_join(households %>% select(hh_id, region, income), by = 'hh_id')
 
-  # Compute income percentile thresholds from the data (99 values for 100 bins)
-  # This matches the QRF training which used seq(0.01, 0.99, 0.01)
-  income_pctiles <- wtd.quantile(
-    x      = cache_df$baseline_agi + runif(nrow(cache_df)),  # small jitter for ties
-    weight = cache_df$weight,
-    probs  = seq(0.01, 0.99, 0.01)
-  )
+  # Household income percentile, child-weighted over children under 5: the
+  # income concept and rule of the NSECE training records
+  income_pctiles <- compute_income_pctiles(children, households %>% select(hh_id, income))
 
   cache_df <- cache_df %>%
     mutate(
-      income_pctile = assign_income_pctile(baseline_agi, income_pctiles),
+      income_pctile = assign_income_pctile(income, income_pctiles),
       region_factor = factor(region, levels = qrf_models$center_low_price$region_levels)
     )
 
