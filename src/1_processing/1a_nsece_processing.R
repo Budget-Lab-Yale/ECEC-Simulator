@@ -2184,6 +2184,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           region = factor(region),
           child_age = age
         )
+      if (!'hours_imputed' %in% names(provider_base)) provider_base$hours_imputed <- 0L
 
       make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE) {
 
@@ -2204,7 +2205,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           filter(
             ecec_choice == choice,
             net_hourly_cost_status == 'OK',
-            if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0
+            if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0,
+            # Hourly prices from filled-in hours stay out of the wedge
+            # forests (Harris, 2026-12-17)
+            !(hours_imputed %in% 1L)
           ) %>%
           mutate(price_wedge = net_hourly_cost / base_price) %>%
           select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
@@ -2431,8 +2435,12 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
   #       hours1, hours2
   #   - seed (int): seed for forest, donor draws
   #
-  # Returns: (df) providers w/ hours filled for those arrangements
+  # Returns: (df) providers w/ hours filled for those arrangements, and
+  #   hours_imputed = 1 on them (0 otherwise; the price-wedge forests leave
+  #   them out of training, Harris 2026-12-17)
   #----------------------------------------------------------------------------
+
+  providers$hours_imputed <- 0L
 
   hhv <- nsece_hh %>%
     transmute(
@@ -2517,6 +2525,7 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
       '(calendar', sum(need$typical == 0), '| typical week', sum(need$typical == 1),
       ') | mean donor hours', round(mean(drawn), 1), '| share 20+', round(mean(drawn >= 20), 3), '\n')
   providers$hours[need$row_id] <- drawn
+  providers$hours_imputed[need$row_id] <- 1L
   providers
 }
 
