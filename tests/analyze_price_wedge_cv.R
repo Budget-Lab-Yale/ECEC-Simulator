@@ -1,7 +1,7 @@
 #------------------------------------------------------------------------------
 # analyze_price_wedge_cv.R
 #
-# Model selection for the price-wedge models (1a, train_single_qrf): each
+# Model selection for the price-wedge models (1a, train_price_wedge_model; specs in PRICE_WEDGE_SPECS): each
 # ACS family draws one percentile 1..99 and takes that quantile of its
 # predicted wedge distribution in every sector, so the criterion is the
 # survey-weighted pinball loss averaged over the 99 quantiles (a discrete

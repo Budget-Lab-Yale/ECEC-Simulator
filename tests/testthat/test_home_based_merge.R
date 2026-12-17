@@ -89,6 +89,8 @@ test_that('Home-Based wedge clip keeps exact zeros; center clips stay at 0.1', {
     home_price        = fit_qrf(if_else(runif(n) < 0.4, 0, runif(n, 0.5, 2))),
     other_paid_price  = fit_qrf(runif(n, 0.5, 2))
   )
+  # Tag mocks with the current specs (the cache refuses stale models)
+  for (key in names(qrf_models)) qrf_models[[key]]$wedge_spec <- PRICE_WEDGE_SPECS[[key]]
   m <- 300
   parent_units <- tibble(hh_id = 1:m, parent_unit_id = '1', n_parents = sample(1:2, m, TRUE),
                          baseline_agi1 = runif(m, 1e4, 2e5), baseline_agi2 = NA_real_,

@@ -132,6 +132,33 @@ STANFORD_WAGE_MULTIPLIERS <- c(center = 1.25, hb_helper = 1.1, hb_owner = 0.8)
 
 
 #------------------------------------------------------------------------------
+# Price-Wedge Models (household price / provider price, by care type)
+#------------------------------------------------------------------------------
+
+# One specification per care type, picked by household-grouped 5-fold CV on
+# the 2024 NSECE (tests/analyze_price_wedge_cv.R; pinball loss averaged over
+# percentiles 1-99; simplest model within 1 SE of the best). Used for 2019
+# runs too, so the two survey years differ only in data. Held-out loss vs the
+# previous forest (mtry 4, ~20 providers per leaf): -14% to -19% in 2024.
+#   - type 'qrf': quantile forest on income percentile, region, number of
+#       parents and child age, trained on a 50,000-row survey-weighted
+#       resample; min_original_per_leaf = leaf size in ORIGINAL providers;
+#       mtry = split candidates per node
+#   - type 'income3': survey-weighted quantiles within household income
+#       terciles (percentiles 1-33, 34-66, 67-100)
+PRICE_WEDGE_SPECS <- list(
+  center_low_price  = list(type = 'qrf', min_original_per_leaf = 20,  mtry = 1),
+  center_high_price = list(type = 'income3'),
+  home_price        = list(type = 'qrf', min_original_per_leaf = 40,  mtry = 2),
+  other_paid_price  = list(type = 'qrf', min_original_per_leaf = 160, mtry = 2)
+)
+
+# Income-tercile breaks for 'income3' wedge models (percentiles 1-100)
+PRICE_WEDGE_INCOME_BREAKS <- c(0, 33, 66, 100)
+
+
+
+#------------------------------------------------------------------------------
 # Equilibrium Solver Settings
 #------------------------------------------------------------------------------
 

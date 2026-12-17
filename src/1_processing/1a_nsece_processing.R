@@ -103,22 +103,19 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
   }
 
 
-  train_single_qrf <- function(df, target_col, name, min_original_per_leaf = 20) {
+  train_price_wedge_model <- function(df, target_col, name, spec) {
 
     #--------------------------------------------------------------------------
-    # Trains a single quantile regression forest model.
+    # Trains one price-wedge model per its PRICE_WEDGE_SPECS entry.
     #
     # Params:
-    #   - df (df): Input dataframe with predictor and target columns
+    #   - df (df): Input dataframe with predictor, target and weight columns
     #   - target_col (chr): Name of the target column to predict
     #   - name (chr): Display name for logging progress
-    #   - min_original_per_leaf (int): min.node.size is scaled so a leaf
-    #     holds about this many ORIGINAL providers after the 50,000-row
-    #     weighted resample (default 20, used for every wedge forest; NULL =
-    #     min.node.size 10 resampled rows, the pre-Nov-2026 setting, which
-    #     with 200-600 providers meant leaves of under one original provider)
+    #   - spec (list): type 'qrf' (min_original_per_leaf, mtry) or 'income3'
     #
-    # Returns: (ranger) Trained QRF model with region_levels attached
+    # Returns: (ranger or wedge_cell_quantiles) Fitted model with
+    #   region_levels and wedge_spec attached
     #--------------------------------------------------------------------------
 
     # Filter out NAs
@@ -131,6 +128,44 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         !is.na(.data[[target_col]])
       )
 
+    if (spec$type == 'income3') {
+
+      # Survey-weighted quantiles (inverse of the weighted empirical CDF)
+      # within income terciles; a tercile with < 20 records uses all records
+      quantile_levels <- seq(0.01, 0.99, 0.01)
+      wtd_q <- function(y, w) {
+        o  <- order(y)
+        y  <- y[o]
+        cw <- cumsum(w[o]) / sum(w)
+        y[pmin(findInterval(quantile_levels, cw, left.open = TRUE) + 1, length(y))]
+      }
+      cell <- as.integer(cut(df$income_pctile, PRICE_WEDGE_INCOME_BREAKS, include.lowest = TRUE))
+      all_q <- wtd_q(df[[target_col]], df$weight)
+      n_cells <- length(PRICE_WEDGE_INCOME_BREAKS) - 1
+      cell_quantiles <- t(sapply(seq_len(n_cells), function(k) {
+        idx <- which(cell == k)
+        if (length(idx) >= 20) wtd_q(df[[target_col]][idx], df$weight[idx]) else all_q
+      }))
+      cat('  ', name, ': income-tercile quantiles (', paste(tabulate(cell, n_cells), collapse = '/'),
+          ' providers)\n', sep = '')
+
+      model <- structure(
+        list(
+          breaks          = PRICE_WEDGE_INCOME_BREAKS,
+          quantile_levels = quantile_levels,
+          cell_quantiles  = cell_quantiles,
+          region_levels   = levels(df$region),
+          wedge_spec      = spec
+        ),
+        class = 'wedge_cell_quantiles'
+      )
+      return(model)
+    }
+
+    if (spec$type != 'qrf') {
+      stop('train_price_wedge_model: unknown spec type "', spec$type, '" for ', name)
+    }
+
     sample_size  <- 50000
     replace_flag <- nrow(df) < sample_size
 
@@ -140,24 +175,25 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
     # 2026-12-01)
     set.seed(random_seed_base + 6)
 
-    # Leaf size: historical 10 resampled rows, or scaled to original rows
-    node_size <- if (is.null(min_original_per_leaf)) {
-      10
-    } else {
-      ceiling(min_original_per_leaf * sample_size / nrow(df))
-    }
+    # Leaf size scaled so a leaf holds about min_original_per_leaf ORIGINAL
+    # providers after the resample. Survey weights enter only through the
+    # resample: ranger's quantile predictions ignore case.weights
+    node_size <- ceiling(spec$min_original_per_leaf * sample_size / nrow(df))
 
     train_df <- df %>%
       sample_n(size = sample_size, weight = weight, replace = replace_flag) %>%
       rename(target = !!sym(target_col)) %>%
       select(target, income_pctile, region, n_parents, child_age)
 
+    cat('  ', name, ': quantile forest, ~', spec$min_original_per_leaf, ' providers per leaf, mtry ',
+        spec$mtry, ' (', nrow(df), ' providers)\n', sep = '')
+
     # Train ranger with quantreg = TRUE for quantile regression forest
     qrf <- ranger(
       formula       = target ~ income_pctile + region + n_parents + child_age,
       data          = train_df,
       num.trees     = 500,
-      mtry          = 4,
+      mtry          = spec$mtry,
       min.node.size = node_size,
       quantreg      = TRUE,
       keep.inbag    = TRUE,
@@ -166,6 +202,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
     # Store factor levels for prediction alignment
     qrf$region_levels <- levels(train_df$region)
+    qrf$wedge_spec    <- spec
 
     qrf
   }
@@ -2239,15 +2276,13 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
     price_qrf_models <- {
 
-      # Every wedge forest uses leaves of about 20 original providers after
-      # the 50,000-row weighted resample (train_single_qrf default). For
-      # Home-Based this also means the point mass at zero is estimated from
-      # more than a handful of unpaid providers.
-      cat('Training price-wedge quantile forests (about 20 original providers per leaf)...\n')
-      qrf_center_low_price  <- train_single_qrf(qrf_data$center_low_price, 'price_wedge', 'center_low_price')
-      qrf_center_high_price <- train_single_qrf(qrf_data$center_high_price, 'price_wedge', 'center_high_price')
-      qrf_home_price        <- train_single_qrf(qrf_data$home_price, 'price_wedge', 'home_price')
-      qrf_other_paid_price  <- train_single_qrf(qrf_data$other_paid_price, 'price_wedge', 'other_paid_price')
+      # One model per care type, specs in PRICE_WEDGE_SPECS (constants.R):
+      # chosen by household-grouped cross-validation on the 2024 NSECE
+      cat('Training price-wedge models (PRICE_WEDGE_SPECS)...\n')
+      qrf_center_low_price  <- train_price_wedge_model(qrf_data$center_low_price, 'price_wedge', 'center_low_price', PRICE_WEDGE_SPECS$center_low_price)
+      qrf_center_high_price <- train_price_wedge_model(qrf_data$center_high_price, 'price_wedge', 'center_high_price', PRICE_WEDGE_SPECS$center_high_price)
+      qrf_home_price        <- train_price_wedge_model(qrf_data$home_price, 'price_wedge', 'home_price', PRICE_WEDGE_SPECS$home_price)
+      qrf_other_paid_price  <- train_price_wedge_model(qrf_data$other_paid_price, 'price_wedge', 'other_paid_price', PRICE_WEDGE_SPECS$other_paid_price)
 
       model_keys <- c('center_low_price', 'center_high_price', 'home_price', 'other_paid_price')
       summary_stats <- map(model_keys, function(key) {

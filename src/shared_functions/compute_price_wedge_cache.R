@@ -33,11 +33,20 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
   #   - parent_units (tibble): base parent units (hh_id, parent_unit_id, n_parents)
   #   - children (tibble): children data with ages and child_weight
   #   - households (tibble): households data with region and income
-  #   - qrf_models (list): trained QRF models from train_price_qrf_models()
+  #   - qrf_models (list): trained wedge models from 1a (train_price_wedge_model)
   #       with center_low_price, center_high_price, home_price, other_paid_price models
   #
   # Returns: tibble with (hh_id, parent_unit_id, price_wedge.center_low, price_wedge.center_high, price_wedge.home, price_wedge.other_paid)
   #----------------------------------------------------------------------------
+
+  # Cached models must match the current specs: a cache trained before a
+  # spec change would silently give the old wedge distribution
+  for (key in names(PRICE_WEDGE_SPECS)) {
+    if (!identical(qrf_models[[key]]$wedge_spec, PRICE_WEDGE_SPECS[[key]])) {
+      stop('Cached price-wedge model "', key, '" does not match PRICE_WEDGE_SPECS (constants.R). ',
+           'Rerun NSECE processing (1a) to retrain the price models.')
+    }
+  }
 
   # Set seed for reproducible random operations
   set.seed(random_seed_base + 2)
@@ -98,10 +107,10 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
 
     # Get full quantile grid from each model (n_complete x 99 matrix)
     # Then extract each row's value at its drawn percentile
-    q_center_low  <- predict(qrf_models$center_low_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
-    q_center_high <- predict(qrf_models$center_high_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
-    q_home        <- predict(qrf_models$home_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
-    q_other_paid  <- predict(qrf_models$other_paid_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
+    q_center_low  <- predict_price_wedge_quantiles(qrf_models$center_low_price, pred_df, quantile_levels)
+    q_center_high <- predict_price_wedge_quantiles(qrf_models$center_high_price, pred_df, quantile_levels)
+    q_home        <- predict_price_wedge_quantiles(qrf_models$home_price, pred_df, quantile_levels)
+    q_other_paid  <- predict_price_wedge_quantiles(qrf_models$other_paid_price, pred_df, quantile_levels)
 
     # Extract the drawn percentile for each parent unit
     price_wedge.center_low  <- q_center_low[cbind(1:n_complete, drawn_pctile_idx)]
