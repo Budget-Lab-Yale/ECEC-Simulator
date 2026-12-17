@@ -10,8 +10,12 @@
 # Candidates, per wedge type (center_low, center_high, home, other_paid):
 #   - prod: the production forest (50,000-row weighted resample, mtry 4,
 #     leaves of ~20 original records)
-#   - qrf_n<k>_m<j>: quantile forest on the ORIGINAL records with survey
-#     weights as case weights (weighted bootstrap), min.node.size k, mtry j
+#   - qrf_n<k>_m<j>: quantile forest on a 50,000-row survey-weighted
+#     resample of the training fold (as in production), leaves of about k
+#     ORIGINAL records (min.node.size = k x 50000 / n), mtry j. Survey weights
+#     must enter through the resample: ranger's quantile predictions use the
+#     records in each leaf unweighted, so case.weights would only change which
+#     records enter each tree, and predicted quantiles would ignore the weights
 #   - uncond: weighted quantiles of all training records
 #   - region, income3: weighted quantiles within Census region / income
 #     tercile (cells with < 20 records fall back to uncond)
@@ -122,10 +126,10 @@ candidates <- c(
     rq      = list(type = 'rq',      complexity = 2),
     prod    = list(type = 'prod',    complexity = 9)
   ),
-  unlist(lapply(c(80, 40, 20, 10, 5), function(k) {
+  unlist(lapply(c(320, 160, 80, 40, 20, 10), function(k) {
     lapply(setNames(c(1, 2, 4), paste0('qrf_n', k, '_m', c(1, 2, 4))), function(j) {
       # Larger leaves and fewer split variables are simpler
-      list(type = 'qrf', node = k, mtry = j, complexity = 3 + (80 / k) / 100 + j / 1000)
+      list(type = 'qrf', node = k, mtry = j, complexity = 3 + (320 / k) / 100 + j / 1000)
     })
   }), recursive = FALSE)
 )
@@ -158,9 +162,10 @@ predict_candidate <- function(cand, tr, te, key, seed) {
       predict(f, data = te, type = 'quantiles', quantiles = qs)$predictions
     },
     qrf = {
-      f <- ranger(price_wedge ~ income_pctile + region + n_parents + child_age, data = tr,
-                  case.weights = tr$weight, replace = TRUE, sample.fraction = 1,
-                  num.trees = 1000, mtry = cand$mtry, min.node.size = cand$node,
+      set.seed(seed)
+      rs <- tr %>% slice_sample(n = 50000, weight_by = weight, replace = TRUE)
+      f <- ranger(price_wedge ~ income_pctile + region + n_parents + child_age, data = rs,
+                  num.trees = 500, mtry = cand$mtry, min.node.size = ceiling(cand$node * 50000 / nrow(tr)),
                   quantreg = TRUE, seed = seed, num.threads = 1)
       predict(f, data = te, type = 'quantiles', quantiles = qs)$predictions
     }
@@ -223,6 +228,7 @@ for (key in keys) {
   implied <- map_dfr(unique(c(pick, best, 'prod', 'uncond')), function(nm) {
     qm <- predict_candidate(candidates[[nm]], df, df, key, seed = 1)
     tibble(candidate = nm, implied_mean_wedge = weighted.mean(rowMeans(qm), df$weight),
+           data_mean_wedge = weighted.mean(pmax(lower[[key]], pmin(5, df$price_wedge)), df$weight),
            implied_zero_share = weighted.mean(rowMeans(qm == 0), df$weight))
   })
 
@@ -236,7 +242,7 @@ for (key in keys) {
 out <- bind_rows(results)
 write_csv(out, file.path(out_dir, 'price_wedge_cv.csv'))
 writeLines(capture.output(print(out %>% select(type, candidate, loss, diff_vs_best, se_vs_best, within_1se,
-                                               pct_vs_prod, pct_vs_uncond, pick, implied_mean_wedge) %>%
+                                               pct_vs_prod, pct_vs_uncond, pick, implied_mean_wedge, data_mean_wedge) %>%
                                   group_by(type) %>% slice_min(loss, n = 8) %>% ungroup(), n = 100, width = 200)),
            file.path(out_dir, 'price_wedge_cv_summary.txt'))
 cat('Wrote', file.path(out_dir, 'price_wedge_cv.csv'), '\n')
