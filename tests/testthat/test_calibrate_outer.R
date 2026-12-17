@@ -1,0 +1,56 @@
+#------------------------------------------------------------------------------
+# test_calibrate_outer.R
+#
+# calib_elasticities() and calibrate_outer() (memo Part 5) on the synthetic
+# population of test_calibration_inner.R, with made-up out-of-pocket costs
+# and work hours.
+#------------------------------------------------------------------------------
+
+# sim_calibration_population(): helper_calibration_sim.R
+
+
+
+add_outer_extras <- function(data, seed = 1) {
+  set.seed(seed)
+  center <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
+  for (type in names(data)) {
+    d <- data[[type]]
+    cat <- get_choice_catalog(if (type == 'c1') 1 else 2)
+    n <- nrow(d$NI)
+    cost_k <- function(k) {
+      ty <- cat[[paste0('child', k, '_ecec_type')]]
+      hrs <- c(none = 0, pt = 1000, ft = 2000)[cat[[paste0('child', k, '_hours_choice')]]]
+      price <- ifelse(ty %in% center, 6, ifelse(ty %in% c('Home-Based', 'Other Paid'), 4, 0))
+      outer(runif(n, 0.6, 1.4), unname(price * hrs))
+    }
+    d$oop1 <- cost_k(1)
+    d$oop2 <- if (type == 'c1') NULL else cost_k(2)
+    d$C <- d$oop1 + (if (is.null(d$oop2)) 0 else d$oop2)
+    d$work_hours <- outer(rep(1, n), c(none = 0, pt = 1000, ft = 2000)[cat$employment_choice])
+    if (type != 'c1') d$w_child <- cbind(d$w_care, d$w_care) else d$w_child <- d$w_care
+    data[[type]] <- d
+  }
+  data
+}
+
+
+
+test_that('elasticities have the expected signs and the outer loop runs', {
+  sim <- sim_calibration_population(seed = 21, n1 = 400, n_m2 = 150, n_m3 = 20, n_m4 = 4)
+  data <- add_outer_extras(sim$data)
+  ctl <- list(max_rounds = 30, care_subsample = 1, care_colsample = 1, emp_max_rounds = 60,
+              emp_early_stopping = 10, verbose = FALSE)
+  fit <- fit_calibration_inner(data, sim$beta, sim$rho, sim$lambda, control = ctl)
+  el <- calib_elasticities(fit, data, margins = fit$margins)
+  expect_lt(el$center_participation, 0)
+  expect_lt(el$employment_cost, 0)
+  expect_true(is.finite(el$hours_income))
+
+  tg <- c(center_participation = el$center_participation * 1.2,
+          employment_cost = el$employment_cost, hours_income = el$hours_income)
+  out <- calibrate_outer(data, tg, c(beta = sim$beta, rho = sim$rho, lambda = sim$lambda),
+                         control = ctl, max_evals = 6)
+  expect_true(all(c('beta', 'rho', 'lambda') %in% names(out$par)))
+  expect_true(nrow(out$trace) >= 4)
+  expect_true(all(is.finite(out$trace$err)))
+})

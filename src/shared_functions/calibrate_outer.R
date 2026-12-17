@@ -1,0 +1,155 @@
+#------------------------------------------------------------------------------
+# calibrate_outer.R
+#
+# Outer loop of the calibration redesign (docs/calibration_redesign_memo.md,
+# Part 5): the three elasticities of a fitted model, and the search for
+# (beta, rho, lambda) that hits the targets with the care and employment
+# tree structures frozen at a reference fit.
+#
+#   (a) own-price participation elasticity of paid center care: out-of-pocket
+#       cost of High- and Low-Priced Center-Based care +1% (each child's
+#       share of the pair's cost), outcome = children in those options, child
+#       weights, caregiver units included
+#   (b) employment w.r.t. care cost: all out-of-pocket costs +1% (incl. the
+#       3+ family budget term), outcome = caregiver employment share,
+#       family weights, caregiver units excluded
+#   (c) hours w.r.t. income: lump sum of 1% of expected income added to every
+#       choice, outcome = expected caregiver annual work hours, family
+#       weights, caregiver units excluded
+#
+# Called from: 2a (run_calibration)
+#------------------------------------------------------------------------------
+
+
+
+calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
+
+  #----------------------------------------------------------------------------
+  # The three target elasticities of a fitted inner loop.
+  #
+  # Params:
+  #   - fit (calib_inner_fit): fit_calibration_inner() result
+  #   - data (list): build_calibration_inner_data() output (NI incl. budget
+  #       term B; NI_raw without it when apply_budget_term() was used)
+  #   - pert (dbl): proportional perturbation
+  #   - margins (list): care margins of fit on data (fit$margins), or NULL
+  #
+  # Returns: (list) center_participation, employment_cost, hours_income,
+  #   plus the baseline levels
+  #----------------------------------------------------------------------------
+
+  center_types <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
+  base <- predict_calibration_inner(fit, data, margins = margins)
+  margins <- base$margins
+
+  ni_a <- list(); ni_b <- list(); ni_c <- list()
+  for (type in setdiff(names(base), 'margins')) {
+    d <- data[[type]]
+    catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
+    emp <- match(catalog$employment_choice, c('none', 'pt', 'ft'))
+    B <- if (is.null(d$NI_raw)) 0 else d$NI_raw - d$NI
+
+    # (a) center out-of-pocket cost of each child
+    cc <- d$oop1 * outer(rep(1, nrow(d$NI)), as.numeric(catalog$child1_ecec_type %in% center_types))
+    if (!is.null(d$oop2)) {
+      cc <- cc + d$oop2 * outer(rep(1, nrow(d$NI)), as.numeric(catalog$child2_ecec_type %in% center_types))
+    }
+    ni_a[[type]] <- d$NI - pert * cc
+
+    # (b) every out-of-pocket cost, incl. the other children's (B)
+    ni_b[[type]] <- d$NI - pert * (d$C + B)
+
+    # (c) lump sum of pert x expected income (Y = NI + C + B)
+    Y <- d$NI + d$C + B
+    EY <- rowSums(base[[type]]$probs$p * Y)
+    ni_c[[type]] <- d$NI + pert * EY
+  }
+  pa <- predict_calibration_inner(fit, data, NI = ni_a, margins = margins)
+  pb <- predict_calibration_inner(fit, data, NI = ni_b, margins = margins)
+  pcx <- predict_calibration_inner(fit, data, NI = ni_c, margins = margins)
+
+  agg <- function(pred) {
+    center <- 0; emp <- 0; hours <- 0; w_emp_tot <- 0
+    for (type in setdiff(names(pred), 'margins')) {
+      d <- data[[type]]
+      p <- pred[[type]]$probs$p
+      catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
+      wc <- if (is.matrix(d$w_child)) d$w_child else cbind(d$w_child)
+      center <- center + sum(wc[, 1] * rowSums(p[, catalog$child1_ecec_type %in% center_types, drop = FALSE]))
+      if (!is.null(d$oop2)) {
+        center <- center + sum(wc[, 2] * rowSums(p[, catalog$child2_ecec_type %in% center_types, drop = FALSE]))
+      }
+      keep <- !d$caregiver
+      working <- catalog$employment_choice != 'none'
+      emp <- emp + sum(d$w_emp[keep] * rowSums(p[keep, working, drop = FALSE]))
+      hours <- hours + sum(d$w_emp[keep] * rowSums(p[keep, , drop = FALSE] * d$work_hours[keep, , drop = FALSE]))
+      w_emp_tot <- w_emp_tot + sum(d$w_emp[keep])
+    }
+    c(center = center, emp = emp / w_emp_tot, hours = hours)
+  }
+  a0 <- agg(base); aa <- agg(pa); ab <- agg(pb); ac <- agg(pcx)
+
+  list(
+    center_participation = log(aa[['center']] / a0[['center']]) / log(1 + pert),
+    employment_cost      = log(ab[['emp']] / a0[['emp']]) / log(1 + pert),
+    hours_income         = (ac[['hours']] / a0[['hours']] - 1) / pert,
+    levels               = a0,
+    margins              = margins
+  )
+}
+
+
+
+calibrate_outer <- function(data, targets, start, control = list(), max_evals = 60) {
+
+  #----------------------------------------------------------------------------
+  # Finds (beta, rho, lambda) whose inner-loop fit hits the three targets.
+  # The reference fit at `start` selects the tree structures; candidates are
+  # frozen-structure refits (leaf values and constants refit). The structure
+  # is then re-selected at the solution and the elasticities reported.
+  #
+  # Params:
+  #   - data (list): build_calibration_inner_data() output
+  #   - targets (num vec): named center_participation, employment_cost,
+  #       hours_income
+  #   - start (num vec): named beta, rho, lambda (reference point)
+  #   - control (list): fit_calibration_inner() control
+  #   - max_evals (int): cap on objective evaluations
+  #
+  # Returns: (list) par (beta, rho, lambda), fit (re-selected at par),
+  #   elasticities (at par), reference (fit at start), trace (df)
+  #----------------------------------------------------------------------------
+
+  cat('Outer loop: reference fit at beta =', start[['beta']], 'rho =', start[['rho']],
+      'lambda =', start[['lambda']], '\n')
+  ref <- fit_calibration_inner(data, start[['beta']], start[['rho']], start[['lambda']], control = control)
+
+  # Unconstrained parameters: log beta, rho in (0, 0.5), lambda in (0.05, 1)
+  to_par <- function(x) c(beta = exp(x[1]), rho = 0.5 * plogis(x[2]), lambda = 0.05 + 0.95 * plogis(x[3]))
+  from_par <- function(p) c(log(p[['beta']]), qlogis(p[['rho']] / 0.5), qlogis((p[['lambda']] - 0.05) / 0.95))
+
+  trace <- list()
+  objective <- function(x) {
+    p <- to_par(x)
+    f <- fit_calibration_inner(data, p[['beta']], p[['rho']], p[['lambda']], structure = ref, control = control)
+    el <- calib_elasticities(f, data, margins = f$margins)
+    got <- c(center_participation = el$center_participation, employment_cost = el$employment_cost,
+             hours_income = el$hours_income)
+    err <- sum(((got - targets[names(got)]) / targets[names(got)])^2)
+    trace[[length(trace) + 1]] <<- c(p, got, err = err)
+    cat(sprintf('  eval %d: beta %.4g rho %.4f lambda %.3f | (a) %.3f (b) %.3f (c) %.3f | err %.2e\n',
+                length(trace), p[['beta']], p[['rho']], p[['lambda']],
+                got[1], got[2], got[3], err))
+    if (!is.finite(err)) 1e6 else err
+  }
+  opt <- optim(from_par(start), objective, method = 'Nelder-Mead',
+               control = list(maxit = max_evals, reltol = 1e-6))
+  par <- to_par(opt$par)
+
+  cat('Outer loop: re-selecting tree structures at the solution\n')
+  fit <- fit_calibration_inner(data, par[['beta']], par[['rho']], par[['lambda']], control = control)
+  el <- calib_elasticities(fit, data, margins = fit$margins)
+
+  list(par = par, fit = fit, elasticities = el, reference = ref,
+       trace = as_tibble(do.call(rbind, trace)), optim = opt)
+}
