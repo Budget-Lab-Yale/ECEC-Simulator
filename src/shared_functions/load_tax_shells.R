@@ -36,6 +36,54 @@ read_shell_manifest <- function(shell_dir) {
 
 
 
+tax_states_match_numerically <- function(states_path, manifest, tol = 0.005) {
+
+  #----------------------------------------------------------------------------
+  # Whether a run's acs_tax_states file equals the one the shells were built
+  # on up to floating-point noise: same rows, keys and text, every number
+  # within tol dollars (half a cent; the shells' own earnings check allows a
+  # cent). Rebuilding the same interface reproduces the file only up to the
+  # last digit of some earnings (multithreaded forests, CPU differences),
+  # which the byte-level fingerprint rejects.
+  #
+  # Params:
+  #   - states_path (chr): this run's acs_tax_states_<year>.csv
+  #   - manifest (list): read_shell_manifest() of the shells
+  #   - tol (dbl): largest allowed absolute difference of a number
+  #
+  # Returns: (lgl) TRUE when the files match up to tol
+  #----------------------------------------------------------------------------
+
+  root <- if (exists('default_paths') && !is.null(default_paths$roots$output)) {
+    default_paths$roots$output
+  } else {
+    yaml::read_yaml('config/default_paths.yaml')$roots$output
+  }
+  ref_path <- file.path(root, manifest$interface$run, 'estimation', 'data', manifest$interface$file)
+  if (!file.exists(ref_path)) return(FALSE)
+
+  a <- data.table::fread(states_path)
+  b <- data.table::fread(ref_path)
+  if (!identical(names(a), names(b)) || nrow(a) != nrow(b)) return(FALSE)
+  max_gap <- 0
+  for (col in names(a)) {
+    x <- a[[col]]; y <- b[[col]]
+    if (is.numeric(x) && is.numeric(y)) {
+      if (!identical(is.na(x), is.na(y))) return(FALSE)
+      gap <- max(abs(x - y), 0, na.rm = TRUE)
+      if (gap > tol) return(FALSE)
+      max_gap <- max(max_gap, gap)
+    } else if (!identical(as.character(x), as.character(y))) {
+      return(FALSE)
+    }
+  }
+  cat('  acs_tax_states matches the shells\' interface', manifest$interface$run,
+      'up to floating-point noise (largest gap $', signif(max_gap, 3), ')\n')
+  TRUE
+}
+
+
+
 validate_tax_shells <- function(data_dir, base_year, demand_params_path = NULL) {
 
   #----------------------------------------------------------------------------
@@ -57,6 +105,10 @@ validate_tax_shells <- function(data_dir, base_year, demand_params_path = NULL) 
 
   states_path <- file.path(data_dir, paste0('acs_tax_states_', base_year, '.csv'))
   found <- if (file.exists(states_path)) unname(tools::md5sum(states_path)) else 'missing'
+  if (found != manifest$interface$md5 && found != 'missing' &&
+      tax_states_match_numerically(states_path, manifest)) {
+    found <- manifest$interface$md5
+  }
   if (found != manifest$interface$md5) {
     stop('This run\'s ACS data are not the data the tax shells were built on.\n',
          '  Tax shells: ', shell_dir, ' (', manifest$shell_id, ')\n',
