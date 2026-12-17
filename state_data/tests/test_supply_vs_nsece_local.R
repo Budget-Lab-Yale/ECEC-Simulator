@@ -3,7 +3,7 @@
 # (methodology memo open items: wages, staffing, CCDF). Writes diagnostics only,
 # nothing simulator or build reads.
 #
-# 1. Model 2019 wages (config/state/supply/<ST>.yaml) by Census region, PEP
+# 1. Model 2019 wages (config/state/supply/<ST>_<year>.yaml) by Census region, PEP
 #    2019 children 0-4 weights -- compared w/ NSECE regional wages in
 #    test_supply_vs_nsece_cluster.R.
 # 2. Legal centre children per adult by region x year of age (harmonic mean
@@ -58,7 +58,7 @@ check(nrow(pop) == 51, '50 states + DC have PEP children 0-4')
 
 # 1. Model wages by region
 wg <- bind_rows(lapply(names(REG), function(g) {
-  y <- read_yaml(file.path('config', 'state', 'supply', paste0(g, '.yaml')))
+  y <- read_yaml(state_input_path('supply', g, DEFAULT_STATE_BASE_YEAR))
   tibble(state = g, no_ba = y$wages$no_ba, ba = y$wages$ba)
 })) %>% left_join(pop, by = 'state')
 check(all(wg$no_ba > 0 & wg$ba > 0), 'every state wage positive')

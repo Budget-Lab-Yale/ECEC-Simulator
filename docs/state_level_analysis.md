@@ -118,7 +118,7 @@ also decouples cleanly from the simulation-year price equilibrium.
 
 ### Target file
 
-`config/state/demand/<ST>.csv`, base-year (2019) **annual hours** by TARGET
+`config/state/demand/<ST>_<year>.csv`, base-year (2019) **annual hours** by TARGET
 GROUP, for the state:
 
 ```csv
@@ -237,8 +237,8 @@ weekly hours with a 35-hour cutoff. State setup changes only the tier line
    (`national` scheme). 1a, 1b, the
    price forest file, and the alpha files record the setting. 1b, 2a, 3a,
    and `load_substate_alpha()` stop when the run's setting differs from the
-   interface's. A file with no record counts as `1` (built before the
-   switch on 2026-10-14). With `1`, the line reflects that one dollar does
+   interface's. A file with no record counts as `0` (v2-dev and main
+   build files without the switch). With `1`, the line reflects that one dollar does
    not buy the same care in a rural market and in a dense city. I set the
    line for region `r`, density `d`, and age band `a` to
    `m(r, a | d = 1) x M(d, a) / M(1, a)`: `m` is the regional median posted
@@ -362,7 +362,7 @@ Consequences threaded through the code:
 
 ## 7. Supply side
 
-`config/state/supply/<ST>.yaml` replaces the NSECE-derived national supply
+`config/state/supply/<ST>_<year>.yaml` replaces the NSECE-derived national supply
 parameters for the state. Same schema as
 `<output_root>/estimation/supply/supply_2019.yaml`, which calibration writes
 (committed copy: `resources/supply/US_NSECE__national_supply_parameters__2019.yaml`):
@@ -409,8 +409,8 @@ the contraction reaches. From the model's own hours, `L / L_0 = 1` in the
 base year by construction.
 
 This is the only state definition of `L_0`, so a state supply file needs a
-demand file. A state run with `config/state/supply/<ST>.yaml` but no
-`config/state/demand/<ST>.csv` stops with an error that names the missing file
+demand file. A state run with `config/state/supply/<ST>_<year>.yaml` but no
+`config/state/demand/<ST>_<year>.csv` stops with an error that names the missing file
 and `state_data/code/00_build_demand_targets.R`. A state with neither file runs
 on the national parameters.
 
@@ -498,10 +498,12 @@ non-labour residual (below).
 `P_supply = unit_cost + delta_0 * cpi_factor`, so `delta_0` is a per-unit
 residual in **dollars** covering everything that is not labour, such as rent, food,
 insurance, administration, and margin. Nationally, 1a sets it to the NSECE price
-minus the national labour cost (0.510055 low-price centre, 4.6145667 high-price
-centre, 2.8273432 paid home; unpaid centre stays unset). I set each geography's
+minus the national labour cost, with labour cost multipliers M of 1.25 for
+centres and 0.87 (no BA) and 0.85 (BA) for paid home care (2019 calibration of
+interface 202612141753: −0.4011926 low-price centre, 3.1246574 high-price
+centre, 2.7716861 paid home; unpaid centre stays unset). I set each geography's
 residual the same way: local 2019 price minus local labour cost
-(`L_req %*% w` at the state wages and staffing).
+(`(L_req * M) %*% w` at the state wages and staffing).
 
 1. **Local price.** `resources/supply/ndcp_local_prices_2019.R` writes
    `resources/supply/US_DOL_NDCP__local_care_prices__2019.csv`. It takes the NDCP
@@ -514,41 +516,57 @@ residual the same way: local 2019 price minus local labour cost
    uses the national low/high tier mix (low tier 0.548 of p0 centre children,
    50 states and DC). So the ratio moves with local prices only, not with a
    geography's age or tier mix. I keep the NSECE national level, because β and
-   ρ are calibrated at NSECE prices: $5.45 per child-hour for centres and $5.51
-   for paid home care. NDCP ratios run from 0.51 (MS) to 1.94 (DC) for centres
-   and from 0.42 (MS) to 2.07 (DC) for home care. Before 2026-11-06, the NDCP
+   ρ are calibrated at NSECE prices: $4.90 per child-hour for centres and $4.92
+   for paid home care. NDCP ratios run from 0.51 (MS) to 1.89 (DC) for centres
+   and from 0.42 (MS) to 2.06 (DC) for home care. Before 2026-11-06, the NDCP
    price used each geography's own age mix and one national level factor per
    setting. The change moves local centre prices by −0.8% to +2.5% (median
    +1.1%) and home prices by −1.1% to +1.3%.
-2. **Fallbacks.** A geography with no 2019 NDCP price takes the nearest NDCP year
-   in 2016-2022, scaled by the national change in each age group's price (CO and
-   DC 2022; NV 2016 and 2022 averaged; MS home 2018). IN and NM have no NDCP price
-   in any year, 2008-2022. Their NDCP ratio is predicted from the other 49 states:
-   log NDCP ratio regressed on log OEWS childcare wage ratios (no BA, BA) and log
-   BEA 2019 RPP, per setting (R² 0.774 centre, 0.731 home). Leave-one-out over
-   the 49 states, this predicts a state's ratio with mean absolute error 12.5%
-   (centre) and 12.0% (home). The NSECE region × urban density price used before
-   errs by 20.2% and 25.7%, region and urbanicity alone by 19.3% and 18.1%, and
-   the five most similar states in child care by 13.4% and 14.9%. Adding region,
-   urbanicity, or child-care traits to the wage and RPP model changes the error
-   by 0.5 points or less. Ratios: IN 0.791 (centre) and 0.800 (home), NM 0.775
-   and 0.760. The price then follows the formula above.
-3. **Centre.** One factor `m` multiplies both national centre residuals, so the
-   p0 tier mix of local low and high prices equals the local centre price.
-   Factor range 0.118 (SD) to 2.554 (DC), median 0.942.
+2. **Fallbacks.** Each fallback won its fill test (section 14).
+   - **County with no price.** The county takes the child-weighted mean price of
+     its state's priced counties, times a factor from its own traits. The factor
+     comes from a regression, for each year and age group, of each priced
+     county's log price relative to its state mean on its log median household
+     income, log population, women's labor force participation, family poverty
+     rate, and management-occupation share, each relative to the state, weighted
+     by population. The rule is the Affordability Index county fill (its D173).
+     A county with no covariates takes the state mean. Counties with no 2019
+     price hold 1.1% of children 0-4 for centres and 2.0% for home care.
+   - **Geography with no 2019 price.** I interpolate each age group's price
+     linearly between the geography's nearest NDCP years before and after 2019
+     (2008-2022): CO 2015 and 2022, DC 2012 and 2022, NV 2016 and 2022. With no
+     year on one side, the geography takes the nearest year in 2016-2022, scaled
+     by the national change in each age group's price (MS home 2018).
+   - **No NDCP price in any year (IN, NM).** For each age group and setting, I
+     regress the log 2019 price of every priced county in the country on the log
+     of its median household income, the logs of its state's OEWS childcare wage
+     ratios (no BA, BA) and BEA 2019 RPP, and its women's labor force
+     participation, family poverty rate, and management-occupation share,
+     weighted by population. This is the Affordability Index model (its D173),
+     with our two wage ratios in place of its one wage. Each IN and NM county
+     takes its predicted price, and the state price is their child-weighted mean.
+     Ratios: IN 0.799 (centre) and 0.827 (home), NM 0.710 and 0.746.
+
+   The price then follows the formula above.
+3. **Centre.** One dollar shift is added to both national centre residuals, so
+   the p0 tier mix of local low and high prices equals the local centre price.
+   The national low-tier residual is negative, so a factor on the residuals
+   has no meaning. Shift range −$1.83 (SD) to +$3.24 (DC), median −$0.08 per
+   child-hour. The lowest local low-tier price is $1.16 (MS).
 4. **Home.** Home residual = local home price minus local home labour cost.
-   Factor on the national home residual 0.014 (MS) to 2.783 (DC), median 0.903.
-5. **Guard.** The build stops if any residual is 0 or less.
+   Factor on the national home residual 0.092 (MS) to 2.628 (DC), median 0.901.
+5. **Guard.** The build stops if a local tier price or a home residual is 0 or
+   less.
 
 The 2019 model centre price therefore matches NDCP (at the NSECE level) by
 construction, except in IN and NM, whose ratio is predicted. `state_data/code/16_ndcp_model_prices.R`
 (definitions in its header, results in
 `state_data/out/ndcp_model_prices_summary.csv`) compares the local and national
 residuals on the same states and weights: 46 states with an NDCP 2019 price in
-all three centre age groups. Local: Pearson correlation 0.9997, model mean /
-NDCP mean 1.094 (child-weighted 1.093; the NSECE level over the NDCP level, at
-the national age mix). National: Pearson correlation 0.86, ratio 1.122 (child-
-weighted 1.082). `state_supply_params.R --national-residual` restores the national value.
+all three centre age groups. Local: Pearson correlation 0.996, model mean /
+NDCP mean 0.830 (child-weighted 0.836; the NSECE level over the NDCP level, at
+the national age mix). National: Pearson correlation 0.86, ratio 0.853 (child-
+weighted 0.824). `state_supply_params.R --national-residual` restores the national value.
 
 `elasticities` stay national (no-BA 4, BA 2). The national values are
 assumptions (Borowsky et al. 2022, NBER w30140, section 4.4); no state
@@ -630,9 +648,9 @@ base-year labour `L_0` by education group (`no_ba`, `ba`).
 
 ```
 config/state/
-├── demand/<ST>.csv       # 2019 annual hours by target group (6 rows); state_data/code/00_build_demand_targets.R
-├── demand_counts/<ST>.csv # children, part_time by target group (6 rows); same script; read by state_data/cluster/baseline_consistency.R
-├── supply/<ST>.yaml      # supply params, schema = supply_2019.yaml; resources/supply/state_supply_params.R
+├── demand/<ST>_<year>.csv       # 2019 annual hours by target group (6 rows); state_data/code/00_build_demand_targets.R
+├── demand_counts/<ST>_<year>.csv # children, part_time by target group (6 rows); same script; read by state_data/cluster/baseline_consistency.R
+├── supply/<ST>_<year>.yaml      # supply params, schema = supply_2019.yaml; resources/supply/state_supply_params.R
 └── employment/<ST>.csv   # epop projections, year + 16-59 cells of epop_projections.csv; resources/epop/state_epop_projections.R
 ```
 
@@ -691,3 +709,118 @@ ECEC_STATE_ALPHA_PRICE=national ./slurm/launch_array.sh -r state_targets_smoke -
 
 Run the same runscript with the default as the reference. Start the runs at
 least one minute apart, because the output folder name is the minute timestamp.
+
+## 14. Fill tests
+
+Every state-input fill follows the fill rule of the national inputs
+(`docs/nsece_2019_to_2024_crosswalk.md`, "Fill rule"; Affordability Index
+D180). I set the criterion of each test here before I run it.
+
+1. **Scoring.** I mask values that are observed and predict them with the
+   current rule and with each alternative. A geography's value is masked as a
+   whole (leave one geography out), or a year is masked for a back-test. The
+   measures are mean absolute error, bias, and root mean squared error,
+   weighted by children 0-4 (Census PEP 2019). Intervals come from at least
+   2,000 paired bootstrap draws over the masked geographies (one set of
+   draws for every rule), seed 20261203. A back-test also resamples its
+   anchor years in moving blocks. Forests and folds use seed 76.
+2. **Choice.** An alternative replaces the current rule only if its error
+   is at least 5 percent lower and the interval on that gap lies wholly
+   below 0, or it removes a bias larger than the noise without raising the
+   error by more than 2 percent. The intervals are bias-corrected (BCa) and
+   adjusted for the number of alternatives (Bonferroni, level 1 − 0.05/k).
+   A fill with fewer than 10 masked geographies or 5 anchor years is
+   inconclusive and keeps its rule. A tie or noisy evidence keeps the
+   current rule. Each fill keeps one rule.
+3. **Tests.** `state_data/code/18a_fill_tests_programs.R`,
+   `18b_fill_tests_wages_prices.R`, `18c_fill_tests_employment_staffing.R`,
+   `18d_fill_tests_ndcp.R`, `18e_fill_tests_nsch_rate.R`, and
+   `18f_fill_tests_ndcp_projection.R` run the tests with local data, score
+   them with `fill_test_scoring.R`, and write
+   `state_data/out/fill_tests_<group>.csv`. Tests that need the NDCP county
+   file or NSECE microdata run on Bouchet.
+
+| Fill | Current rule | Masked truth | Alternatives |
+|---|---|---|---|
+| Head Start and pre-K overlap share (`pooled_overlap_share()`) | Slot-weighted mean of the 10 NIEER-branch geographies (9 states and DC) | Each of the 18 states with an observed share, left out | Unweighted mean, median, regression on the pre-K to Head Start slot ratio |
+| Occupation suppressed in OEWS (`group_ratio()`, `annual_wage_ratios.R`) | Drop the occupation, renormalize the weights | Each reported state-occupation cell, masked | State's other occupations times the national occupation ratio, region ratio for the occupation |
+| Wage ratio after the last OEWS year (`get_state_supply_year_factors()`) | Carry the last year forward | Ratios 1 to 4 years after anchor years 2019 to 2023 | Partial reversion to 1, region mean change |
+| State employment rate relative to the nation after the last ACS year (`state_epop_projections.R`) | Hold the last year's gap | Gaps 1 to 5 years after anchor years 2008 to 2019 | Partial reversion, linear trend |
+| Small state-sex-age employment cells (`state_epop_projections.R`) | Two-year pool, no shrinkage | Next two years' cell rates | Shrinkage toward the region cell |
+| State staffing per child (`observed_indices()`) | NSECE region and density cells at the state's density mix | ACS staff hours per child by state, left out | Region mean of the other states, regression on density and legal ratios |
+| NDCP ratio for states with no price (IN, NM) | Regression on OEWS wage ratios and RPP | Each of the 49 priced states, left out, both settings | Region mean, five nearest states on the same covariates, forest, Affordability Index national county model |
+| NDCP year when 2019 is missing | Nearest year, scaled by the national change | 2019 price of states that have one, masked under three gap patterns (2019 only, 2016-2021, 2017-2021), pooled | Linear interpolation, the state's own trend, no scaling, scaling by the CPI for day care and preschool (Affordability Index) |
+| NDCP counties with no price | Child-weighted mean of priced counties | Counties with a price not from NDCP's statewide regression, 20% masked per fold (5 folds, 3 repeats) | NDCP's own imputed values (none exist for an observed county), density-cell mean, Affordability Index county-covariate fill |
+| State NSCH rate in a base year with no NSCH wave (2024) | 2016-19 pool, scaled to the base year's national level | 2020, 2021, and 2022 waves, 1 and 2 years after the last wave used, each rule scaled to the held-out national mean | Latest wave, latest 2 waves, all waves, latest wave shrunk toward the pool, region mean, national |
+| NDCP ratio after the last NDCP year (2022) | Carry the last year forward | Ratios 2 years after anchor years 2010 to 2020 | 3-year mean, reversion toward 1 (two speeds), 5-year trend, damped trend, region mean change |
+| NSECE universe ratio (Bouchet) | One national ratio (1.098) | Region ratios | Region ratio |
+| Paid-center price tier line in thin density cells (Bouchet) | Regional high-density median times national density ratio | Held-out centers by cell | Cell median, region median |
+
+Fills with no true value to score keep their rule: NYC takes New York's NSCH
+rate and NIEER overlap share, Head Start and Early Head Start conversion
+constants, NYC Head Start counts from the city's 2026 slot share, a missing
+NYC price wedge of 1.0, the national licensed share of home care (0.257),
+tract urban share for the NSECE 2-mile circle, national supply elasticities,
+and 2024 population weights after 2024. Fallbacks that never fire today
+(missing NDCP age groups, all-occupation wage fallback, sub-state wage ratio,
+thin NSECE staffing cells) are not tested.
+
+4. **Results.** The table gives each fill's child-weighted mean absolute error
+   for the current rule and the best alternative, with 95 percent bootstrap
+   intervals, from the CSV files in `state_data/out/`. Errors are in the
+   fill's own units: a share, a ratio, percentage points, or percent.
+   Three fills change rule. The NSECE universe ratio and tier-line tests need
+   the NSECE microdata on Bouchet and have not run.
+
+| Fill | Masked units | Current rule, MAE | Best alternative, MAE | Change | Choice |
+|---|---|---|---|---|---|
+| Head Start and pre-K overlap share | 18 states | 0.095 (0.061-0.139) | Same mean over all 18 observed states, 0.094 | −0.8% | Keep |
+| Occupation suppressed in OEWS | 50 states | 0.024 (0.018-0.028) | State's other occupations, 0.024 | +2.2% | Keep |
+| Wage ratio after the last OEWS year | 51 states | 0.039 (0.035-0.042) | Partial reversion to 1, 0.039 | +0.2% | Keep |
+| Employment rate gap after the last ACS year | 51 states | 0.0100 (0.0080-0.0116) | Partial reversion, 0.0101 | +1.2% | Keep |
+| Small employment cells, rate in points | 51 states | 1.835 (1.37-2.20) | Shrinkage toward region cell, 1.825 | −0.6% | Keep |
+| State staffing per child, all centre hours | 51 states | 0.115 (0.092-0.147) | Region mean of other states, 0.104 | −9.2% | Keep (see below) |
+| NDCP ratio, IN and NM, both settings | 49 states | 0.110 (0.095-0.130) | Index county model, 0.081 (0.065-0.103) | −27% | **Change** |
+| NDCP year when 2019 is missing, percent | 46 states | 3.08 (2.56-3.69) | Linear interpolation, 2.24 (1.66-2.89) | −27% | **Change** |
+| NDCP counties with no price, percent | 35 states | 1.57 (1.29-1.92) | Index county-covariate fill, 0.98 (0.80-1.25) | −38% | **Change** |
+| State NSCH rate, no wave in base year, rate | 51 states, 5 target sets | 0.0415 (0.034-0.051) | Latest wave shrunk toward the pool, 0.0411 | −1.1% | Keep |
+| NDCP ratio after the last NDCP year, percent | 47 states, 11 anchor years | 3.84 (3.01-4.90) | Damped 5-year trend, 4.21 | +9.6% | Keep |
+
+   - **Staffing.** The region mean has the lowest error when the truth is ACS
+     staff hours per child in all centre care, but the adjusted interval on
+     the gap includes 0. It loses (+7.5%) when the truth is staff hours
+     per child in paid centre care, where the current rule has the lowest error
+     (0.100). The choice depends on the truth definition, so the evidence is
+     noisy, and the current rule stays.
+   - **Small employment cells.** Over cells with fewer than 500 records (16
+     states), shrinkage cuts the error by 4.3% and removes the raw pool's bias
+     (+0.46 points, interval 0.27 to 0.70). Over all cells, shrinkage adds a
+     bias (−0.06 points, interval −0.10 to −0.01). One rule covers all cells,
+     so the raw pool stays.
+   - **NDCP ratio.** The Index county model has the lowest error in both
+     settings (−32% centres, −20% home care) and no bias (−0.001, interval
+     −0.032 to 0.029). The next best, five nearest states, cuts the error by
+     6.3% pooled and loses for home care. The two settings use one rule.
+   - **NDCP year.** Interpolation wins pooled over the three gap patterns. By
+     pattern, it cuts the error by 67% where 2019 alone is missing and by 26%
+     where only 2022 is left in the window. It ties (−1.5%) where 2016 and
+     2022 bracket the gap. Scaling by the CPI in place of the national NDCP
+     change cuts the pooled error by 12%, less than interpolation.
+   - **NDCP counties.** Only 4 states have counties with prices NDCP did not
+     model at all. I score instead on counties whose price is not from NDCP's
+     statewide regression (91% of priced-county children). The current rule's
+     bias (−0.17%, interval −0.26% to −0.11%) excludes 0. The Index fill
+     removes it (−0.03%, interval −0.16% to 0.14%). A density-cell mean cuts
+     the error by 18% and keeps a bias. On the 4 states with unmodelled
+     counties alone the test is inconclusive (too few states).
+   - **NSCH rate.** NSCH dropped the participation question (k6q20) after
+     2022, so a 2024 base year has no wave. The 2016-19 pool ties with
+     shrinking the latest wave toward it and beats every rule that leans on
+     the latest waves (+17% to +36%). With 3 held-out waves the test is
+     inconclusive, and the pool stays. The 2024 level comes from NSECE: the
+     share of children 0-4 in 10 or more hours of regular care rose from
+     0.452 (2019) to 0.519 (2024), a factor of 1.148. NSCH shows the rate
+     falling from 2019 to 2022, so the two surveys disagree on direction.
+   - **NDCP projection.** A 2024 base year needs NDCP ratios 2 years past
+     the last NDCP year (2022). Carrying 2022 forward has the lowest error.
+     Every trend and reversion rule adds error.

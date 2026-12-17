@@ -679,36 +679,40 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     fread() %>%
     tibble()
 
-  # County (sub-state runs, SUBSTATE_GEOGRAPHIES, constants.R). Raw pull lacks
-  # COUNTYFIP, PUMA -- join household crosswalk from IPUMS usa:33, same 2019
-  # 1-year sample (resources/acs/acs_county_crosswalk_2019.py), on SERIAL --
-  # 2019 ACS only (no 2024 crosswalk yet: sub-state runs need 2019 pairing);
-  # CBSERIAL must agree, else extracts differ. No crosswalk -> no countyfip
-  # (sub-state run fails at simulation init). PUMA no longer read (urban
-  # density not a forest feature, 2026-10-14).
+  # State, county of each household (state runs; SUBSTATE_GEOGRAPHIES,
+  # constants.R) -- own lookup by SERIAL, joined to households table only.
+  # acs_raw stays as read: every other output byte-identical to v2-dev,
+  # acs_tax_states fingerprint matches tax shells. County: raw COUNTYFIP, else
+  # 2019 crosswalk from IPUMS usa:33, same 1-year sample
+  # (resources/acs/acs_county_crosswalk_2019.py), CBSERIAL must agree. No
+  # STATEFIP / county -> NA (state, sub-state run fails at simulation init).
+  geo_lookup <- acs_raw %>%
+    filter(YEAR == acs_year) %>%
+    select(SERIAL, any_of(c('CBSERIAL', 'STATEFIP', 'COUNTYFIP'))) %>%
+    distinct(SERIAL, .keep_all = TRUE)
   county_xwalk_path <- file.path('resources', 'acs',
                                  'US_ACS__household_county_puma_crosswalk__2019.csv.gz')
-  xwalk_cols <- setdiff(c('COUNTYFIP', 'PUMA'), names(acs_raw))
-  if (acs_year == 2019 && length(xwalk_cols) > 0 && file.exists(county_xwalk_path)) {
+  if (acs_year == 2019 && !'COUNTYFIP' %in% names(geo_lookup) && file.exists(county_xwalk_path)) {
     # Base gzfile reader -- fread needs R.utils for .gz
-    county_xwalk <- utils::read.csv(gzfile(county_xwalk_path),
-                                    colClasses = 'numeric') %>%
+    county_xwalk <- utils::read.csv(gzfile(county_xwalk_path), colClasses = 'numeric') %>%
       tibble() %>%
-      select(SERIAL, xw_cbserial = CBSERIAL, all_of(xwalk_cols))
-    acs_raw <- left_join(acs_raw, county_xwalk, by = 'SERIAL')
+      transmute(SERIAL = as(SERIAL, class(geo_lookup$SERIAL)[1]), xw_cbserial = CBSERIAL, COUNTYFIP)
+    geo_lookup <- left_join(geo_lookup, county_xwalk, by = 'SERIAL')
     # as.numeric: fread may read 13-digit CBSERIAL as integer64
-    bad <- acs_raw$YEAR == 2019 &
-      (is.na(acs_raw$xw_cbserial) | acs_raw$xw_cbserial != as.numeric(acs_raw$CBSERIAL))
+    bad <- is.na(geo_lookup$xw_cbserial) | geo_lookup$xw_cbserial != as.numeric(geo_lookup$CBSERIAL)
     if (any(bad)) {
-      stop(sum(bad), ' 2019 person records fail the county crosswalk join ',
+      stop(sum(bad), ' 2019 households fail the county crosswalk join ',
            '(SERIAL absent or CBSERIAL disagrees): ', county_xwalk_path,
            ' is not built from this raw pull. Rebuild it with ',
            'resources/acs/acs_county_crosswalk_2019.py.')
     }
-    acs_raw <- select(acs_raw, -xw_cbserial)
-    cat('  County crosswalk joined (', paste(xwalk_cols, collapse = ', '), '): ',
-        county_xwalk_path, '\n', sep = '')
+    cat('  County crosswalk joined: ', county_xwalk_path, '\n', sep = '')
   }
+  geo_lookup <- tibble(
+    hh_id     = geo_lookup$SERIAL,
+    statefip  = if ('STATEFIP' %in% names(geo_lookup)) as.integer(geo_lookup$STATEFIP) else NA_integer_,
+    countyfip = if ('COUNTYFIP' %in% names(geo_lookup)) as.integer(geo_lookup$COUNTYFIP) else NA_integer_
+  )
 
   # Own tax-unit crosswalk: tax_unit_crosswalk_r1_<year>.csv beside ipums_usa.csv
   # (serialno, sporder, tax_unit, agi -- same columns as the 2019 corrected
@@ -852,7 +856,6 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         HHWT,
         HHINCOME,
         REGION,
-        any_of(c('STATEFIP', 'COUNTYFIP', 'PUMA')),
         PERNUM, PERWT,
         AGE, SEX, MARST, RACE, HISPAN, EDUC, EDUCD,
         RELATE, GCRESPON,
@@ -939,16 +942,13 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         income    = first(HHINCOME),
         # IPUMS REGION is a 2-digit division code (11-42). First digit is region.
         region    = first(REGION) %/% 10L,
-        # State FIPS code for state-level analysis (docs/state_level_analysis.md).
-        # NA when the raw pull predates STATEFIP; state runs then fail loudly
-        # at simulation init.
-        statefip  = if ('STATEFIP' %in% names(acs)) first(STATEFIP) else NA_integer_,
-        # IPUMS county within state (0 = not identified) for sub-state runs;
-        # NA w/out COUNTYFIP -- sub-state run then fails at simulation init
-        countyfip = if ('COUNTYFIP' %in% names(acs)) first(COUNTYFIP) else NA_integer_,
         n_members = n(),
         .groups   = 'drop'
-      )
+      ) %>%
+      # State FIPS, IPUMS county within state (0 = not identified) for state,
+      # sub-state runs (geo_lookup above)
+      left_join(geo_lookup, by = 'hh_id') %>%
+      relocate(statefip, countyfip, .after = region)
 
     # Grandparent of a child 12 and under in household (gp, care-forest input;
     # matches NSECE HHCOMP_RELATIONS_GPARENT; Anna, 2026-11-23): a child's

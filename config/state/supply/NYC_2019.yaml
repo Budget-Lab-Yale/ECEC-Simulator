@@ -1,0 +1,60 @@
+year: 2019.0
+labor_requirements:
+  unpaid_center_based:
+    no_ba: 0.056721346102106
+    ba: 0.0669857402924933
+  low_price_center_based:
+    no_ba: 0.1727260935064952
+    ba: 0.0442648762139806
+  high_price_center_based:
+    no_ba: 0.1544087254660147
+    ba: 0.0760034092680895
+  paid_home_based:
+    no_ba: 0.1533210314577444
+    ba: 0.0329670511892553
+labor_cost_multipliers:
+  unpaid_center_based:
+    no_ba: 1.25
+    ba: 1.25
+  low_price_center_based:
+    no_ba: 1.25
+    ba: 1.25
+  high_price_center_based:
+    no_ba: 1.25
+    ba: 1.25
+  paid_home_based:
+    no_ba: 0.8682628999999999
+    ba: 0.8512656
+wages:
+  no_ba: 14.8871584771799981
+  ba: 25.2411145632
+elasticities:
+  no_ba: 4.0
+  ba: 2.0
+per_unit_residual:
+  unpaid_center_based: .na.real
+  low_price_center_based: 0.3216506981090762
+  high_price_center_based: 3.847500698109076
+  paid_home_based: 2.8324935504275945
+wage_path:
+- year: 2019
+  no_ba: 1.0
+  ba: 1.0
+- year: 2020
+  no_ba: 1.018573285760864
+  ba: 1.0385061923802612
+- year: 2021
+  no_ba: 0.9401930796354496
+  ba: 0.9694104468447859
+- year: 2022
+  no_ba: 0.9689954470400648
+  ba: 0.9363542320332512
+- year: 2023
+  no_ba: 0.9840440182025302
+  ba: 0.9801706674026758
+- year: 2024
+  no_ba: 0.9644457875014656
+  ba: 0.9747130392025376
+- year: 2025
+  no_ba: 0.9495157098292174
+  ba: 1.0051017911937554

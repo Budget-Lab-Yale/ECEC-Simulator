@@ -10,7 +10,7 @@ national <- p0 %>% mutate(ecec_type = unname(P0_TYPE_MAP[ecec_type]),
                           hours = children * ifelse(hours_choice == 'pt', 500, 2000)) %>%
   group_by(ecec_type) %>% summarise(national_calibration_hours = sum(hours), .groups = 'drop')
 states <- bind_rows(lapply(geos, function(geo) {
-  x <- read_csv(file.path('config', 'state', 'demand', paste0(geo, '.csv')), show_col_types = FALSE)
+  x <- read_csv(state_input_path('demand', geo, DEFAULT_STATE_BASE_YEAR), show_col_types = FALSE)
   stopifnot(nrow(x) == 6, setequal(x$ecec_type, ECEC_TYPES))
   x
 })) %>% group_by(ecec_type) %>% summarise(state_sum_hours = sum(annual_hours), .groups = 'drop')

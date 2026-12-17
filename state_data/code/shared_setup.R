@@ -7,6 +7,13 @@
 
 STATE_DATA_ROOT <- 'state_data'
 source('src/shared_functions/get_raw_data_path.R')
+# state_input_path(), state_input_files() -- config/state/<kind>/<GEO>_<year>
+source('src/shared_functions/state_input_path.R')
+
+# Base years state inputs exist for (NSECE survey years, as main's
+# --nsece-year). Diagnostics read the default.
+STATE_BASE_YEARS        <- c(2019L)
+DEFAULT_STATE_BASE_YEAR <- 2019L
 
 # NSECE HH9_REGION codes -> Census region keys, spelled as
 # 00_build_demand_targets.R's NSECE_* tables and out/nsece_constants.csv spell

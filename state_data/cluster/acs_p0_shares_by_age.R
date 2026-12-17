@@ -22,7 +22,7 @@
 #
 # Usage, from repo root (cluster):
 #   Rscript state_data/cluster/acs_p0_shares_by_age.R <interface_dir> <out.csv> [<p0_summary.csv>]
-#     [--kindergarten <flags.csv>]
+#     [--kindergarten <flags.csv>] [--year 2024]
 #------------------------------------------------------------------------------
 
 source('state_data/cluster/acs_p0_shares.R')   # helpers; main guarded
@@ -38,7 +38,7 @@ child_ages <- function(iface, pu_type, ad) {
   # Returns: (list) ages, ids -- n_units x n_children matrices
   #----------------------------------------------------------------------------
 
-  cal <- fread(file.path(iface, 'estimation', 'data', paste0('calibration_', pu_type, '_2019.csv')))
+  cal <- fread(file.path(iface, 'estimation', 'data', paste0('calibration_', pu_type, '_', P0_YEAR, '.csv')))
   keys <- intersect(names(ad$row_ids), c('hh_id', 'parent_unit_id', 'pseudofamily_id'))
   if (!length(keys)) stop(pu_type, ': alpha row_ids share no id column w/ calibration file')
   cat(pu_type, ': joining on ', paste(keys, collapse = ', '), '\n', sep = '')
@@ -97,6 +97,7 @@ geo_children_by_age <- function(ad, n_children, geo_hh, ages, kg) {
 
 main_by_age <- function(args = commandArgs(trailingOnly = TRUE)) {
 
+  args <- take_year(args)
   kg_f <- NULL
   if ('--kindergarten' %in% args) {
     i <- match('--kindergarten', args)
@@ -112,7 +113,7 @@ main_by_age <- function(args = commandArgs(trailingOnly = TRUE)) {
     k <- fread(kg_f)
     paste(k$SERIAL, k$PERNUM)
   }
-  hh <- fread(file.path(iface, 'estimation', 'data', 'acs_households_2019.csv')) %>% tibble()
+  hh <- fread(file.path(iface, 'estimation', 'data', paste0('acs_households_', P0_YEAR, '.csv'))) %>% tibble()
   geo_hh <- geo_hh_ids(hh, skip_errors = FALSE)
 
   # Sub-state geography w/ own p0 (NYC income ranks) -- as acs_p0_shares.R

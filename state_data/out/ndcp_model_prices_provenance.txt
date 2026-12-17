@@ -1,75 +1,75 @@
 script: state_data/code/16_ndcp_model_prices.R
-run at: 2026-11-06 15:52:04 EST
-git commit: f0d707c0fea5c112d1a2c82a7e9a8341e5b163cb
-git dirty files:  M config/state/supply/AK.yaml |  M config/state/supply/AL.yaml |  M config/state/supply/AR.yaml |  M config/state/supply/AZ.yaml |  M config/state/supply/CA.yaml |  M config/state/supply/CO.yaml |  M config/state/supply/CT.yaml |  M config/state/supply/DC.yaml |  M config/state/supply/DE.yaml |  M config/state/supply/FL.yaml |  M config/state/supply/GA.yaml |  M config/state/supply/HI.yaml |  M config/state/supply/IA.yaml |  M config/state/supply/ID.yaml |  M config/state/supply/IL.yaml |  M config/state/supply/IN.yaml |  M config/state/supply/KS.yaml |  M config/state/supply/KY.yaml |  M config/state/supply/LA.yaml |  M config/state/supply/MA.yaml |  M config/state/supply/MD.yaml |  M config/state/supply/ME.yaml |  M config/state/supply/MI.yaml |  M config/state/supply/MN.yaml |  M config/state/supply/MO.yaml |  M config/state/supply/MS.yaml |  M config/state/supply/MT.yaml |  M config/state/supply/NC.yaml |  M config/state/supply/ND.yaml |  M config/state/supply/NE.yaml |  M config/state/supply/NH.yaml |  M config/state/supply/NJ.yaml |  M config/state/supply/NM.yaml |  M config/state/supply/NV.yaml |  M config/state/supply/NY.yaml |  M config/state/supply/NYC.yaml |  M config/state/supply/OH.yaml |  M config/state/supply/OK.yaml |  M config/state/supply/OR.yaml |  M config/state/supply/PA.yaml |  M config/state/supply/RI.yaml |  M config/state/supply/SC.yaml |  M config/state/supply/SD.yaml |  M config/state/supply/TN.yaml |  M config/state/supply/TX.yaml |  M config/state/supply/UT.yaml |  M config/state/supply/VA.yaml |  M config/state/supply/VT.yaml |  M config/state/supply/WA.yaml |  M config/state/supply/WI.yaml |  M config/state/supply/WV.yaml |  M config/state/supply/WY.yaml |  M docs/state_level_analysis.md |  M resources/supply/US_DOL_NDCP__local_care_prices__2019.csv |  M resources/supply/US_DOL_NDCP__local_care_prices__2019.csv.provenance.txt |  M resources/supply/ndcp_local_prices_2019.R |  M state_data/out/ndcp_historical_home_price_summary.csv |  M state_data/out/ndcp_historical_home_prices.csv |  M state_data/out/ndcp_historical_price_summary.csv |  M state_data/out/ndcp_historical_prices.csv |  M state_data/out/ndcp_model_prices.csv |  M state_data/out/ndcp_model_prices_provenance.txt |  M state_data/out/ndcp_model_prices_summary.csv
+run at: 2026-12-17 13:27:13 EST
+git commit: d4768a481d0d4e0358bb3fcecd633efcf456b951
+git dirty files:  M config/state/supply/AK_2019.yaml |  M config/state/supply/AL_2019.yaml |  M config/state/supply/AR_2019.yaml |  M config/state/supply/AZ_2019.yaml |  M config/state/supply/CA_2019.yaml |  M config/state/supply/CO_2019.yaml |  M config/state/supply/CT_2019.yaml |  M config/state/supply/DC_2019.yaml |  M config/state/supply/DE_2019.yaml |  M config/state/supply/FL_2019.yaml |  M config/state/supply/GA_2019.yaml |  M config/state/supply/HI_2019.yaml |  M config/state/supply/IA_2019.yaml |  M config/state/supply/ID_2019.yaml |  M config/state/supply/IL_2019.yaml |  M config/state/supply/IN_2019.yaml |  M config/state/supply/KS_2019.yaml |  M config/state/supply/KY_2019.yaml |  M config/state/supply/LA_2019.yaml |  M config/state/supply/MA_2019.yaml |  M config/state/supply/MD_2019.yaml |  M config/state/supply/ME_2019.yaml |  M config/state/supply/MI_2019.yaml |  M config/state/supply/MN_2019.yaml |  M config/state/supply/MO_2019.yaml |  M config/state/supply/MS_2019.yaml |  M config/state/supply/MT_2019.yaml |  M config/state/supply/NC_2019.yaml |  M config/state/supply/ND_2019.yaml |  M config/state/supply/NE_2019.yaml |  M config/state/supply/NH_2019.yaml |  M config/state/supply/NJ_2019.yaml |  M config/state/supply/NM_2019.yaml |  M config/state/supply/NV_2019.yaml |  M config/state/supply/NYC_2019.yaml |  M config/state/supply/NY_2019.yaml |  M config/state/supply/OH_2019.yaml |  M config/state/supply/OK_2019.yaml |  M config/state/supply/OR_2019.yaml |  M config/state/supply/PA_2019.yaml |  M config/state/supply/RI_2019.yaml |  M config/state/supply/SC_2019.yaml |  M config/state/supply/SD_2019.yaml |  M config/state/supply/TN_2019.yaml |  M config/state/supply/TX_2019.yaml |  M config/state/supply/UT_2019.yaml |  M config/state/supply/VA_2019.yaml |  M config/state/supply/VT_2019.yaml |  M config/state/supply/WA_2019.yaml |  M config/state/supply/WI_2019.yaml |  M config/state/supply/WV_2019.yaml |  M config/state/supply/WY_2019.yaml |  M docs/state_level_analysis.md |  M resources/supply/US_DOL_NDCP__local_care_prices__2019.csv |  M resources/supply/US_DOL_NDCP__local_care_prices__2019.csv.provenance.txt |  M resources/supply/US_NSECE__national_supply_parameters__2019.yaml |  M resources/supply/state_supply_params.R |  M state_data/out/ndcp_model_prices.csv |  M state_data/out/ndcp_model_prices_summary.csv
 R: R version 4.6.1 (2026-06-24 ucrt)
 settings: model price = 2019 base supply price x 40; tier weights = p0 children;
   NDCP = 2019 county medians, PEP 0-4 weights; ages infant 0-1, toddler 2, preschool 3-4;
   geo = age groups weighted by model paid-centre children; NYC out of summary
 p0 input metadata: calibration_interface: 202610191203 | income_rank: national_rpp | urban_density: 1 | a90886dd4638f789facb2451e3fcf9ab  /nfs/roberts/project/pi_nrs36/agr55/ecec-state/runs/1021-data-updates/p0_by_age.csv
-git status of code files: (none)
+git status of code files:  M resources/supply/state_supply_params.R
 code (md5):
-  ff766db059110277863a8bf849a3f2cb  state_data/code/16_ndcp_model_prices.R
-  47aa4474d69508fded3ea2e304320338  state_data/code/11_ndcp_price_comparison.R
-  dcf20d3ce756ff67d3f50b7c1f9922de  state_data/code/shared_setup.R
-  81a7b6737ea2eb24a4c542cc1bb08a50  src/shared_functions/get_raw_data_path.R
-  7ec60209818a6158d931e5051d8780db  src/shared_functions/constants.R
-  db716e928284ffedda5fc92073167ea2  src/shared_functions/reprice_alpha_to_state_supply.R
+  e81c33441033f0a7f90f25181e2b3b59  state_data/code/16_ndcp_model_prices.R
+  7220538d629ceefcea7bc9059ef1cd93  state_data/code/11_ndcp_price_comparison.R
+  fd756c83672a6cf7aa8c56c513c8302e  state_data/code/shared_setup.R
+  c402a5066a51e209d571b7d3b68625c1  src/shared_functions/get_raw_data_path.R
+  70e75f404e9a66aaf1419694eab5e7f4  src/shared_functions/constants.R
+  42f77c14f59f209c81ebe1acc148ab12  src/shared_functions/reprice_alpha_to_state_supply.R
   64e59b2ea9f17aa674e93302bd281406  src/shared_functions/get_state_supply_year_factors.R
-  a26015c18eaed3af98903622451080e6  resources/supply/state_supply_params.R
+  49586a6bd0df933f496ac2a5e7eddc47  resources/supply/state_supply_params.R
 inputs (md5):
   ef1b0b9731808915d550a16841bccc6a  resources/ndcp/US_DOL__national_database_childcare_prices_county__2008-2022.xlsx
   99bef65b1b0ab00a5f3fdfe6a4c98d42  resources/census_population/US_PEP__population_children_age_0_4_by_county__2019.csv
   a90886dd4638f789facb2451e3fcf9ab  resources/acs/US_ACS__p0_children_by_care_type_hours_age__2019.csv
-  5d88d072df10125912332df905cb6be4  config/state/supply/AK.yaml
-  db1562223e702f1a3acc8fae155d2263  config/state/supply/AL.yaml
-  11dc431ecbececb2ffcbf62317e57d8a  config/state/supply/AR.yaml
-  c880f40ebfd889d56b380b89b5a8c9dd  config/state/supply/AZ.yaml
-  ff674fd28f271f7d16c213519fe7e6d2  config/state/supply/CA.yaml
-  d4ea6675b3dad1bf5ddf09e95708d358  config/state/supply/CO.yaml
-  352ab09ab2434a4d65ddf92191b96222  config/state/supply/CT.yaml
-  86e4eb8af9ace6802e28fa663d4e4328  config/state/supply/DC.yaml
-  f907ffdc3c1fab0aff06f388c4318947  config/state/supply/DE.yaml
-  9abcff8756e5c3f66f5732d34fa1a6f3  config/state/supply/FL.yaml
-  5a6fd01ecc9be86c0518cd2a87b1016e  config/state/supply/GA.yaml
-  bb2c78c772aee987dbb3071c5fda3f46  config/state/supply/HI.yaml
-  85ce7f81f67299482352da340c2bb42a  config/state/supply/IA.yaml
-  5720a1034a38a605105db2976be87144  config/state/supply/ID.yaml
-  e376752e277280f10d9d4bdd9bd4603e  config/state/supply/IL.yaml
-  95800245e2c2b376cf8c49fa60a5b355  config/state/supply/IN.yaml
-  80ee2dfd9199e1c7f65a32acc2df2f6c  config/state/supply/KS.yaml
-  8dfbd3b05e1cb98bdf998b68d83a1875  config/state/supply/KY.yaml
-  330a186448749546c89288e958b9712e  config/state/supply/LA.yaml
-  a034d2cc1c619315fd3e78bf217eb94a  config/state/supply/MA.yaml
-  507499ec1d846c36215369267e6e4827  config/state/supply/MD.yaml
-  27b33e3bcc32d77ce1d3944a42147773  config/state/supply/ME.yaml
-  bfdd2306bcdfa45dbae98dda4c73633b  config/state/supply/MI.yaml
-  77299e4713c54e5a418aaa91892e3e97  config/state/supply/MN.yaml
-  68b738758c1b787ee938c5c021857454  config/state/supply/MO.yaml
-  914955559500b72cfeb42e9bc1fc4cf1  config/state/supply/MS.yaml
-  692e02e214de5a3f8bb7121f573c81bd  config/state/supply/MT.yaml
-  178ecef912c7b3432ca262af6cc223a9  config/state/supply/NC.yaml
-  0269a624cd7ec0a0c8bcc4e78fae9956  config/state/supply/ND.yaml
-  3445a14b00afa34948b643f809425c5f  config/state/supply/NE.yaml
-  b0cfdbd1ccc233561855570c710abc3a  config/state/supply/NH.yaml
-  bd1fb7221b2fa772f0fa117df2611b74  config/state/supply/NJ.yaml
-  6eb35ced8b4438478bc598d7a0ec379c  config/state/supply/NM.yaml
-  aed40991f5cc6638733fb03baeda51dc  config/state/supply/NV.yaml
-  f3782530ffc37f8bae6ecf36ca31250e  config/state/supply/NY.yaml
-  8b0aec0df41dff6a1def5168792c40ed  config/state/supply/NYC.yaml
-  c723fe48bc0740f7a50c70b9ba29ff30  config/state/supply/OH.yaml
-  06969636da052d384caae9c2605c79e6  config/state/supply/OK.yaml
-  435f939034fc57d857fc6636239bcf19  config/state/supply/OR.yaml
-  2e9bbab0816b1c381e6de16a78a7abd5  config/state/supply/PA.yaml
-  0f7fa012b767766f9c7857937e60864d  config/state/supply/RI.yaml
-  465646715b499b1649324d91c9ad9cd2  config/state/supply/SC.yaml
-  aca4ae3c250422d00fdf48e96ffa2d85  config/state/supply/SD.yaml
-  f8c9ca6f10f9e483b5bba673d84b3524  config/state/supply/TN.yaml
-  8e476b7389a5e0cf243ab0a58991edeb  config/state/supply/TX.yaml
-  c8b45df151ba76c1951ab2849ab8f96d  config/state/supply/UT.yaml
-  6f6beaf52c46c8bb9106acdac6aec869  config/state/supply/VA.yaml
-  749f5c47251719a2291ca7c01225a520  config/state/supply/VT.yaml
-  1da4ec81475fa3e3fe3a0647fc41e950  config/state/supply/WA.yaml
-  8c62cb62b1a4023277587cf1f3a539c8  config/state/supply/WI.yaml
-  faad1144c8bf687ff9b35a19afbcc1a2  config/state/supply/WV.yaml
-  85611ead62c3bbc67615b70378a6949f  config/state/supply/WY.yaml
+  3a767fbacc8809f796718b23e7aee6af  config/state/supply/AK_2019.yaml
+  8acd62c530fffe4ee528972fe0b7050d  config/state/supply/AL_2019.yaml
+  907e9c78636ab2f334d7b4580b3caa4f  config/state/supply/AR_2019.yaml
+  a56652b2e7284fb5672133e27a379cce  config/state/supply/AZ_2019.yaml
+  2e004a03b839f35f57cb24e4dca5096a  config/state/supply/CA_2019.yaml
+  caae308abb101cddc3ffdc7c9e10236f  config/state/supply/CO_2019.yaml
+  98a1626b8bfb2519b5a02b9c480f9d1c  config/state/supply/CT_2019.yaml
+  9653d7fb328319ede3b5c3aded14b6e6  config/state/supply/DC_2019.yaml
+  663df7309ff116a74559bbadf438abd2  config/state/supply/DE_2019.yaml
+  4b864d01fd6b5706e793add2ee18505d  config/state/supply/FL_2019.yaml
+  e21f2a19412a0d981cdbd855774e575b  config/state/supply/GA_2019.yaml
+  6758f5676db9b417bd3cfad4d4020b31  config/state/supply/HI_2019.yaml
+  c654ecae30f82353e0226fba9cef604f  config/state/supply/IA_2019.yaml
+  6945d25eb8b985ca9ab6c5573e1d5f15  config/state/supply/ID_2019.yaml
+  806fb8e24d4172ffa28d93a932b739d2  config/state/supply/IL_2019.yaml
+  002277634e38d0be3f5f8f73925c51df  config/state/supply/IN_2019.yaml
+  f87a37914dfd8c47e4c31a7ed1a070da  config/state/supply/KS_2019.yaml
+  7d347ceccc229d1d432110f7ecd216f1  config/state/supply/KY_2019.yaml
+  644c40c4ff74c21aade5281034e0e735  config/state/supply/LA_2019.yaml
+  78d51f343046c195ca24ab10d5e5bc06  config/state/supply/MA_2019.yaml
+  59959736b16b04ce9e351cb810f8f8b6  config/state/supply/MD_2019.yaml
+  d77f47790fb9606d004d2305a8249a60  config/state/supply/ME_2019.yaml
+  57ef0061f8e6622e71686cdc02a10e4d  config/state/supply/MI_2019.yaml
+  a4426914a6599079d92696eecdb0b58f  config/state/supply/MN_2019.yaml
+  3d0c8a17558f51cab4d6b9374d0d8bd0  config/state/supply/MO_2019.yaml
+  eea134eb36071577e64d6a2f4ca8c374  config/state/supply/MS_2019.yaml
+  213ee06ebcedad7d87d81d548a9fa297  config/state/supply/MT_2019.yaml
+  6ffa461f6df11b8917974bb8dc5f4550  config/state/supply/NC_2019.yaml
+  48d07ff5ad89d4edb89b1eefdd003b9d  config/state/supply/ND_2019.yaml
+  7b33c29687c1b0b01cc34e05998a7c08  config/state/supply/NE_2019.yaml
+  68fc61587707275ab29f496b4b2c604c  config/state/supply/NH_2019.yaml
+  08c10fe0544518ce97c83e894792b8b3  config/state/supply/NJ_2019.yaml
+  00960a522feda7232acd6f3545296063  config/state/supply/NM_2019.yaml
+  cc8e79110a3b494af4781f0b1fcc955d  config/state/supply/NV_2019.yaml
+  f7cedddfb2a0267895afd5c0e7f04f7c  config/state/supply/NY_2019.yaml
+  6855c6b0c6ef4d1842b4638b3300eca4  config/state/supply/NYC_2019.yaml
+  5b1b6f12037e2d014912095571fb7633  config/state/supply/OH_2019.yaml
+  38210f116e3a2fd24fda62f3f0a1bb42  config/state/supply/OK_2019.yaml
+  021f67786d3dc29cf071d5d47bfc4b04  config/state/supply/OR_2019.yaml
+  e03be46ff1996c46caba34b184259f92  config/state/supply/PA_2019.yaml
+  d3eae534e670365f6027ce895bae34df  config/state/supply/RI_2019.yaml
+  2c49772c404a91e87b623bb30d8ebc6a  config/state/supply/SC_2019.yaml
+  2c0b064fbd06d0d6cec13289ab2cdaec  config/state/supply/SD_2019.yaml
+  59f0fb567e943208236c4ad77e99fa34  config/state/supply/TN_2019.yaml
+  f5521cdc50fbd43dafe7420cf2677313  config/state/supply/TX_2019.yaml
+  5c4646828b22b7669778ebd97bbb479c  config/state/supply/UT_2019.yaml
+  4c7312b5f08548814b6b4c9efda6c1b6  config/state/supply/VA_2019.yaml
+  1c3585816ffb83fb8c55037f503ee6f2  config/state/supply/VT_2019.yaml
+  5933987c4b4d548e5dbbb541effa0de5  config/state/supply/WA_2019.yaml
+  cb8ffa277469949d28331db232376473  config/state/supply/WI_2019.yaml
+  99520844cca6d6703c9d6d4001b32db6  config/state/supply/WV_2019.yaml
+  89ce86f6b565e04bf0416552f15f57d4  config/state/supply/WY_2019.yaml

@@ -110,7 +110,7 @@ analyze_observed_staffing <- function() {
   states <- names(STATE_POSTAL_TO_FIPS)
   geos <- c(states, 'NYC')
   targets <- bind_rows(lapply(geos, function(g) {
-    read_csv(file.path(DEMAND, paste0(g, '.csv')), show_col_types = FALSE) %>%
+    read_csv(state_input_path('demand', g, DEFAULT_STATE_BASE_YEAR), show_col_types = FALSE) %>%
       mutate(state = g)
   })) %>% pivot_wider(names_from = ecec_type, values_from = annual_hours)
 

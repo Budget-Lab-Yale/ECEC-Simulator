@@ -1,0 +1,5 @@
+series: CUUR0000SEEB03 (BLS CPI-U, U.S. city average, day care and preschool, not seasonally adjusted, annual average)
+columns: year, index (annual mean of monthly index), n_months, partial (TRUE = year not complete)
+copied from: Affordability-Index repo, resources/reference/cpi_daycare_preschool_annual.csv
+built there by: R/04_cost/childcare/fetch_cpi_daycare.R (BLS public API)
+copied on: 2026-12-17

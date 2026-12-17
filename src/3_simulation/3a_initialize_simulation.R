@@ -449,17 +449,19 @@ initialize_simulation <- function() {
       }
 
       # ECEC_STATE_ALPHA_PRICE=state, default (reprice_alpha_to_state_supply.R):
-      # alpha rebuilt at state's own 2019 supply prices, before re-anchoring.
+      # alpha rebuilt at state's own base-year supply prices, before re-anchoring.
       # 'national' (off) -> national-price alpha as calibration wrote it
       state_V_by_type <- NULL
-      alpha_supply_override <- file.path('config', 'state', 'supply', paste0(st, '.yaml'))
-      if (get_state_alpha_price_mode() == 'state' && file.exists(alpha_supply_override) &&
-          file.exists(file.path('config', 'state', 'demand', paste0(st, '.csv')))) {
+      # State inputs keyed by NSECE survey year (state_input_path.R)
+      supply_override_path <- state_input_path('supply', st, nsece_year)
+      demand_targets_path  <- state_input_path('demand', st, nsece_year)
+      if (get_state_alpha_price_mode() == 'state' && file.exists(supply_override_path) &&
+          file.exists(demand_targets_path)) {
         if (is.null(st_price_wedge)) {
           stop('ECEC_STATE_ALPHA_PRICE=state needs the price wedge (do not use --no-price-wedge).')
         }
         P_nat <- state_base_supply_prices(base_supply_params)
-        P_st  <- state_base_supply_prices(parse_supply_params_yaml(alpha_supply_override))
+        P_st  <- state_base_supply_prices(parse_supply_params_yaml(supply_override_path))
         cat(sprintf('  State-price alpha (%s): supply price low/high/home %.2f/%.2f/%.2f vs national %.2f/%.2f/%.2f $/hr\n',
                     st, P_st[2], P_st[3], P_st[4], P_nat[2], P_nat[3], P_nat[4]))
         # Calibration-year tax shells, baseline policies -- loaded once, as 2a
@@ -498,7 +500,6 @@ initialize_simulation <- function() {
       # Demand: re-anchor alphas to state targets when a target CSV exists;
       # otherwise subset the national alphas to the state's rows unchanged
       st_demand_params <- base_demand_params
-      demand_targets_path <- file.path('config', 'state', 'demand', paste0(st, '.csv'))
       demand_adjustment <- NULL
       if (file.exists(demand_targets_path)) {
         # Care hours + caregiver employment solved together (base-year
@@ -538,7 +539,6 @@ initialize_simulation <- function() {
       }
 
       # Supply: state yaml override when present, else NSECE-derived params
-      supply_override_path <- file.path('config', 'state', 'supply', paste0(st, '.yaml'))
       if (file.exists(supply_override_path)) {
         # Override carries no labor_supply -- base-year labor below needs
         # re-anchored demand
@@ -573,7 +573,7 @@ initialize_simulation <- function() {
       }
 
       # Employment growth: state epop file when present, else national CBO
-      epop_override_path <- file.path('config', 'state', 'employment', paste0(st, '.csv'))
+      epop_override_path <- state_input_path('employment', st)
       st_epop_path <- if (file.exists(epop_override_path)) epop_override_path else NULL
       if (!is.null(st_epop_path)) {
         cat('  Employment growth: state epop file (', st_epop_path, ')\n', sep = '')

@@ -32,7 +32,8 @@
 # stops otherwise.
 #
 # Usage, from repo root:
-#   ECEC_URBAN_DENSITY=1 Rscript state_data/cluster/acs_p0_shares.R <interface_dir> <out.csv>
+#   ECEC_URBAN_DENSITY=1 Rscript state_data/cluster/acs_p0_shares.R <interface_dir> <out.csv> [--year 2024]
+# --year: interface's NSECE base year, names its estimation files (default 2019)
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -62,7 +63,7 @@ substate_alpha_data <- function(iface, geo_hh) {
   out <- list()
   for (g in intersect(names(SUBSTATE_GEOGRAPHIES), names(geo_hh))) {
     paths <- vapply(c('c1', 'c2plus'), function(t) {
-      substate_alpha_path(file.path(iface, 'estimation'), t, 2019, g)
+      substate_alpha_path(file.path(iface, 'estimation'), t, P0_YEAR, g)
     }, character(1))
     if (all(file.exists(paths))) {
       require_urban_density_on('state_data/cluster/acs_p0_shares.R')
@@ -176,11 +177,29 @@ read_alpha_data <- function(iface, pu_type) {
   #----------------------------------------------------------------------------
 
   require_urban_density_on('state_data/cluster/acs_p0_shares.R')
-  alpha_f <- file.path(iface, 'estimation', paste0('alpha_', pu_type, '_2019.rds'))
+  alpha_f <- file.path(iface, 'estimation', paste0('alpha_', pu_type, '_', P0_YEAR, '.rds'))
   ad <- readRDS(alpha_f)
   ad <- if (!is.null(ad[[pu_type]])) ad[[pu_type]] else ad
   check_urban_density_built(ad$urban_density, paste0('Alpha matrix ', alpha_f), '2a')
   ad
+}
+
+
+
+# Interface base year -- names estimation files (take_year() sets it)
+P0_YEAR <- 2019L
+
+
+
+take_year <- function(args) {
+
+  # Sets P0_YEAR from --year, if given.
+  # Returns: (chr) args w/out --year and its value
+  i <- match('--year', args)
+  if (is.na(i)) return(args)
+  P0_YEAR <<- as.integer(args[i + 1])
+  if (is.na(P0_YEAR)) stop('--year needs a year')
+  args[-c(i, i + 1)]
 }
 
 
@@ -210,12 +229,13 @@ main_p0_shares <- function(args = commandArgs(trailingOnly = TRUE)) {
   # Returns: (tibble, invisible) geo, ecec_type, hours_choice, children
   #----------------------------------------------------------------------------
 
+  args <- take_year(args)
   if (length(args) != 2) {
-    stop('usage: Rscript state_data/cluster/acs_p0_shares.R <interface_dir> <out.csv>')
+    stop('usage: Rscript state_data/cluster/acs_p0_shares.R <interface_dir> <out.csv> [--year 2024]')
   }
   iface <- args[1]; out_f <- args[2]
 
-  hh_f <- file.path(iface, 'estimation', 'data', 'acs_households_2019.csv')
+  hh_f <- file.path(iface, 'estimation', 'data', paste0('acs_households_', P0_YEAR, '.csv'))
   if (!file.exists(hh_f)) stop('no households table at ', hh_f)
   hh <- fread(hh_f) %>% tibble()
   cat('households:', nrow(hh), '| countyfip:',

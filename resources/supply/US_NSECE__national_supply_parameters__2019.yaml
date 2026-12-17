@@ -1,28 +1,41 @@
 year: 2019.0
 labor_requirements:
   unpaid_center_based:
-    no_ba: 0.0517061
-    ba: 0.0564691
+    no_ba: 0.0536583
+    ba: 0.0633684
   low_price_center_based:
-    no_ba: 0.1811263
-    ba: 0.0402105
+    no_ba: 0.1633986
+    ba: 0.0418745
   high_price_center_based:
-    no_ba: 0.1524399
-    ba: 0.0698049
+    no_ba: 0.1460704
+    ba: 0.0718991
   paid_home_based:
-    no_ba: 0.1600461
-    ba: 0.0380721
+    no_ba: 0.1529199
+    ba: 0.0328808
+labor_cost_multipliers:
+  unpaid_center_based:
+    no_ba: 1.25
+    ba: 1.25
+  low_price_center_based:
+    no_ba: 1.25
+    ba: 1.25
+  high_price_center_based:
+    no_ba: 1.25
+    ba: 1.25
+  paid_home_based:
+    no_ba: 0.8682629
+    ba: 0.8512656
 wages:
   no_ba: 12.0621929
   ba: 19.695002
 labor_supply:
-  no_ba: 1.267984e+09
-  ba: 5.4627953e+08
+  no_ba: 1.7504545e+09
+  ba: 7.4363526e+08
 elasticities:
   no_ba: 4.0
   ba: 2.0
 per_unit_residual:
   unpaid_center_based: .na.real
-  low_price_center_based: 0.510055
-  high_price_center_based: 4.6145667
-  paid_home_based: 2.8273432
+  low_price_center_based: -0.4011926
+  high_price_center_based: 3.1246574
+  paid_home_based: 2.7716861

@@ -1,6 +1,7 @@
 #------------------------------------------------------------------------------
 # nsece_home_licensed_share.R -- licensed share of children in paid home-based
-# care, NSECE 2019 home-based provider survey (ICPSR 37941 DS7, public use).
+# care, NSECE home-based provider survey (2019: ICPSR 37941 DS7; 2024: 39466
+# DS3; public use).
 #
 # Feeds home staffing index blend (resources/supply/state_supply_params.R):
 # licensing capacity binds licensed homes only -- home index = s x licensing
@@ -18,19 +19,21 @@
 #   all_children  HB9_ENRL_TOTAL (any age)
 #
 # Usage (repo root, cluster; raw NSECE):
-#   Rscript state_data/cluster/nsece_home_licensed_share.R --nsece <dir> --out <csv>
+#   Rscript state_data/cluster/nsece_home_licensed_share.R --nsece <root> [--year 2019] --out <csv>
+#   <root> holds 2019/, 2024/ (nsece_read.R)
 #   writes <csv>, <csv>.provenance.txt
 #------------------------------------------------------------------------------
 
-suppressPackageStartupMessages({library(data.table)})
+source('state_data/cluster/nsece_read.R')   # nsece_read()
 
 args <- commandArgs(trailingOnly = TRUE)
 arg_val <- function(k) { i <- match(k, args); if (is.na(i)) stop('Missing ', k) else args[i + 1] }
-path <- file.path(arg_val('--nsece'), '37941-0007-Data.tsv')
+YEAR <- if ('--year' %in% args) as.integer(arg_val('--year')) else 2019L
+s    <- get_nsece_year_settings(YEAR)
+path <- file.path(arg_val('--nsece'), s$folder, s$files$home)
 out  <- arg_val('--out')
-if (!file.exists(path)) stop('MISSING INPUT: ', path)
 
-d <- fread(path, select = c('HB9_METH_WEIGHT', 'HB9_METH_SAMPLE_SOURCE', 'HB9_PRGM_PAID',
+d <- nsece_read(arg_val('--nsece'), YEAR, 'home', c('HB9_METH_WEIGHT', 'HB9_METH_SAMPLE_SOURCE', 'HB9_PRGM_PAID',
                             'HB9_ENRL_NUMCH_UNDER3', 'HB9_ENRL_NUMCH_3TO5',
                             'HB9_ENRL_PAID_NUMCH', 'HB9_ENRL_TOTAL'))
 d <- d[HB9_METH_SAMPLE_SOURCE == 2 | HB9_PRGM_PAID == 1]

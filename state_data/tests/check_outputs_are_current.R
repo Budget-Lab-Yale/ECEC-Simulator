@@ -3,7 +3,7 @@
 #
 # Other checks read committed outputs as given -- stale files would pass them.
 # This rebuilds every geography in memory, compares to committed demand
-# targets (config/state/demand/<GEO>.csv). Writes nothing.
+# targets (config/state/demand/<GEO>_<year>.csv). Writes nothing.
 #
 #   Rscript state_data/tests/check_outputs_are_current.R
 #
@@ -18,7 +18,7 @@ source('src/shared_functions/adjust_alpha_for_state.R')
 OUT <- file.path(STATE_DATA_ROOT, 'out')
 TOL <- 1e-6                        # relative; these should agree to the bit
 
-# Simulator reads config/state/demand/<GEO>.csv, build's only copy of
+# Simulator reads config/state/demand/<GEO>_<year>.csv, build's only copy of
 # demand targets. Every file, NYC's incl., must equal rebuild, pass
 # simulator's own reader.
 cat('rebuilding every geography and comparing to', SIMULATOR_DEMAND_DIR, '\n\n')
@@ -27,7 +27,7 @@ fails <- 0
 built_res <- list()                # reused by two-count check below
 for (g in GEOGRAPHIES) {
 
-  f <- file.path(SIMULATOR_DEMAND_DIR, paste0(g, '.csv'))
+  f <- state_input_path('demand', g, BASE_YEAR)
   if (!file.exists(f)) {
     cat('  [FAIL]', g, '-', f, 'does not exist\n'); fails <- fails + 1; next
   }
@@ -64,12 +64,12 @@ for (g in GEOGRAPHIES) {
   }
 }
 
-# Count files (config/state/demand_counts/<GEO>.csv, read by
+# Count files (config/state/demand_counts/<GEO>_<year>.csv, read by
 # cluster/baseline_consistency.R) -- children, part_time = rebuild, six rows,
 # finite, non-negative, part_time <= children
 cat('\ncomparing two-count targets in', SIMULATOR_COUNTS_DIR, '\n\n')
 for (g in GEOGRAPHIES) {
-  fc <- file.path(SIMULATOR_COUNTS_DIR, paste0(g, '.csv'))
+  fc <- state_input_path('demand_counts', g, BASE_YEAR)
   if (!file.exists(fc)) {
     cat('  [FAIL]', g, '-', fc, 'does not exist\n'); fails <- fails + 1; next
   }

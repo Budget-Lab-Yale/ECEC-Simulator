@@ -1,10 +1,12 @@
 #------------------------------------------------------------------------------
-# oes_childcare_wage_ratios_2019.R -- writes state_childcare_wage_ratios_oes.csv,
+# oes_childcare_wage_ratios_2019.R -- writes state_childcare_wage_ratios_oes_<year>.csv,
 # state / national childcare wage ratio per education group, read by
 # state_supply_params.R (w_0 = national NSECE wage x ratio).
 #
-# SOURCE. BLS OES May 2019 (state, national, MSA files). Employer survey --
-# larger sample, SOC-coded occupations vs ACS self-report.
+# SOURCE. BLS OES May <year> (state, national, MSA files). Employer survey --
+# larger sample, SOC-coded occupations vs ACS self-report. 2019: EXTRACT
+# (May 2019 files); other base years: that year's rows of ANNUAL
+# (acquire_annual_supply_data.py, same occupations, NYC = MSA 35620).
 #
 # GROUPS. OES has no education. Each group mixes occupation wages at
 # NATIONAL ACS weights w(o, g) = share of group g's childcare workers in
@@ -30,7 +32,7 @@
 # York-Newark-Jersey City MSA (35620), incl. NJ, PA suburbs.
 #
 # Usage, from repo root:
-#   Rscript resources/supply/oes_childcare_wage_ratios_2019.R [<oes_dir>]
+#   Rscript resources/supply/oes_childcare_wage_ratios_2019.R [<oes_dir>] [--year 2019]
 #   <oes_dir>: unzipped oesm19st, oesm19nat, oesm19ma (www.bls.gov/oes/
 #   special.requests/) -- rewrites EXTRACT first. Without it, ratios from
 #   EXTRACT as is.
@@ -47,7 +49,10 @@ EXTRACT <- file.path('resources', 'bls_oews',
                      'US_BLS_OEWS__childcare_occupation_wages__2019.csv')
 WEIGHTS <- file.path('resources', 'acs',
                      'childcare_occupation_weights_by_education_acs_2019.csv')
-OUT     <- file.path('resources', 'supply', 'state_childcare_wage_ratios_oes.csv')
+ANNUAL  <- file.path('resources', 'bls_oews', 'childcare_occupation_wages_annual.csv')
+ARGS    <- commandArgs(TRUE)
+YEAR    <- if ('--year' %in% ARGS) as.integer(ARGS[which(ARGS == '--year') + 1]) else 2019L
+OUT     <- file.path('resources', 'supply', paste0('state_childcare_wage_ratios_oes_', YEAR, '.csv'))
 
 OCC     <- c('39-9011', '25-2011', '11-9031')
 FOLD    <- c('25-2051' = '25-2011')   # no OES hourly median -> weight joins 25-2011
@@ -152,10 +157,16 @@ main <- function() {
   # Returns: (tibble) OUT rows, invisibly
   #----------------------------------------------------------------------------
 
-  args <- commandArgs(TRUE)
-  if (length(args)) write_extract(args[1])
-  if (!file.exists(EXTRACT)) stop('no ', EXTRACT, ' -- pass the unzipped OES dir')
-  d <- read_csv(EXTRACT, col_types = cols(.default = col_character()))
+  oes_dir <- setdiff(ARGS, c('--year', as.character(YEAR)))
+  if (length(oes_dir) && YEAR == 2019L) write_extract(oes_dir[1])
+  d <- if (YEAR == 2019L) {
+    if (!file.exists(EXTRACT)) stop('no ', EXTRACT, ' -- pass the unzipped OES dir')
+    read_csv(EXTRACT, col_types = cols(.default = col_character()))
+  } else {
+    read_csv(ANNUAL, col_types = cols(.default = col_character())) %>%
+      filter(year == as.character(YEAR)) %>% select(geo, occ_code, h_median)
+  }
+  if (!nrow(d)) stop('no OES rows for ', YEAR)
   W <- read_weights()
 
   num <- function(x) suppressWarnings(as.numeric(x))

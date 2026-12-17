@@ -2,7 +2,7 @@
 # analyze_regional_wages.R -- model 2019 state wages vs NSECE regional centre
 # staff wages, by Census region x education. Diagnostic only, no supply writes.
 #
-# Model: config/state/supply/<ST>.yaml wages (NSECE national x OEWS state
+# Model: config/state/supply/<ST>_<year>.yaml wages (NSECE national x OEWS state
 # ratio), 50 states + DC, averaged to region two ways:
 #   - children: PEP 2019 children 0-4 weights
 #   - staff: ACS 2015-2019 centre care-worker hours by state of work, same
@@ -39,7 +39,7 @@ analyze_regional_wages <- function() {
 
   states <- names(STATE_POSTAL_TO_FIPS)
   wages <- bind_rows(lapply(states, function(g) {
-    y <- read_yaml(file.path('config', 'state', 'supply', paste0(g, '.yaml')))
+    y <- read_yaml(state_input_path('supply', g, DEFAULT_STATE_BASE_YEAR))
     tibble(state = g, no_ba = y$wages$no_ba, ba = y$wages$ba)
   })) %>% pivot_longer(c(no_ba, ba), names_to = 'educ', values_to = 'wage')
 

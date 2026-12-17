@@ -1,5 +1,6 @@
 # Validate acquired annual wage panel and persisted simulation inputs.
 suppressPackageStartupMessages({library(dplyr); library(readr); library(yaml)})
+source('state_data/code/shared_setup.R')   # state_input_path(), DEFAULT_STATE_BASE_YEAR
 source('src/shared_functions/get_state_supply_year_factors.R')
 a <- read_csv('resources/supply/state_childcare_wage_ratios_annual.csv', show_col_types = FALSE)
 stopifnot(nrow(a) == 728, length(unique(a$geo)) == 52,
@@ -7,7 +8,7 @@ stopifnot(nrow(a) == 728, length(unique(a$geo)) == 52,
           all(is.finite(a$relative_to_2019) & a$relative_to_2019 > 0),
           all(a$relative_to_2019[a$year == 2019] == 1))
 for (geo in unique(a$geo)) {
-  y <- read_yaml(file.path('config', 'state', 'supply', paste0(geo, '.yaml')))
+  y <- read_yaml(state_input_path('supply', geo, DEFAULT_STATE_BASE_YEAR))
   stopifnot(length(y$wage_path) == 7)
   for (year in 2019:2025) {
     x <- a %>% filter(.data$geo == .env$geo, .data$year == .env$year)

@@ -1,6 +1,6 @@
 #------------------------------------------------------------------------------
 # 00_build_demand_targets.R -- state-level demand inputs for the simulator:
-# config/state/demand/<GEO>.csv, six rows, annual hours by care type. Method
+# config/state/demand/<GEO>_<year>.csv, six rows, annual hours by care type. Method
 # memos (docs/archive/<date>_summary.pdf) define each number.
 #
 # METHOD, per geography. Step numbers name quantities across state_data/
@@ -24,7 +24,8 @@
 # hand-copied to drift. Everything else here, shared by every geography.
 #
 # Usage: Rscript state_data/code/00_build_demand_targets.R
-#          --geo KY | --all [--check]
+#          --geo KY | --all [--year 2019] [--check]
+#   --year: base year (STATE_BASE_YEARS, shared_setup.R; default 2019)
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -306,10 +307,15 @@ big_n <- function(x) format(x, big.mark = ',')
 
 
 
+# Children 0-4 by county, Census PEP, July 1 of base year (use_base_year())
+PEP_FILE <- 'US_PEP__population_children_age_0_4_by_county__2019.csv'
+
+
+
 population_0_4 <- function(fips, county_fips = NULL) {
 
   #----------------------------------------------------------------------------
-  # Children 0-4, Census PEP vintage 2019, summed to geography.
+  # Children 0-4, Census PEP (PEP_FILE), summed to geography.
   #
   # Params:
   #   - fips (int): state FIPS
@@ -320,8 +326,7 @@ population_0_4 <- function(fips, county_fips = NULL) {
   # Returns: (num) children 0-4
   #----------------------------------------------------------------------------
 
-  pep <- read_chr(raw_path(
-    'US_PEP__population_children_age_0_4_by_county__2019.csv')) %>%
+  pep <- read_chr(raw_path(PEP_FILE)) %>%
     dplyr::filter(num(STATE) == fips) %>%
     dplyr::mutate(cfips = paste0(STATE, COUNTY), pop = num(TOT_POP))
 
@@ -413,6 +418,81 @@ NIEER_T2_FILE   <- 'US_NIEER__state_prek_enrollment_age_3_4__2018-19.csv'
 NIEER_T4_FILE   <- 'US_NIEER__prek_and_head_start_enrollment_age_3_4__2018-19.csv'
 PREK_FROM_NIEER <- c('CA', 'MI')
 
+# NSCH LEVEL FACTOR. 2019 base year: NSCH 2016-19 pool as is (1).
+NSCH_LEVEL_FACTOR <- 1
+
+# PROGRAM COUNTS FILE (in state_data/). 2019 base year: states.R constants as
+# is (NULL).
+PROGRAM_COUNTS_FILE <- NULL
+
+
+
+#==== BASE YEARS ==============================================================
+
+# Constants above = 2019 base year (school year 2018-19). Other base years
+# replace listed ones -- use_base_year(), called by main(). Anything not
+# listed keeps its 2019 value; section 14 of docs/state_level_analysis.md
+# lists those carried values.
+#
+# 2024 BASE YEAR = school year 2023-24 (NSECE 2024 fieldwork Dec 2023 - Nov
+# 2024).
+#   NSECE_UNIVERSE_RATIO: NSECE 2024 children tables (1a output, interface
+#     202612141823), cluster/nsece_participation.R -- 2,259 children.
+#   NSCH_LEVEL_FACTOR: NSCH dropped k6q20 after 2022. State pattern = 2016-19
+#     pool (18e fill test: pool kept); level x NSECE 10+ hr rate 2024 / 2019
+#     (0.5191 / 0.4522, same script).
+#   PROGRAM_COUNTS_FILE: CCD 2023-24 pre-K, NIEER 2024 Head Start, OHS FY2024
+#     Early Head Start, NYC DOE 2023-24 -- 03_program_counts_by_year.R.
+#   NIEER Tables 2, 4: State of Preschool 2024 (school year 2023-24).
+#   Head Start option, pregnant-women shares: OHS PIR 2023-24 Services
+#     Snapshots (HS, EHS, AIAN; resources/head_start/), same recipe as 2018-19
+#     header. AIAN 0-2 share from cumulative ages: 4,570 of 17,760 children.
+#     Enrolled per slot keeps 2018-19 (Appendix C; no 2023-24 report).
+HS_2324 <- local({
+  aian_child <- 20951 - 273
+  aian_ehs   <- aian_child * 4570 / (4570 + 13190)
+  f          <- aian_ehs / aian_child
+  list(EHS_PREGNANT_SHARE = 5788 / 187966,
+       HS_HOME_FCC_SHARE  = (6782 + 1292 + (1019 + 0) * (1 - f)) /
+                            (541021 + aian_child - aian_ehs),
+       EHS_HOME_FCC_SHARE = (51443 + 6397 + (1019 + 0) * f) /
+                            (187966 - 5788 + aian_ehs))
+})
+YEAR_INPUTS <- list(
+  '2024' = c(list(
+    NSECE_UNIVERSE_RATIO = 1.0837515123955,
+    NSCH_LEVEL_FACTOR    = 1.14811179472708,
+    P0_SHARES_FILE       = 'US_ACS__p0_children_by_care_type_and_hours__2024.csv',
+    NYC_PARTITION_FILE   = file.path('resources', 'acs', 'US_ACS__p0_children_nyc_partition__2024.csv'),
+    PEP_FILE             = 'US_PEP__population_children_age_0_4_by_county__2024.csv',
+    NIEER_T2_FILE        = 'US_NIEER__state_prek_enrollment_age_3_4__2023-24.csv',
+    NIEER_T4_FILE        = 'US_NIEER__prek_and_head_start_enrollment_age_3_4__2023-24.csv',
+    PROGRAM_COUNTS_FILE  = 'program_counts_2024.csv'),
+    HS_2324))
+
+
+
+use_base_year <- function(year) {
+
+  #----------------------------------------------------------------------------
+  # Replaces 2019 constants w/ base year's YEAR_INPUTS entries, in global env.
+  # 2019 or a year w/out entries: no change.
+  #
+  # Params:
+  #   - year (int)
+  #
+  # Returns: (chr) names replaced, invisibly
+  #----------------------------------------------------------------------------
+
+  x <- YEAR_INPUTS[[as.character(year)]]
+  for (nm in names(x)) assign(nm, x[[nm]], envir = globalenv())
+  if (length(x)) {
+    rm(list = ls(POOLED_OVERLAP), envir = POOLED_OVERLAP)
+    cat('base year ', year, ': ', paste(names(x), collapse = ', '), '\n', sep = '')
+  }
+  invisible(names(x))
+}
+
 
 
 nieer_prek_inputs <- function(spec) {
@@ -476,7 +556,24 @@ get_spec <- function(geo) {
   }
   nm <- paste0('SPEC_', geo)
   if (!exists(nm, envir = globalenv())) stop('no spec for ', geo, ' in states.R')
-  get(nm, envir = globalenv())
+  spec <- get(nm, envir = globalenv())
+  if (is.null(PROGRAM_COUNTS_FILE)) return(spec)
+
+  # Base year other than 2019: counts from PROGRAM_COUNTS_FILE replace
+  # states.R's -- same programs, same definitions, one row per geography
+  f <- file.path(STATE_DATA_ROOT, PROGRAM_COUNTS_FILE)
+  r <- read_chr(f) %>% dplyr::filter(geo == !!geo)
+  if (nrow(r) != 1) stop(geo, ': no row in ', f)
+  n <- c('public pre-K' = num(r$prek), 'Head Start' = num(r$head_start),
+         'Early Head Start' = num(r$early_head_start))
+  if (anyNA(n)) stop(geo, ': missing program count in ', f)
+  spec$programs$n_children <- unname(n[spec$programs$program])
+  spec$prek_all_settings <- if (!is.null(spec$prek_all_settings)) {
+    v <- num(r$prek_all_settings)
+    if (is.na(v)) stop(geo, ': prek_all_settings missing in ', f)
+    v
+  }
+  spec
 }
 
 
@@ -809,7 +906,7 @@ rest_of_state_spec <- function(parent, sub) {
   if (length(sub_geos_of(parent$geo)) != 1 || sub$geo != 'NYC') {
     stop('rest_of_state_spec(): partition controls cover NY less NYC only')
   }
-  pep <- read_chr(raw_path('US_PEP__population_children_age_0_4_by_county__2019.csv'))
+  pep <- read_chr(raw_path(PEP_FILE))
   counties <- paste0(pep$STATE, pep$COUNTY)[num(pep$STATE) == parent$fips]
   rest <- parent
   rest$geo <- 'NYR'; rest$name <- 'New York outside NYC'
@@ -897,11 +994,14 @@ GEOGRAPHIES <- c(MEMO_GEOGRAPHIES,
 # Simulator reads demand targets here (src/3_simulation/
 # 3a_initialize_simulation.R), NYC incl. -- selects NYC households by
 # STATEFIP + COUNTYFIP (SUBSTATE_GEOGRAPHIES).
-SIMULATOR_DEMAND_DIR <- file.path('config', 'state', 'demand')
+SIMULATOR_DEMAND_DIR <- file.path(STATE_INPUT_DIR, 'demand')
 
 # Count files: children, part_time behind each hours target (read by
 # cluster/baseline_consistency.R). Own dir -- hours file, its reader untouched.
-SIMULATOR_COUNTS_DIR <- file.path('config', 'state', 'demand_counts')
+SIMULATOR_COUNTS_DIR <- file.path(STATE_INPUT_DIR, 'demand_counts')
+
+# Base year of every input below (main() sets it from --year)
+BASE_YEAR <- DEFAULT_STATE_BASE_YEAR
 
 
 
@@ -993,7 +1093,7 @@ load_spec <- function(geo) {
 
   spec <- get_spec(geo)
 
-  spec$nonparental_rate    <- nsch_rate_of(geo)
+  spec$nonparental_rate    <- nsch_rate_of(geo) * NSCH_LEVEL_FACTOR
   spec$universe_ratio      <- NSECE_UNIVERSE_RATIO
   nieer <- nieer_prek_inputs(spec)
   spec$prek_all_settings   <- nieer$all_settings
@@ -1006,8 +1106,9 @@ load_spec <- function(geo) {
 write_geo <- function(res, geo) {
 
   #----------------------------------------------------------------------------
-  # Writes SIMULATOR_DEMAND_DIR/<GEO>.csv -- file simulator reads, only copy
-  # -- and SIMULATOR_COUNTS_DIR/<GEO>.csv (children, part_time behind targets).
+  # Writes SIMULATOR_DEMAND_DIR/<GEO>_<BASE_YEAR>.csv -- file simulator reads,
+  # only copy -- and SIMULATOR_COUNTS_DIR/<GEO>_<BASE_YEAR>.csv (children,
+  # part_time behind targets).
   #
   # Params:
   #   - res (list): build_geo() result; geo (chr)
@@ -1017,13 +1118,13 @@ write_geo <- function(res, geo) {
 
   rows <- dplyr::select(res$care, ecec_type, annual_hours)
   dir.create(SIMULATOR_DEMAND_DIR, showWarnings = FALSE, recursive = TRUE)
-  f <- file.path(SIMULATOR_DEMAND_DIR, paste0(geo, '.csv'))
+  f <- state_input_path('demand', geo, BASE_YEAR)
   readr::write_csv(rows, f)
   cat('  wrote                 ', f, '\n')
 
   counts <- dplyr::select(res$care, ecec_type, children, part_time)
   dir.create(SIMULATOR_COUNTS_DIR, showWarnings = FALSE, recursive = TRUE)
-  fc <- file.path(SIMULATOR_COUNTS_DIR, paste0(geo, '.csv'))
+  fc <- state_input_path('demand_counts', geo, BASE_YEAR)
   readr::write_csv(counts, fc)
   cat('  wrote                 ', fc, '\n')
   f
@@ -1066,19 +1167,25 @@ main <- function(args = commandArgs(trailingOnly = TRUE)) {
   # summary; prints usage, returns NULL w/out --all or --geo.
   #
   # Params:
-  #   - args (chr): --geo KY[,NJ] | --all; --check (check_geo(), exit 1 on any
-  #     failure)
+  #   - args (chr): --geo KY[,NJ] | --all; --year (base year); --check
+  #     (check_geo(), exit 1 on any failure)
   #
   # Returns: (list) build_geo() result per geography, invisibly
   #----------------------------------------------------------------------------
 
+  if ('--year' %in% args) BASE_YEAR <<- as.integer(cli_value('--year', args = args))
+  use_base_year(BASE_YEAR)
+  if (!BASE_YEAR %in% STATE_BASE_YEARS) {
+    stop('--year ', BASE_YEAR, ': no state inputs for that base year. Built: ',
+         paste(STATE_BASE_YEARS, collapse = ', '))
+  }
   geos <- if ('--all' %in% args) {
     GEOGRAPHIES
   } else if ('--geo' %in% args) {
     strsplit(cli_value('--geo', args = args), ',')[[1]]
   } else {
     cat('usage: Rscript state_data/code/00_build_demand_targets.R ',
-        '[--geo KY[,NJ]] [--all] [--check]\n', sep = '')
+        '[--geo KY[,NJ]] [--all] [--year 2019] [--check]\n', sep = '')
     cat('geographies: ', paste(GEOGRAPHIES, collapse = ', '), '\n')
     return(invisible(NULL))
   }

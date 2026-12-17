@@ -39,7 +39,7 @@
 #   ratio of means, mean log ratio, Pearson + Spearman (unweighted), RMSE.
 #
 # Inputs: NDCP county xlsx (git-ignored; raw/local/ or raw/US/), PEP county
-#   0-4, p0 by age, config/state/supply/<ST>.yaml; national-residual yamls
+#   0-4, p0 by age, config/state/supply/<ST>_<year>.yaml; national-residual yamls
 #   generated to a temp dir by resources/supply/state_supply_params.R
 #   --national-residual --out <tmp>.
 #
@@ -53,10 +53,12 @@ suppressPackageStartupMessages({library(dplyr); library(readr); library(tidyr); 
 # read_ndcp(), AGE_GROUPS, constants, STATE_DATA_ROOT (11 runs main() only as script)
 source('state_data/code/11_ndcp_price_comparison.R')
 source('src/shared_functions/reprice_alpha_to_state_supply.R')
+source('src/shared_functions/get_labor_cost_matrix.R')   # state_base_supply_prices()
 
 if (!file.exists(NDCP_FILE)) stop('MISSING INPUT: ', NDCP_FILE)
 
-SUPPLY_DIR <- file.path('config', 'state', 'supply')
+SUPPLY_DIR <- file.path(STATE_INPUT_DIR, 'supply')
+YAML_PAT   <- paste0('_', DEFAULT_STATE_BASE_YEAR, '\\.yaml$')   # 2019 base year
 OUT_DET  <- file.path(STATE_DATA_ROOT, 'out', 'ndcp_model_prices.csv')
 OUT_SUM  <- file.path(STATE_DATA_ROOT, 'out', 'ndcp_model_prices_summary.csv')
 OUT_PROV <- file.path(STATE_DATA_ROOT, 'out', 'ndcp_model_prices_provenance.txt')
@@ -97,10 +99,10 @@ model_prices <- function(dir, label) {
   # Returns: (tibble) geo, residual, p_low, p_high ($/child-hour, 2019)
   #----------------------------------------------------------------------------
 
-  files <- list.files(dir, pattern = '\\.yaml$', full.names = TRUE)
+  files <- list.files(dir, pattern = YAML_PAT, full.names = TRUE)
   bind_rows(lapply(files, function(f) {
     P <- state_base_supply_prices(read_supply_yaml(f))
-    tibble(geo = sub('\\.yaml$', '', basename(f)), residual = label,
+    tibble(geo = sub(YAML_PAT, '', basename(f)), residual = label,
            p_low = P[2], p_high = P[3])
   }))
 }
@@ -136,7 +138,7 @@ main <- function() {
   rc <- system2('Rscript', c('resources/supply/state_supply_params.R', '--out', shQuote(tmp_b)),
                 stdout = FALSE)
   if (rc != 0) stop('state_supply_params.R failed (exit ', rc, ')')
-  build_files <- list.files(SUPPLY_DIR, pattern = '\\.yaml$')
+  build_files <- list.files(SUPPLY_DIR, pattern = YAML_PAT)
   stale <- build_files[md5(file.path(SUPPLY_DIR, build_files)) !=
                          md5(file.path(tmp_b, build_files))]
   if (length(stale)) stop('config/state/supply out of date vs generator: ',

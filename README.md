@@ -297,8 +297,8 @@ The national run (no `state` column, default settings) is main's. State machiner
 
 | Input | Location | Description |
 |-------|----------|-------------|
-| Demand | `config/state/demand/<GEO>.csv` | Base-year 2019 annual hours by care type. Re-anchors the calibrated alpha matrices with a per-care-type contraction (`adjust_alpha_for_state.R`). |
-| Supply | `config/state/supply/<GEO>.yaml` | Same schema as `supply_2019.yaml`. State wages, staffing scaled by NSECE observed staffing (region x urban density), and a local non-labor residual: local 2019 price (NDCP county prices at the NSECE national level; nearest NDCP year or NSECE region x urban density where NDCP has no price) minus local labor cost. Elasticities stay national. |
+| Demand | `config/state/demand/<GEO>_<year>.csv` | Base-year annual hours by care type, one file per base year (`--nsece-year`). Re-anchors the calibrated alpha matrices with a per-care-type contraction (`adjust_alpha_for_state.R`). |
+| Supply | `config/state/supply/<GEO>_<year>.yaml` | Same schema as `supply_2019.yaml`. State wages, staffing scaled by NSECE observed staffing (region x urban density), and a local non-labor residual: local base-year price (NDCP county prices at the NSECE national level; fills for missing counties, years, and states in `docs/state_level_analysis.md` §7) minus local labor cost. Elasticities stay national. |
 | Employment | `config/state/employment/<GEO>.csv` | State employment growth in place of the national CBO path. |
 
 `state_data/code/00_build_demand_targets.R` writes the demand files, and `resources/supply/state_supply_params.R` writes the supply files. NYC households are selected by STATEFIP 36 and the five borough county FIPS (`config/substate_geographies.csv`), which needs an ACS pull with `COUNTYFIP`. A state run needs an interface that stores `STATEFIP`, `p0`, and child weights with the alpha matrices.

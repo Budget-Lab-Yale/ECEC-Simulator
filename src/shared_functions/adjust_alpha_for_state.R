@@ -58,7 +58,7 @@ read_state_demand_targets <- function(targets_csv_path, state_postal) {
   # price band rejected.
   #
   # Params:
-  #   - targets_csv_path (chr): Path to config/state/demand/<ST>.csv
+  #   - targets_csv_path (chr): Path to config/state/demand/<ST>_<year>.csv
   #   - state_postal (chr): State postal abbreviation (for error messages)
   #
   # Returns: (named num vec) Annual hours by ecec_type
@@ -268,7 +268,7 @@ adjust_alpha_for_state <- function(alpha_data_by_type, state_hh_ids,
   #   - alpha_data_by_type (list): Per pu type, calibration alpha rds contents
   #       (alpha, p0, child_weights, row_ids). p0, child_weights required.
   #   - state_hh_ids (vec): hh_ids of state's households
-  #   - targets_csv_path (chr): Path to config/state/demand/<ST>.csv
+  #   - targets_csv_path (chr): Path to config/state/demand/<ST>_<year>.csv
   #   - state_postal (chr): State postal abbreviation
   #   - caregivers (df or NULL): one row per parent unit -- hh_id,
   #       parent_unit_id, pc_group, per_weight_pc (caregiver_groups_for_state()).

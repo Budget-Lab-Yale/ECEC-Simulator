@@ -119,7 +119,7 @@ Optional runscript `state` column (USPS postal codes, or a sub-state code from
 `SUBSTATE_GEOGRAPHIES` such as `NYC`, semicolon-separated) runs the simulation
 per state: processing/calibration stay national; simulation init
 builds per-state contexts (household filter, alpha re-anchoring via
-`adjust_alpha_for_state()` when `config/state/demand/<ST>.csv` exists, supply
+`adjust_alpha_for_state()` when `config/state/demand/<ST>_<year>.csv` exists, supply
 yaml / epop CSV overrides); years loop over states; summaries carry a `state`
 column and finalize writes per-state output under
 `simulation/{scenario}/states/<ST>/`. See `docs/state_level_analysis.md`.

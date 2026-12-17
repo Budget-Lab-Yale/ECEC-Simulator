@@ -1,5 +1,5 @@
 #------------------------------------------------------------------------------
-# state_supply_params.R -- writes config/state/supply/<ST>.yaml.
+# state_supply_params.R -- writes config/state/supply/<ST>_<year>.yaml.
 # Full rationale: docs/state_level_analysis.md (supply section).
 #
 # WHY. Supply curve w_market = w_0 * nominal_wage_factor * (L / L_0)^(1/e),
@@ -8,14 +8,14 @@
 # SHARE of national labour, not 1. KY, NJ, NY, VA run 2026-09-24: ratio 0.021
 # to 0.084, KY no-BA wage $6.40 vs base $12.06, BA wage BELOW no-BA in every
 # state (elasticity 2 vs 4 -- same ratio has twice the effect).
-# config/state/supply/<ST>.yaml, when present, replaces whole parameter set
+# config/state/supply/<ST>_<year>.yaml, when present, replaces whole parameter set
 # (parse_supply_params_yaml()) -- files carry national parameters w/ wages,
 # labor_requirements re-based to state.
 #
 # L_0 (labor_supply) NOT in file. 3a_initialize_simulation.R sets it per state
 # run = colSums(L_req * model base-year sector hours) from
 # adjust_alpha_for_state() -- ratio exactly 1 in base year. Needs
-# config/state/demand/<GEO>.csv; override w/out demand file stops run.
+# config/state/demand/<GEO>_<year>.csv; override w/out demand file stops run.
 #
 # w_0 (wages) = national NSECE wage x OES May 2019 state / national
 # childcare wage per group (oes_childcare_wage_ratios_2019.R: OES hourly
@@ -48,17 +48,19 @@
 # delta_0 * cpi_factor) = local 2019 price - local labour cost, as 1a computes
 # national residual (NSECE price - L_req %*% w). Local price: LOCAL_PRICES
 # (ndcp_local_prices_2019.R -- NDCP county prices at NSECE national level;
-# IN, NM, MS home: NSECE region x urban density). Local labour cost: geo's
-# 2019 w, L_req above. Centre: one factor on both national tier residuals --
-# tier-mix-weighted price (p0 low-tier share) = local centre price, national
-# low/high gap kept. Home: residual = local home price - home labour cost.
-# Unpaid centre residual untouched (none). Residual <= 0 stops build.
-# CHANGE vs main (one national residual per sector: 0.510055 low, 4.6145667
-# high, 2.8273432 home). WHY: residual = non-labour cost + margin, local as
+# IN, NM: NDCP county model; MS home: NDCP 2018). Local labour cost: geo's
+# 2019 w, L_req x labour cost multipliers above. Centre: one dollar shift on
+# both national tier residuals -- tier-mix-weighted price (p0 low-tier share)
+# = local centre price, national low/high gap kept. Home: residual = local
+# home price - home labour cost. Unpaid centre residual untouched (none). Tier
+# price <= 0 or home residual <= 0 stops build.
+# CHANGE vs main (one national residual per sector, v2-dev 2019: -0.4011926
+# low, 3.1246574 high, home in national file). WHY: residual = non-labour cost + margin, local as
 # wages, staffing. --national-residual restores national delta_0 (diagnostic).
 #
-# Usage: Rscript resources/supply/state_supply_params.R [--check]
+# Usage: Rscript resources/supply/state_supply_params.R [--year 2019] [--check]
 #          [--national-residual] [--out <dir>]
+#   --year: base year (NSECE survey year, STATE_BASE_YEARS; default 2019)
 #   --check: compute, print, write nothing
 #   --national-residual: residual test -- national delta_0 in every geo (main)
 #   --out <dir>: output dir (default config/state/supply)
@@ -71,16 +73,22 @@ suppressPackageStartupMessages({
 # parent_geo(), SUBSTATE_GEOGRAPHIES
 source('src/shared_functions/constants.R')
 source('src/shared_functions/get_state_supply_year_factors.R')
+source('state_data/code/shared_setup.R')   # state_input_path(), STATE_BASE_YEARS
 
-DIR      <- file.path('resources', 'supply')
-NATIONAL <- file.path(DIR, 'US_NSECE__national_supply_parameters__2019.yaml')
-WAGES    <- file.path(DIR, 'state_childcare_wage_ratios_oes.csv')   # oes_childcare_wage_ratios_2019.R
-DEMAND   <- file.path('config', 'state', 'demand')
-OUT_DIR  <- file.path('config', 'state', 'supply')
 ARGS     <- commandArgs(TRUE)
+YEAR     <- if ('--year' %in% ARGS) as.integer(ARGS[which(ARGS == '--year') + 1]) else DEFAULT_STATE_BASE_YEAR
+if (!YEAR %in% STATE_BASE_YEARS) {
+  stop('--year ', YEAR, ': no state inputs for that base year. Built: ', paste(STATE_BASE_YEARS, collapse = ', '))
+}
+DIR      <- file.path('resources', 'supply')
+# Base-year inputs, one file per YEAR
+NATIONAL <- file.path(DIR, paste0('US_NSECE__national_supply_parameters__', YEAR, '.yaml'))
+WAGES    <- file.path(DIR, paste0('state_childcare_wage_ratios_oes_', YEAR, '.csv'))   # oes_childcare_wage_ratios_2019.R --year
+DEMAND   <- file.path(STATE_INPUT_DIR, 'demand')
+OUT_DIR  <- file.path(STATE_INPUT_DIR, 'supply')
 if ('--out' %in% ARGS) OUT_DIR <- ARGS[which(ARGS == '--out') + 1]
 NATIONAL_RESIDUAL <- '--national-residual' %in% ARGS
-LOCAL_PRICES <- file.path(DIR, 'US_DOL_NDCP__local_care_prices__2019.csv')   # ndcp_local_prices_2019.R
+LOCAL_PRICES <- file.path(DIR, paste0('US_DOL_NDCP__local_care_prices__', YEAR, '.csv'))   # ndcp_local_prices_2019.R
 
 GROUPS <- c(no_ba = 'no_ba', ba = 'ba')   # named -> lapply() keeps names
 
@@ -88,13 +96,13 @@ GROUPS <- c(no_ba = 'no_ba', ba = 'ba')   # named -> lapply() keeps names
 # age year (frozen, see header); county children 0-4 (both indices)
 RATIOS  <- file.path(DIR, 'licensing_ratios_reviewed_2019.csv')
 POP_0_4 <- file.path('resources', 'census_population',
-                     'US_PEP__population_children_age_0_4_by_county__2019.csv')
-# Licensed share of children in paid home-based care, NSECE 2019
+                     paste0('US_PEP__population_children_age_0_4_by_county__', YEAR, '.csv'))
+# Licensed share of children in paid home-based care, NSECE YEAR
 # (state_data/cluster/nsece_home_licensed_share.R, measure children_0_5)
-HOME_SHARE <- file.path(DIR, 'US_NSECE__home_licensed_share__2019.csv')
+HOME_SHARE <- file.path(DIR, paste0('US_NSECE__home_licensed_share__', YEAR, '.csv'))
 # Observed staff per child, NSECE region x urban density cells
 # (state_data/cluster/nsece_staffing_region_density.R)
-STAFFING_CELLS <- file.path(DIR, 'US_NSECE__staffing_region_density__2019.csv')
+STAFFING_CELLS <- file.path(DIR, paste0('US_NSECE__staffing_region_density__', YEAR, '.csv'))
 # density_mix(), REGION_OF -- sourced into own environment by observed_indices()
 NDCP_LOCAL <- file.path(DIR, 'ndcp_local_prices_2019.R')
 
@@ -343,12 +351,16 @@ staffing_index <- function(L_req, geo, indices = observed_indices()) {
 
 
 
-local_residual <- function(geo, L_req, w, natl_resid, prices) {
+local_residual <- function(geo, L_req, w, natl_resid, prices, M = NULL) {
 
   #----------------------------------------------------------------------------
-  # Local per-unit residual = local 2019 price - local labour cost. Centre:
-  # factor m on both national tier residuals, tier-weighted price = local
-  # centre price. Home: local home price - home labour cost. National
+  # Local per-unit residual = local base-year price - local labour cost
+  # (staffing x labour cost multiplier M x wage, as get_labor_cost_matrix();
+  # no M in national file -> staffing alone). Centre: one shift d added to
+  # both national tier residuals, tier-weighted price = local centre price --
+  # additive, national low-tier residual may be negative (v2-dev 2019: -0.40),
+  # so a factor on residuals has no meaning there. Each tier's local price
+  # must stay > 0. Home: local home price - home labour cost. National
   # residual under --national-residual.
   #
   # Params:
@@ -357,12 +369,14 @@ local_residual <- function(geo, L_req, w, natl_resid, prices) {
   #   - w (list): geo 2019 wages no_ba / ba
   #   - natl_resid (list): national per_unit_residual
   #   - prices (df): LOCAL_PRICES
+  #   - M (list or NULL): national labor_cost_multipliers, sector -> no_ba / ba
   #
-  # Returns: (list) resid (per_unit_residual), centre_factor, home_factor
+  # Returns: (list) resid (per_unit_residual), centre_shift ($/hr), home_factor
   #----------------------------------------------------------------------------
 
-  if (NATIONAL_RESIDUAL) return(list(resid = natl_resid, centre_factor = 1, home_factor = 1))
-  lab <- function(s) sum(unlist(L_req[[s]])[names(GROUPS)] * unlist(w)[names(GROUPS)])
+  if (NATIONAL_RESIDUAL) return(list(resid = natl_resid, centre_shift = 0, home_factor = 1))
+  mult <- function(s) if (is.null(M)) c(no_ba = 1, ba = 1) else unlist(M[[s]])[names(GROUPS)]
+  lab <- function(s) sum(unlist(L_req[[s]])[names(GROUPS)] * mult(s) * unlist(w)[names(GROUPS)])
   row <- function(s) {
     x <- prices[prices$geo == geo & prices$setting == s, ]
     if (nrow(x) != 1 || !is.finite(x$target_price) || x$target_price <= 0) {
@@ -372,18 +386,20 @@ local_residual <- function(geo, L_req, w, natl_resid, prices) {
   }
   ce <- row('center'); ho <- row('home'); sl <- ce$low_tier_share
   r_lo <- natl_resid$low_price_center_based; r_hi <- natl_resid$high_price_center_based
-  m <- (ce$target_price - (sl * lab('low_price_center_based') + (1 - sl) * lab('high_price_center_based'))) /
-    (sl * r_lo + (1 - sl) * r_hi)
+  p_lo <- lab('low_price_center_based') + r_lo
+  p_hi <- lab('high_price_center_based') + r_hi
+  d <- ce$target_price - (sl * p_lo + (1 - sl) * p_hi)
   r_home <- ho$target_price - lab('paid_home_based')
-  if (m <= 0 || r_home <= 0) {
-    stop(geo, ': local price below local labour cost (centre factor ', round(m, 3), ', home residual ',
-         round(r_home, 3), '). Check staffing, wages, local price.')
+  if (p_lo + d <= 0 || p_hi + d <= 0 || r_home <= 0) {
+    stop(geo, ': local tier price <= 0 (low ', round(p_lo + d, 3), ', high ', round(p_hi + d, 3),
+         ') or home price below home labour cost (residual ', round(r_home, 3),
+         '). Check staffing, wages, local price.')
   }
   resid <- natl_resid
-  resid$low_price_center_based  <- m * r_lo
-  resid$high_price_center_based <- m * r_hi
+  resid$low_price_center_based  <- r_lo + d
+  resid$high_price_center_based <- r_hi + d
   resid$paid_home_based         <- r_home
-  list(resid = resid, centre_factor = m, home_factor = r_home / natl_resid$paid_home_based)
+  list(resid = resid, centre_shift = d, home_factor = r_home / natl_resid$paid_home_based)
 }
 
 
@@ -391,7 +407,7 @@ local_residual <- function(geo, L_req, w, natl_resid, prices) {
 main <- function() {
 
   #----------------------------------------------------------------------------
-  # Writes OUT_DIR/<ST>.yaml per demand file in DEMAND; prints table.
+  # Writes OUT_DIR/<ST>_<YEAR>.yaml per YEAR demand file in DEMAND; prints table.
   # --check skips writes. Exits 1 if NATIONAL, WAGES, or every demand file
   # missing.
   #
@@ -415,9 +431,9 @@ main <- function() {
     r
   }
 
-  files <- list.files(DEMAND, pattern = '^[A-Z]{2,3}[.]csv$', full.names = TRUE)
+  files <- state_input_files('demand', YEAR)
   if (!length(files)) {
-    cat('no state demand files in ', DEMAND, '\n', sep = '')
+    cat('no ', YEAR, ' state demand files in ', DEMAND, '\n', sep = '')
     quit(status = 1)
   }
 
@@ -428,15 +444,14 @@ main <- function() {
   aw <- if (file.exists(annual_wages)) read_csv(annual_wages, show_col_types = FALSE) else NULL
   rows <- list()
   outputs <- list()
-  for (f in files) {
-    st <- sub('[.]csv$', '', basename(f))
+  for (st in names(files)) {
 
     r <- lapply(GROUPS, function(g) wage_ratio(st, g))
     w <- lapply(GROUPS, function(g) natl$wages[[g]] * r[[g]])
     # Computed in check mode too
     L_req <- staffing_index(natl$labor_requirements, st, indices)
     # Residual: local price - local labour cost; unpaid centre unchanged
-    lr <- local_residual(st, L_req, w, natl$per_unit_residual, local_prices)
+    lr <- local_residual(st, L_req, w, natl$per_unit_residual, local_prices, natl$labor_cost_multipliers)
     resid <- lr$resid
 
     # Validate complete payload in check mode too; write after all geographies pass.
@@ -473,7 +488,7 @@ main <- function() {
       wage_ratio_ba          = r$ba,
       w_no_ba                = w$no_ba,
       w_ba                   = w$ba,
-      centre_residual_factor = lr$centre_factor,
+      centre_residual_shift = lr$centre_shift,
       home_residual_factor   = lr$home_factor)
   }
 
@@ -495,9 +510,9 @@ main <- function() {
   if (!check_only) {
     dir.create(OUT_DIR, recursive = TRUE, showWarnings = FALSE)
     for (st in names(outputs)) {
-      write_yaml(outputs[[st]], file.path(OUT_DIR, paste0(st, '.yaml')), precision = 16)
+      write_yaml(outputs[[st]], file.path(OUT_DIR, paste0(st, '_', YEAR, '.yaml')), precision = 16)
     }
-    cat('wrote ', OUT_DIR, '/<ST>.yaml\n', sep = '')
+    cat('wrote ', OUT_DIR, '/<ST>_', YEAR, '.yaml\n', sep = '')
   }
   invisible(d)
 }

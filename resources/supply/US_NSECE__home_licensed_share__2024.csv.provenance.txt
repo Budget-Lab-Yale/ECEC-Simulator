@@ -1,0 +1,4 @@
+input: /nfs/roberts/project/pi_nrs36/shared/raw_data/NSECE/v1/2024/39466-0003-Data.tsv
+md5: 85667423ed1a4d4e8fac9798695a3788
+date: 2026-12-17 11:42:22
+R: R version 4.4.1 (2024-06-14)

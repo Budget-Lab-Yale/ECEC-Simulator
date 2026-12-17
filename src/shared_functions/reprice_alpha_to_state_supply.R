@@ -7,7 +7,7 @@
 #
 # Problem: calibration (2a) builds alpha = log p0 - V at NATIONAL supply
 # prices (national NSECE yaml). State run prices care at state wages +
-# staffing (config/state/supply/<ST>.yaml), and demand re-anchoring
+# staffing (config/state/supply/<ST>_<year>.yaml), and demand re-anchoring
 # (adjust_alpha_for_state.R) shifts stored alpha using p0 only, so state's
 # base-year model sits at national prices while state supply sits at state
 # prices -- first simulated year jumps by state-vs-national price gap.

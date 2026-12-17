@@ -1,5 +1,5 @@
 #------------------------------------------------------------------------------
-# nsece_staffing_region_density.R -- NSECE 2019 observed staff per child by
+# nsece_staffing_region_density.R -- NSECE (2019, 2024) observed staff per child by
 # Census region x community urban density (urban_density.R codes 1 high, 2
 # moderate, 3 rural), centre + paid home, w/ design-based standard errors.
 # Same cells, reliability rule, fallback as nsece_price_region_density.R.
@@ -21,15 +21,17 @@
 #   value x region / national value.
 #
 # Usage (repo root, cluster):
-#   Rscript state_data/cluster/nsece_staffing_region_density.R --nsece <dir> --out <csv>
+#   Rscript state_data/cluster/nsece_staffing_region_density.R --nsece <root> [--year 2019] --out <csv>
+#   <root> holds 2019/, 2024/ (nsece_read.R)
 #   writes <csv>, <csv>.provenance.txt
 #------------------------------------------------------------------------------
 
-suppressPackageStartupMessages({library(data.table)})
+source('state_data/cluster/nsece_read.R')   # nsece_read()
 
 args <- commandArgs(trailingOnly = TRUE)
 arg_val <- function(k) { i <- match(k, args); if (is.na(i)) stop('Missing ', k) else args[i + 1] }
 NSECE <- arg_val('--nsece'); OUT <- arg_val('--out')
+YEAR  <- if ('--year' %in% args) as.integer(arg_val('--year')) else 2019L
 RSE_MAX <- 0.30
 
 
@@ -61,7 +63,7 @@ need_cols <- function(d, cols, file) {
 cb_cols <- c('CB9_WEIGHT_CLSM', 'CB9_F3_ENROLL_TC', 'CB9_F3_TEACH_TC', 'CB9_F3_ASSIST_TC',
              'CB9_F3_YOUNGMONTHS_R', 'CB9_REGION', 'CB9_COMM_URBAN_DENSITY',
              'CB9_METH_VSTRATUMPU', 'CB9_METH_VPSUPU')
-cb <- fread(file.path(NSECE, '37941-0006-Data.tsv'), select = cb_cols)
+cb <- nsece_read(NSECE, YEAR, 'center', cb_cols)
 need_cols(cb, cb_cols, 'centre file')
 cls <- cb[CB9_F3_TEACH_TC >= 0 & CB9_F3_ASSIST_TC >= 0,
           .(w = CB9_WEIGHT_CLSM, enroll = CB9_F3_ENROLL_TC, staff = CB9_F3_TEACH_TC + CB9_F3_ASSIST_TC,
@@ -76,7 +78,7 @@ cls[, x := enroll * n_a]
 # Listed homes
 hb_cols <- c('HB9_METH_WEIGHT', 'HB9_METH_SAMPLE_SOURCE', 'HB9_ENRL_TOTAL', 'HB9_H2_NUMHELP', 'HB9_REGION',
              'HB9_COMM_URBAN_DENSITY', 'HB9_METH_VSTRATUMPU', 'HB9_METH_VPSUPU')
-hb <- fread(file.path(NSECE, '37941-0007-Data.tsv'), select = hb_cols)
+hb <- nsece_read(NSECE, YEAR, 'home', hb_cols)
 need_cols(hb, hb_cols, 'home file')
 home <- hb[HB9_METH_SAMPLE_SOURCE == 2 & HB9_ENRL_TOTAL > 0 & HB9_H2_NUMHELP > -4 & HB9_COMM_URBAN_DENSITY %in% 1:3,
            .(w = HB9_METH_WEIGHT, x = HB9_ENRL_TOTAL, staff = 1 + ifelse(HB9_H2_NUMHELP == -2, 0, HB9_H2_NUMHELP),
@@ -110,7 +112,7 @@ for (s in unique(res$setting)) {
 setorder(res, setting, region, density)
 fwrite(res, OUT)
 writeLines(c('script: state_data/cluster/nsece_staffing_region_density.R', paste('run at:', format(Sys.time())),
-             paste('nsece:', NSECE), paste('RSE_MAX:', RSE_MAX), paste('R:', R.version.string),
+             paste('nsece:', NSECE, 'year', YEAR), paste('RSE_MAX:', RSE_MAX), paste('R:', R.version.string),
              paste('centre classrooms:', nrow(cls), ' listed homes:', nrow(home))),
            paste0(OUT, '.provenance.txt'))
 options(width = 200)

@@ -9,7 +9,7 @@
 # A. Implied children (out: baseline_children_<mode>.csv). Re-anchoring
 #   matches hours only. Per geo x target care type (6 rows, two centre tiers
 #   one row): target children + part-time children from
-#   config/state/demand_counts/<ST>.csv (00_build_demand_targets.R) vs
+#   config/state/demand_counts/<ST>_<year>.csv (00_build_demand_targets.R) vs
 #   re-anchored 2019 children + part-time children -- p0 tilted by solved
 #   deltas, child-weighted (alpha-file weights), same in_care / in_pt maps
 #   adjust_alpha_for_state() prints. Unrounded. Columns: diff, pct_diff.
@@ -165,7 +165,7 @@ for (st in names(sim_ctx$state_contexts)) {
   types <- names(cap$res$targets)
 
   # A. implied children vs target counts
-  tc <- read.csv(file.path('config', 'state', 'demand_counts', paste0(st, '.csv')))
+  tc <- read.csv(state_input_path('demand_counts', st, nsece_year))
   tc <- tc[match(types, tc$ecec_type), ]
   out_a[[st]] <- tibble(geo = st, ecec_type = types,
                         target_children = tc$children, model_children = unname(ra$children),

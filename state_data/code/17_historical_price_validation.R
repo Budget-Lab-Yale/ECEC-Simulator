@@ -101,7 +101,7 @@ projected_price_check <- function(macro, run_roots, centre_w, home_w, ndcp) {
   # Fixed-local anchor in sim year: equilibrium / anchor = wage-response movement
   anchor <- bind_rows(lapply(seq_len(nrow(eq)), function(i) {
     yr <- eq$year[i]; g <- eq$geo[i]
-    s <- read_supply_yaml(file.path(SUPPLY_DIR, paste0(g, '.yaml')))
+    s <- read_supply_yaml(state_input_path('supply', g, DEFAULT_STATE_BASE_YEAR))
     pr <- as.vector(s$L_req %*% (s$w * get_state_supply_year_factors(s$wage_path, yr))) *
       get_hourly_wage_growth_factor(macro, 2019, yr) + s$delta_0 * get_cpi_growth_factor(macro, 2019, yr)
     tibble(geo = g, year = yr, a_low = pr[2], a_high = pr[3], a_home = pr[4])
@@ -152,7 +152,7 @@ historical_price_validation <- function(macro_dir, run_roots = character()) {
     wage_growth <- get_hourly_wage_growth_factor(macro, 2019, year)
     inflation <- get_cpi_growth_factor(macro, 2019, year)
     for (geo in unique(observed$geo)) {
-      supply <- read_supply_yaml(file.path(SUPPLY_DIR, paste0(geo, '.yaml')))
+      supply <- read_supply_yaml(state_input_path('supply', geo, DEFAULT_STATE_BASE_YEAR))
       labor <- as.vector(supply$L_req %*% (supply$w *
         get_state_supply_year_factors(supply$wage_path, year))) * wage_growth
       price <- labor + supply$delta_0 * inflation

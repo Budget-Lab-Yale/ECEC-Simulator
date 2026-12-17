@@ -1,6 +1,6 @@
 # State-level demand inputs
 
-Builds the demand file the simulator reads — `config/state/demand/<GEO>.csv`,
+Builds the demand file the simulator reads — `config/state/demand/<GEO>_<year>.csv`,
 six rows, annual hours by care type — from each state's population and NSCH non-parental rate,
 divided with shares from the simulator's own base-year probabilities over the
 state's ACS households, with Unpaid Center-Based from each state's program
@@ -23,8 +23,8 @@ the variable in the shell for the interface build and for
 `state_data/cluster/acs_p0_shares.R`, `acs_p0_shares_by_age.R`,
 `nsece_shares_by_age.R`, and `state_data/code/02_derive_nsece_constants.R`,
 which stop with a clear message if it is `0`. `acs_p0_shares.R` also stops if
-the interface's alpha files record `0`. Alpha files with no record were built
-before the switch (2026-10-14) and count as `1`. Example:
+the interface's alpha files record `0`. Alpha files with no record count as `0`
+(v2-dev and main build them without the switch). Example:
 `ECEC_URBAN_DENSITY=1 Rscript state_data/cluster/acs_p0_shares.R <interface> <out.csv>`.
 
 The method memos, `docs/methodology-MM-DD.pdf` (finished ones in `docs/archive/`), are the documents to read. They
@@ -51,8 +51,11 @@ percentage points. `Rscript state_data/cluster/integrated_validation.R <run root
 hashes. The supply YAMLs the run read match the committed ones.
 
 The 2019 NDCP comparison is a build check: the local residual sets the model
-center price 8.0% above NDCP in each of the 46 states with a 2019 price, the
-NSECE level factor. With residuals fixed at 2019 and grown by CPI, 2020--2022
+center price at the NSECE level in each of the 46 states with a 2019 price,
+17% below NDCP (child-weighted ratio 0.836, `out/ndcp_model_prices_summary.csv`).
+Before the 2026-12-17 switch to the v2-dev national calibration it was 8.0%
+above. The figures below are from that earlier calibration and need a new
+full-sample run. With residuals fixed at 2019 and grown by CPI, 2020--2022
 weekly RMSE is $22.72, $23.73, and $33.03 across 46, 41, and 45 states.
 Paid homes (NDCP family child care) have correlations of 0.985, 0.961, and 0.965
 over 2020--2022. Against 2022 NDCP grown with CPI, the full-sample run's 2026
@@ -226,7 +229,7 @@ code/16_ndcp_model_prices.R             diagnostic: model 2019 base posted centr
 cluster/nsece_price_region_density.R    NSECE 2019 centre and home price by region x
                                         community urban density, design SEs, RSE rule;
                                         diagnostic since 2026-11-06 (IN and NM now
-                                        take a predicted NDCP ratio, not this price)
+                                        take an NDCP ratio from a county model)
 code/12_participation_bias.R            diagnostic: national non-parental share in NSECE,
                                         p0, NSCH, targets, and NHES; aligned NHES
                                         five-to-ten-hour ratio (prints only)
@@ -297,9 +300,9 @@ out/idea_preschool_special_education.csv 10_: IDEA children 3-5 by state (raw co
 out/ndcp_price_comparison.csv           11_: NDCP price ($/week) and model high-priced
                                         share by geography and age group
 out/ndcp_price_correlation.csv          11_: state correlation of the two, by age group
-../config/state/demand/<GEO>.csv        the output: the demand targets the simulator
+../config/state/demand/<GEO>_<year>.csv        the output: the demand targets the simulator
                                         reads
-../config/state/demand_counts/<GEO>.csv children and part-time children behind each
+../config/state/demand_counts/<GEO>_<year>.csv children and part-time children behind each
                                         target (00 writes;
                                         cluster/baseline_consistency.R reads)
 out/alpha_drift_<mode>*.csv             cluster/alpha_drift.R: 2019-to-2026 paid-centre
@@ -390,19 +393,39 @@ so.
 | NIEER Head Start / state pre-K overlap | NIEER, *State of Preschool 2019*, Table 4 less Appendix B | `resources/nieer/US_NIEER__state_of_preschool_yearbook__2019.pdf`, constant | 2018–19 | step 4 deduction: NIEER overlap share |
 | Head Start program options | OHS PIR 2018–19 Services Snapshots (HS, EHS, AIAN): home-based and family child care funded slots | constant, `00_build_demand_targets.R` | 2018–19 | step 4 |
 | Five-year-olds in programs | NHES-ECPP 2019 public-use file, national share per program; NYC 0 (DOE calendar-year enrolment, 45 CFR 1302.12(b)) | `resources/nhes/US_NHES__…` → constant; `raw/NYC/NYC_DOE__…` | 2019 | step 4 |
-| Base-year wage ratio | BLS OES May 2019, state / national: hourly medians of childcare workers (39-9011), preschool teachers (25-2011), and preschool and childcare administrators (11-9031), mixed at national ACS shares of each education group's workers in each occupation; NYC = New York MSA 35620 | `resources/bls_oews/US_BLS_OEWS__childcare_occupation_wages__2019.csv` → `resources/supply/state_childcare_wage_ratios_oes.csv` (`resources/supply/oes_childcare_wage_ratios_2019.R`) | May 2019 | step 7 |
-| National supply parameters | Simulator's NSECE calibration | `resources/supply/US_NSECE__national_supply_parameters__2019.yaml` | 2019 | step 7; simulator base-year labor |
+| Base-year wage ratio | BLS OES May 2019, state / national: hourly medians of childcare workers (39-9011), preschool teachers (25-2011), and preschool and childcare administrators (11-9031), mixed at national ACS shares of each education group's workers in each occupation; NYC = New York MSA 35620 | `resources/bls_oews/US_BLS_OEWS__childcare_occupation_wages__2019.csv` → `resources/supply/state_childcare_wage_ratios_oes_<year>.csv` (`resources/supply/oes_childcare_wage_ratios_2019.R`) | May 2019 | step 7 |
+| National supply parameters | Simulator's NSECE calibration, `estimation/supply/supply_<year>.yaml` of interface 202612141753 (2019) and 202612141823 (2024), with labor cost multipliers | `resources/supply/US_NSECE__national_supply_parameters__<year>.yaml` | 2019, 2024 | step 7; simulator base-year labor |
 | State employment paths | ACS state age-sex composition × CBO national cell rates, scaled to the national rate | `resources/epop/US_ACS__epop_by_state_sex_age__2006-2024.csv`, `resources/epop/epop_projections.csv` | 2006–2024 composition | step 8 |
 | Center enrollment by age | ACF, *Measuring Supply Capacity at Center-based CCEE Programs* (2023), Exhibit 1, NSECE 2019, ages 0–4 | constant, `code/shared_nsece_ages.R` (with the age-to-row map of the legal ratios) | 2019 | supply centre staffing index weights |
 | Licensing ratios | Reviewed October 1, 2019 ordinary center ratio bands, month-weighted by year of age, and one-adult, mixed-age home capacity with an infant present; frozen 4 November 2026, sources in commit f96978c | `resources/supply/licensing_ratios_reviewed_2019.csv` | October 1, 2019 | diagnostic only (`licensing_indices()`) |
 | CCDF subsidy records | ACF-801 FY2019 public-use sample, ICPSR 38677 (child, family, setting, pooling factor) | `resources/ccdf/US_ICPSR38677__ccdf_acf801_*__FY2019.rda` | FY2019 | diagnostic only (`code/09_`) |
 | Preschool special education | IDEA Part B Child Count and Educational Environments, Table 12, ages 3-5 | `resources/idea/US_IDEA__child_count_educational_environment_age_3_5__2018-19.xlsx` | 2018–19 | diagnostic only (`code/10_`) |
-| Centre prices by county | DOL Women's Bureau NDCP 2008-2022 county file, STUDYYEAR 2019: MCINFANT, MCTODDLER, MCPRESCHOOL (centre) and MFCCINFANT, MFCCTODDLER, MFCCPRESCHOOL (family child care); 2016-2022 for nearest-year fallback, five-digit imputation flags; definitions from the ICF technical report | `resources/ndcp/US_DOL__national_database_childcare_prices_county__2008-2022.xlsx` (git-ignored, from Bouchet), `resources/ndcp/US_DOL__ndcp_technical_report__2020-10.pdf` | 2019 | local residual (`resources/supply/ndcp_local_prices_2019.R` → `resources/supply/US_DOL_NDCP__local_care_prices__2019.csv`); diagnostic (`code/11_`, `code/16_`) |
-| Price by region × urban density | NSECE 2019 centre (CB9) and household (HH9) files: posted centre price, household home net hourly cost, community urban density, design strata and PSUs | `state_data/cluster/nsece_price_region_density.R` → `resources/supply/US_NSECE__price_region_density__2019.csv` | 2019 | local residual fallback (IN, NM) |
-| Children under 5 by tract urban share | Census 2010 SF1 P002 (urban, rural) and P012 (under 5), by tract, Census API | `resources/census_population/acquire_tract_urban_children_2010.R` → `resources/census_population/US_Census__tract_urban_rural_children_under5__2010.csv` | 2010 | density mix for the local residual fallback |
+| Centre prices by county | DOL Women's Bureau NDCP 2008-2022 county file, STUDYYEAR 2019: MCINFANT, MCTODDLER, MCPRESCHOOL (centre) and MFCCINFANT, MFCCTODDLER, MFCCPRESCHOOL (family child care); 2008-2022 for the missing-year fallback, five-digit imputation flags; definitions from the ICF technical report | `resources/ndcp/US_DOL__national_database_childcare_prices_county__2008-2022.xlsx` (git-ignored, from Bouchet), `resources/ndcp/US_DOL__ndcp_technical_report__2020-10.pdf` | 2019 | local residual (`resources/supply/ndcp_local_prices_2019.R` → `resources/supply/US_DOL_NDCP__local_care_prices__2019.csv`); diagnostic (`code/11_`, `code/16_`) |
+| Price by region × urban density | NSECE 2019 centre (CB9) and household (HH9) files: posted centre price, household home net hourly cost, community urban density, design strata and PSUs | `state_data/cluster/nsece_price_region_density.R` → `resources/supply/US_NSECE__price_region_density__2019.csv` | 2019 | diagnostic only |
+| Children under 5 by tract urban share | Census 2010 SF1 P002 (urban, rural) and P012 (under 5), by tract, Census API | `resources/census_population/acquire_tract_urban_children_2010.R` → `resources/census_population/US_Census__tract_urban_rural_children_under5__2010.csv` | 2010 | density mix for the NDCP county fill and staffing cells |
 
 A **file** is read by the code. A **constant** is read by hand once and written
 into `states.R` next to its provenance comment.
+
+### 2024 base year
+
+The 2024 base year is school year 2023-24 (NSECE 2024 fieldwork ran from
+December 2023 to November 2024). `00_build_demand_targets.R --year 2024`
+replaces the 2019 inputs below through `use_base_year()`. Every other input
+keeps its 2019 value.
+
+| Input | Source | Held |
+|---|---|---|
+| Population 0–4 | Census PEP vintage 2024, county by age, July 1, 2024 | `resources/census_population/US_PEP__…__2024.csv` |
+| Participation rate | NSCH 2016-19 pool (no `k6q20` after 2022; fill test 18e) times the NSECE 10-hour rate ratio, 2024 over 2019 (1.148) | constant, `YEAR_INPUTS` |
+| Universe ratio | NSECE 2024 children table from 1a (1.084, 2,259 children) | constant, `YEAR_INPUTS` (`cluster/nsece_participation.R`) |
+| Program counts | CCD 2023-24 pre-K by county; CA CSPP and MI GSRP from NIEER *State of Preschool 2024*; NIEER Head Start ages 3-4 series; OHS FY2024 Early Head Start by state plus tribal and migrant EHS slots from the service-location file; NYC pre-K and 3-K from NYC IBO (May 2025) | `state_data/program_counts_2024.csv` (`code/03_program_counts_by_year.R`) |
+| NIEER Tables 2 and 4 | NIEER *State of Preschool 2024* and its data series | `resources/nieer/US_NIEER__…__2023-24.csv` |
+| p0 shares, NYC partition | Simulator p0 on the 2024 full-sample interface | `resources/acs/US_ACS__p0_…__2024.csv` |
+| Head Start options, pregnant women | OHS PIR 2023-24 Services Snapshots (HS, EHS, AIAN) | `resources/head_start/US_OHS__services_snapshot_*__2023-24.pdf`, constants in `YEAR_INPUTS` |
+
+Enrolled children per funded slot (Report to Congress, Appendix C) and the
+NHES share of five-year-olds keep their 2018-19 values.
 
 ### NSCH — the participation rate
 
@@ -918,7 +941,7 @@ checks read the committed files as they are, so a stale file can pass them.
 ## How the simulator reads this
 
 `00_build_demand_targets.R` writes each file once, to
-`config/state/demand/<GEO>.csv`, where the simulator reads it. There is no
+`config/state/demand/<GEO>_<year>.csv`, where the simulator reads it. There is no
 copy in `out/`.
 `read_state_demand_targets()` in `src/shared_functions/adjust_alpha_for_state.R`
 takes the same six rows. One Center-Based target covers both of the
