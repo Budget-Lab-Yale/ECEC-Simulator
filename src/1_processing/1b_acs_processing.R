@@ -756,7 +756,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         agi_wages             = if (use_own_units) agi_wages else NA_real_,
         acs_wages_box1        = if (use_own_units) acs_wages_box1 else NA_real_,
         premium_tier          = if (use_own_units) premium_tier else NA_real_,
-        filer                 = if (use_own_units) as.integer(filer) else NA_integer_,
+        # The crosswalk's legacy "filer" column records the person's tax-unit role.
+        is_primary_or_spouse  = if (use_own_units) as.integer(filer) else NA_integer_,
         # Filing status of unit's return (1 single, 2 joint, 3 separate, 4 HoH, 0 none)
         mars                  = if (use_own_units) as.integer(mars) else NA_integer_
       )
@@ -771,7 +772,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       agi_wages             = numeric(0),
       acs_wages_box1        = numeric(0),
       premium_tier          = numeric(0),
-      filer                 = integer(0),
+      is_primary_or_spouse  = integer(0),
       mars                  = integer(0)
     )
   }
@@ -818,7 +819,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         tax_unit_id_legacy,
         agi,
         agi_corrected,
-        magi, agi_wages, acs_wages_box1, premium_tier, filer, mars,
+        magi, agi_wages, acs_wages_box1, premium_tier, is_primary_or_spouse, mars,
         any_of(c('SPMFAMUNIT', 'SPMTOTRES', 'SPMTHRESH',
                  'SPMCHXPNS', 'SPMWKXPNS', 'SPMCAPXPNS'))
       ) %>%
@@ -997,7 +998,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         race = RACE, hispanic,
         educ = EDUC, educd = EDUCD,
         hours, weeks, past_hours, past_weeks, job_absent, earnings, hourly_earnings,
-        wages, se_earnings, filer
+        wages, se_earnings, is_primary_or_spouse
       ) %>%
       arrange(hh_id, hhm_id)
 
@@ -1206,7 +1207,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         age2, male2, married2, race2, hispanic2, educ2, educd2,
         hours1, weeks1, past_hours1, past_weeks1, job_absent1, earnings1, hourly_earnings1,
         hours2, weeks2, past_hours2, past_weeks2, job_absent2, earnings2, hourly_earnings2,
-        wages1, se_earnings1, filer1, wages2, se_earnings2, filer2
+        wages1, se_earnings1, is_primary_or_spouse1, wages2, se_earnings2, is_primary_or_spouse2
       ) %>%
       # Parent units w/ parent under 18 kept (Anna, 2026-11-12) -- NSECE
       # training data keep them (0.29% of NSECE children under 5, 2024);
@@ -1237,10 +1238,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           T                  ~ 1
         ),
         n_dep_u13 = pmin(3, sum(AGE <= 12)),
-        # Family size (1 + spouse + children < 18 capped at 3), filer = unit
-        # files -- built for MAGI policy median (removed 2026-12-10), kept for checks
+        # The legacy tax-unit field "filer" indicates the presence of a primary or spouse.
         n_u18          = sum(AGE < 18),
-        filer          = as.integer(any(coalesce(filer, 0L) == 1L)),
+        filer          = as.integer(any(coalesce(is_primary_or_spouse, 0L) == 1L)),
         # MAGI, wage parts of crosswalk AGI (unit-level, same on every member)
         magi           = first(magi),
         agi_wages      = first(agi_wages),
@@ -1333,9 +1333,10 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         sprintf('%.3f%%,', 100 * mean(spouse_pairs$legacy_same)),
         'corrected', sprintf('%.3f%%\n', 100 * mean(spouse_pairs$corrected_same)))
 
-    # Remove earnings info from household members table -- we only need it for parents
+    # Keep the existing household-members CSV header for the tax-unit role.
     household_members <- household_members %>%
-      select(-hours, -weeks, -earnings, -hourly_earnings)
+      select(-hours, -weeks, -earnings, -hourly_earnings) %>%
+      rename(filer = is_primary_or_spouse)
 
     list(
       households        = households,
@@ -2164,7 +2165,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       select(-hours1, -hours2, -weeks1, -weeks2, -past_hours1, -past_hours2,
              -past_weeks1, -past_weeks2, -earnings1, -earnings2,
              -hourly_earnings1, -hourly_earnings2,
-             -wages1, -se_earnings1, -filer1, -wages2, -se_earnings2, -filer2) %>%
+             -wages1, -se_earnings1, -is_primary_or_spouse1, -wages2, -se_earnings2, -is_primary_or_spouse2) %>%
       left_join(select(shell_sample$parents, -per_weight1, -per_weight2),
                 by = c('hh_id', 'parent_unit_id', 'primary_caregiver', 'tax_unit_id1', 'tax_unit_id2'),
                 relationship = 'one-to-many', unmatched = 'error') %>%
@@ -2196,14 +2197,16 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         earnings_pc        = if_else(primary_caregiver == 1, baseline_earnings1, baseline_earnings2),
         hourly_earnings_pc = if_else(primary_caregiver == 1, hourly_earnings1, hourly_earnings2),
         # Taxable-wage inputs (compute_box1_wages()): caregiver's gross wages,
-        # self-employment, filer status, co-filing partner's gross wages,
+        # self-employment, tax-unit role, co-filing partner's gross wages,
         # caregiver's tax unit (unit whose AGI moves w/ caregiver's work)
         wages_pc       = pmax(coalesce(if_else(primary_caregiver == 1, wages1, wages2), 0), 0),
         se_pc          = coalesce(if_else(primary_caregiver == 1, se_earnings1, se_earnings2), 0),
-        filer_pc       = if_else(primary_caregiver == 1, filer1, filer2),
+        pc_is_primary_or_spouse = if_else(primary_caregiver == 1, is_primary_or_spouse1, is_primary_or_spouse2),
         same_tu        = !is.na(tax_unit_id2) & tax_unit_id1 == tax_unit_id2,
-        wages_partner  = if_else(same_tu & coalesce(if_else(primary_caregiver == 1, filer2, filer1), 0L) == 1L,
-                                 pmax(coalesce(if_else(primary_caregiver == 1, wages2, wages1), 0), 0), 0),
+        wages_partner  = if_else(
+          same_tu & coalesce(if_else(primary_caregiver == 1, is_primary_or_spouse2, is_primary_or_spouse1), 0L) == 1L,
+          pmax(coalesce(if_else(primary_caregiver == 1, wages2, wages1), 0), 0), 0
+        ),
         tax_unit_id_pc = if_else(primary_caregiver == 1 | is.na(tax_unit_id2) | same_tu, tax_unit_id1, tax_unit_id2)
       ) %>%
       mutate(
@@ -2354,9 +2357,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         -past_hours_pc, -past_weeks_pc, -own_past_cls,
         -past_hours1, -past_weeks1, -past_hours2, -past_weeks2,
         -hours_choice, -weeks_choice, -earnings_choice,
-        -wages_pc, -se_pc, -filer_pc, -same_tu, -wages_partner, -tax_unit_id_pc,
+        -wages_pc, -se_pc, -pc_is_primary_or_spouse, -same_tu, -wages_partner, -tax_unit_id_pc,
         -agi_wages, -acs_wages_box1, -premium_tier, -wage_share, -wages_choice, -se_choice,
-        -wages1, -se_earnings1, -filer1, -wages2, -se_earnings2, -filer2
+        -wages1, -se_earnings1, -is_primary_or_spouse1, -wages2, -se_earnings2, -is_primary_or_spouse2
       ) %>%
       relocate(employment_choice, .after = tax_unit_id2)
   }
@@ -2743,7 +2746,8 @@ build_tax_states <- function(work_states, ref_wages, ref_se, acs_year) {
     ungroup() %>%
     transmute(
       hh_id, parent_unit_id, hhm_id1, hhm_id2, hhm_id_pc, primary_caregiver, caregiver_unit,
-      filer_pc, tax_unit_id1, tax_unit_id2, tax_unit_id_pc, premium_tier,
+      # The shell manifest fingerprints the CSV, including this legacy header.
+      filer_pc = pc_is_primary_or_spouse, tax_unit_id1, tax_unit_id2, tax_unit_id_pc, premium_tier,
       emp_state = employment_choice, employment_observed,
       wages_partner, wages_obs = wages_pc, se_obs = se_pc,
       se_partner    = if_else(same_tu, coalesce(if_else(primary_caregiver == 1, se_earnings2, se_earnings1), 0), 0),

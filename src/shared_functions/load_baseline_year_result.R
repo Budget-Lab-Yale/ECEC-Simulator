@@ -379,7 +379,7 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
 
     # Return-level tax inputs (stripped before disk output), baseline credits
     returns <- prepared %>%
-      select(all_of(key_cols), matches('^r[12]_')) %>%
+      select(all_of(key_cols), matches('^r[0-9]+_')) %>%
       mutate(across(all_of(key_cols), as.character))
     row_match <- match(do.call(paste, lapply(loaded[key_cols], as.character)),
                        do.call(paste, returns[key_cols]))

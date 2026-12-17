@@ -56,7 +56,7 @@ apply_tax_policies <- function(parent_units_df, policies, n_children, year) {
   #   - n_children (int): 1 or 2
   #   - year (int): Simulation year
   #
-  # Returns: (df) parent units with policy_tax_adj.*, r{1,2}_{eitc, ctc_qc,
+  # Returns: (df) parent units with policy_tax_adj.*, r{slot}_{eitc, ctc_qc,
   #   ctc_odc, ctc_ref_cap}.{none,pt,ft} and eitc.{none,pt,ft}
   #----------------------------------------------------------------------------
 
@@ -65,7 +65,7 @@ apply_tax_policies <- function(parent_units_df, policies, n_children, year) {
 
   for (emp in EMPLOYMENT_CHOICES) {
     unit_eitc <- 0
-    for (slot in 1:2) {
+    for (slot in tax_return_slots(parent_units_df)) {
       stub   <- paste0('r', slot, '_')
       static <- function(name) parent_units_df[[paste0(stub, name)]]
       state  <- function(name) parent_units_df[[paste0(stub, name, '.', emp)]]
