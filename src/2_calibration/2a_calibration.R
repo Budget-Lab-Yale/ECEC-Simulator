@@ -1502,7 +1502,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   cat('Preparing calibration data for demand estimation...\n')
 
   # Precalculated taxes for the calibration year
-  tax_shell_id <- validate_tax_shells(estimation_info$paths$data, calib_year)
+  tax_shell_id <- validate_tax_shells(estimation_info$paths$data, calib_year, sample_pct = calib_sample)
   tax_shells   <- load_tax_shells(get_tax_shell_dir(calib_year), calib_year)
   policies     <- load_scenario_policies(list(), c(tax_shells$credit_params, inflation_2026 = 1))
 

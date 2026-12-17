@@ -1350,14 +1350,14 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # Earnings imputation (Heckman selection model)
   #------------------------------------------------
 
-  processed_acs_2019$parent_units <- {
+  impute_hourly_earnings <- function(parent_units, children) {
 
     set.seed(random_seed_base + 4)
 
     # Add children counts for earnings predictors
-    parent_units_enhanced <- processed_acs_2019$parent_units %>%
+    parent_units_enhanced <- parent_units %>%
       left_join(
-        processed_acs_2019$children %>%
+        children %>%
           group_by(hh_id, parent_unit_id) %>%
           summarise(
             n_kids_0to2  = sum(age <= 2),
@@ -1382,7 +1382,6 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     writeLines(capture.output(summary(heckman_model2$model)), con = file.path(estimation_info$paths$output, 'models/heckman2.txt'))
 
     # Assign fitted values
-    parent_units <- processed_acs_2019$parent_units
     parent_units$hourly_earnings1_hat <- heckman_model1$fitted_values
     parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings2_hat'] <- heckman_model2$fitted_values
 
@@ -1405,6 +1404,18 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       select(-hourly_earnings1_hat, -hourly_earnings2_hat)
   }
 
+
+  if (calib_sample == 100) {
+    processed_acs_2019$parent_units <- impute_hourly_earnings(
+      processed_acs_2019$parent_units, processed_acs_2019$children
+    )
+  } else {
+    # Check the sampled units before fitting the enrollment models. Those
+    # models still use observed ACS hours, as in the full run.
+    manifest <- read_shell_manifest(get_tax_shell_dir(acs_year))
+    shell_sample <- read_shell_sample(manifest, acs_year, processed_acs_2019$parent_units)
+    cat('  Reusing work choices and tax states from ACS interface', manifest$interface$run, '\n')
+  }
 
   #----------------------------------------------------------------------------
   # ECEC enrollment imputation
@@ -2145,8 +2156,27 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # Expand parent labor supply
   #-------------------------------------------
 
-  processed_acs_2019$parent_units <- {
-
+  if (calib_sample < 100) {
+    # Keep this draw's weights and demographics. The stored p_employment is
+    # a fitted probability, so restore the observed flag for the RF below.
+    expanded_parent_units <- processed_acs_2019$parent_units %>%
+      mutate(primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2, hours1, hours2)) %>%
+      select(-hours1, -hours2, -weeks1, -weeks2, -past_hours1, -past_hours2,
+             -past_weeks1, -past_weeks2, -earnings1, -earnings2,
+             -hourly_earnings1, -hourly_earnings2,
+             -wages1, -se_earnings1, -filer1, -wages2, -se_earnings2, -filer2) %>%
+      left_join(select(shell_sample$parents, -per_weight1, -per_weight2),
+                by = c('hh_id', 'parent_unit_id', 'primary_caregiver', 'tax_unit_id1', 'tax_unit_id2'),
+                relationship = 'one-to-many', unmatched = 'error') %>%
+      mutate(p_employment = as.integer(employment_choice == employment_observed)) %>%
+      select(-employment_observed) %>%
+      # Keep the full interface's column order.
+      relocate(employment_choice, .after = tax_unit_id2) %>%
+      relocate(hours1, weeks1, .before = job_absent1) %>%
+      relocate(baseline_earnings1, hourly_earnings1, hours2, weeks2, .before = job_absent2) %>%
+      relocate(primary_caregiver, p_employment, .before = earnings1)
+    tax_states <- arrange(shell_sample$states, hh_id, parent_unit_id, emp_state)
+  } else {
     parent_units <- processed_acs_2019$parent_units %>%
       rename(
         baseline_earnings1 = earnings1,
@@ -2329,7 +2359,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         -wages1, -se_earnings1, -filer1, -wages2, -se_earnings2, -filer2
       ) %>%
       relocate(employment_choice, .after = tax_unit_id2)
+  }
 
+  processed_acs_2019$parent_units <- {
     # Generate AGI data
     agi_data <- {
 

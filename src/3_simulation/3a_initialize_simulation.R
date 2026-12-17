@@ -51,6 +51,7 @@ initialize_simulation <- function() {
   tax_shell_id <- validate_tax_shells(
     data_dir           = file.path(output_root, 'estimation', 'data'),
     base_year          = acs_base_year,
+    sample_pct         = calib_sample,
     demand_params_path = file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
   )
   write_shell_record(tax_shell_id)

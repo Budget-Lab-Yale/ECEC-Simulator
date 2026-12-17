@@ -13,7 +13,7 @@
 # Options:
 #   -r, --runscript     Runscript ID (required)
 #   -a, --calib-sample  Calibration sample percentage (default: 100)
-#   --sim-sample        Simulation sample percentage (default: 100, must be <= calib-sample)
+#   --sim-sample        Simulation sample percentage (defaults to calib-sample, may be smaller)
 #   -n, --n-draws       Monte Carlo draws per record (default: 10)
 #   -N, --nsece         NSECE interface timestamp
 #   -A, --acs           ACS interface timestamp

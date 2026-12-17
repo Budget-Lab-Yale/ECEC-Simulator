@@ -22,7 +22,10 @@ Rscript src/main.R --runscript speed_test
 # Reuse all processed data from a prior run
 Rscript src/main.R -r speed_test -C 202601151200
 
-# Run with reduced sample for quick testing (reuses a finished run's ACS data and calibration)
+# Process and calibrate 1% of ACS households against the existing tax shells
+Rscript src/main.R -r baseline_reuse_test -a 1 --setup-only
+
+# Simulate 1% using a finished run's ACS data and calibration
 Rscript src/main.R -r speed_test -C 202601151200 --sim-sample 1
 
 # See all options
@@ -38,8 +41,8 @@ Rscript src/main.R --help
 | `--acs-interface` | `-A` | Reuse ACS data from prior run |
 | `--calibration-interface` | `-C` | Reuse all estimation data (NSECE + ACS + calibration) from prior run |
 | `--baseline-interface` | `-b` | Reuse converged baseline results from prior run (skips baseline equilibrium solves) |
-| `--calib-sample` | `-a` | ACS sample percentage for calibration, 1-100 (default: 100). The tax shells are built on 100 percent ACS data, so any other value stops the run unless shells were built on that sample too (see Tax shells below) |
-| `--sim-sample` | | ACS sample percentage for simulation, 1-100 (must be <= `--calib-sample`) |
+| `--calib-sample` | `-a` | ACS household percentage for calibration (1–100, default 100). Smaller samples reuse earnings and tax states from the full ACS run named in the tax-shell manifest. |
+| `--sim-sample` | | ACS household percentage for simulation. Defaults to `--calib-sample` and may be smaller. |
 | `--setup-only` | | Run processing + calibration only, skip simulation |
 | `--n-draws-per-record` | `-n` | Monte Carlo draws per record for discrete simulation (default: 10) |
 | `--seed` | `-s` | Seed offset for Gumbel epsilon draws (default: 0) |
@@ -148,7 +151,9 @@ slurm/                        # SLURM parallel execution scripts
    - `shells_<year>.parquet` has one row per parent unit, return slot, and work choice: AGI, MAGI, whether the return files, income tax before credits, net investment income tax and surtax, the other nonrefundable credits (those applied before the CTC and those applied after), other refundable credits, employee and employer payroll tax, earned income, investment income, and dependents by credit category. The base year adds two rows with caregiver earnings 1 percent higher, for the calibration's wage elasticities.
    - The same folder holds `credit_params.csv` (the CDCTC, CTC, and EITC law by year and filing status, from the calculator), `population_agi_stats.csv` (the national AGI percentiles for the income groups in the output, and the median AGI of four-person filers that sets the means-tested eligibility lines), `child_slots.parquet` (which return claims each child), `source_run.csv`, and `manifest.json`.
    - Future years start from the same base-year returns. Wages and self-employment income grow with the model's hourly wage projection. Every other dollar amount grows with Tax-Data's per-return growth in that amount, measured at base-year weights. The calculator then applies each year's law.
-   - The shells belong to one ACS interface, because they hold each parent unit's taxes at the earnings 1b gave it. Every run compares the fingerprint of its `acs_tax_states_<year>.csv` with the one in `manifest.json` and stops if they differ. Calibration writes the shells' id into the demand parameter file, and reuse of that file (`-C`) or of a baseline (`-b`) stops if the shells have changed since. For a fast test, use `-C` or `-A` with `--sim-sample 1`.
+   - The shells hold each parent unit's taxes at the earnings 1b gave it. Full-sample runs check the MD5 of `acs_tax_states_<year>.csv` against `manifest.json`. Calibration records the shell ID in the demand parameters. Reusing a calibration (`-C`) or baseline (`-b`) requires the same shells.
+   - For a calibration smoke test, `-a 1` draws and reweights 1% of ACS households. For any `-a` below 100, 1b takes each sampled parent's hours, weeks and earnings for all three work choices and all five tax states from the full run named in the manifest. It skips the Heckman and hours/weeks fits. Enrollment, employment probabilities and demand calibration still run. The original run's `estimation/data` must be available under the output root or, when using `--output-root`, the shared output directory. Calibration and simulation verify the original tax file's MD5 and compare sampled rows by household, parent unit and work state.
+   - When reusing sampled ACS data (`-A`) or calibration (`-C`), pass the same `-a` as the source run. For a quick simulation with a full calibration, use `-C <run> --sim-sample 1`.
 
    **Taxes in the model.** `compute_policy_components()` computes the budget of each parent unit in each choice, for the calibration, the equilibrium solver, the results after the solve, and the mechanical cost of a policy.
    - Order of the credits on each return: the EITC first (fully refundable), then the CDCTC against income tax left after the foreign tax credit (counting the return's modeled children under 5, with 100% take-up and continuous phaseouts), then the CTC against income tax left after the CDCTC and the other credits that come before it. The refundable part of the CTC uses what is left, with the law's earnings formula and, for three or more children, its payroll tax alternative. Other nonrefundable credits use any income tax that remains.

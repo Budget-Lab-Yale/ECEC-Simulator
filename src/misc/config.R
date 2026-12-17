@@ -28,7 +28,7 @@ parse_args <- function() {
   output_root_dir         <- NULL  # If set, replaces roots$output in config/default_paths.yaml
   tax_shells_dir          <- NULL  # If set, replaces the Tax-Shells dependency in config/default_paths.yaml
   calib_sample            <- 100
-  sim_sample              <- 100
+  sim_sample              <- NULL
   n_draws_per_record      <- 10
   seed_offset             <- 0
   setup_only              <- FALSE
@@ -199,7 +199,8 @@ parse_args <- function() {
     quit(status = 1)
   }
 
-  # Validate sim_sample <= calib_sample
+  # Simulate the whole calibration sample unless a smaller one was requested.
+  if (is.null(sim_sample)) sim_sample <- calib_sample
   if (sim_sample > calib_sample) {
     stop(paste0('Error: --sim-sample (', sim_sample, ') must be <= --calib-sample (', calib_sample, ')'))
   }
@@ -271,8 +272,8 @@ print_usage <- function() {
   cat('  --tax-shells-dir <path>     Folder of precalculated taxes, with 2019/ and 2024/ subfolders\n')
   cat('                              (default: Tax-Shells in config/default_paths.yaml)\n')
   cat('  --calib-sample, -a          Percentage of ACS sample for calibration (1-100, default: 100)\n')
-  cat('                              Controls sample size for processing + calibration phases\n')
-  cat('  --sim-sample                Percentage of ACS sample for simulation (1-100, default: 100)\n')
+  cat('                              Below 100, use earnings from the tax shells\' ACS interface\n')
+  cat('  --sim-sample                Percentage of ACS sample for simulation (default: --calib-sample)\n')
   cat('                              Must be <= --calib-sample. Sub-samples from calibration data\n')
   cat('  --setup-only                Run processing + calibration only, skip simulation\n')
   cat('                              Useful for verifying setup before launching simulation jobs\n')
@@ -700,6 +701,8 @@ runscript <- file.path('./config/runscripts/', paste0(runscript_id, '.csv')) %>%
 # SLURM year and finalize jobs inherit them
 default_paths <- read_yaml('./config/default_paths.yaml')
 if (exists('output_root_dir') && !is.null(output_root_dir)) {
+  # A scratch output directory may not contain the shared shell-build run.
+  default_paths$shared_output <- default_paths$roots$output
   default_paths$roots$output <- normalizePath(output_root_dir, mustWork = TRUE)
 }
 if (exists('tax_shells_dir') && !is.null(tax_shells_dir)) {

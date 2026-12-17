@@ -6,7 +6,7 @@ The build runs on Bouchet only. It uses the IRS public use file, which cannot le
 
 ## When to rebuild
 
-- 1b's output changes in a way that changes `acs_tax_states_<year>.csv`. A run on other ACS data than the shells were built on stops with an error.
+- A full 1b run changes `acs_tax_states_<year>.csv`. A sampled calibration (`-a` below 100) reuses the original run's earnings and tax rows and needs no rebuild.
 - John Iselin promotes a new income run. Every run checks this and stops.
 - The calculator commit, Tax-Data vintage, or draw seed in `config/tax_shells.yaml` changes.
 - The macro projections' wage growth changes.
@@ -16,6 +16,8 @@ Calibration must be rerun after a rebuild. A run that reuses older demand parame
 ## Inputs
 
 `config/tax_shells.yaml` names the calculator commit (`tax-simulator-gpu`), the snapshot and live folder of the Affordability-Index income run, and the Tax-Data vintage. The other input is one 100 percent ACS interface per survey year: a run folder from `Rscript src/main.R -r <runscript> --nsece-year <year> --acs-only`.
+
+Keep the full run's `acs_parent_units_<year>.csv` and `acs_tax_states_<year>.csv` in `<run id>/estimation/data` under the output root. Sampled runs use the run ID from the manifest to find both files. Use the default `-a 100` for a new shell build.
 
 ## Steps
 
