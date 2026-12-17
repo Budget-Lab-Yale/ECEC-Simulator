@@ -2,7 +2,7 @@
 # make_late_matrices.R
 #
 # Rebuilds test-score treatment-effect matrices 3d reads for child earnings
-# (resources/late_matrix_0-3yr.csv, late_matrix_3-4yr.csv; 8 x 8, row = care
+# (resources/late_matrix_0-3yr.csv, late_matrix_3-4yr.csv; 7 x 7, row = care
 # option child moves from, column = option moved to, SD of test scores).
 # Method from The Budget Lab's published ECEC report (2026), "Projecting
 # Test Score Effects", steps 1-3:
@@ -67,7 +67,7 @@ suppressPackageStartupMessages({
 
 CARE_OPTIONS <- c(
   'High-Priced Center-Based', 'Low-Priced Center-Based', 'Unpaid Center-Based',
-  'Paid Home-Based', 'Unpaid Home-Based', 'Other Paid', 'Other Unpaid',
+  'Home-Based', 'Other Paid', 'Other Unpaid',
   'Parent Only'
 )
 QUALITY_ITEMS <- c('curriculum', 'ba', 'staff_per_child', 'stay', 'meals')
@@ -395,8 +395,8 @@ build_quality_index <- function(nsece_root) {
       stay            = NA_real_,
       meals           = case_when(HB9_G_FOOD_MEALS == 1 ~ 1, HB9_G_FOOD_MEALS == 2 ~ 0),
       care_option     = case_when(
-        HB9_METH_SAMPLE_SOURCE == 1 & HB9_PRGM_PAID == 1 ~ 'Paid Home-Based',
-        HB9_METH_SAMPLE_SOURCE == 1                      ~ 'Unpaid Home-Based',
+        # Paid and unpaid listed home-based providers form one care option
+        HB9_METH_SAMPLE_SOURCE == 1                      ~ 'Home-Based',
         HB9_PRGM_PAID == 1                               ~ 'Other Paid',
         TRUE                                             ~ 'Other Unpaid'
       )
@@ -426,9 +426,11 @@ build_quality_index <- function(nsece_root) {
 bottom_row <- function(sub, q, age_group, u3_row = NULL) {
 
   #----------------------------------------------------------------------------
-  # Step 3: parent -> x row of 8 x 8 matrix.
-  #   Under 3: centers q-scaled, mean = LATE_pc; home q-scaled, mean =
-  #     LATE_ph; other = LATE_po (not adjusted).
+  # Step 3: parent -> x row of the 7 x 7 matrix.
+  #   Under 3: centers q-scaled, mean = LATE_pc; Home-Based = LATE_ph (one
+  #     home option since Paid and Unpaid Home-Based merged, so no quality
+  #     split: the former two-tier scaling averaged to LATE_ph exactly);
+  #     other = LATE_po (not adjusted).
   #   Ages 3-4: LATE_p,uc = LATE_nc, high/low = (q_x / q_uc) LATE_nc; home,
   #     other copied from under-3 row.
   #
@@ -443,17 +445,16 @@ bottom_row <- function(sub, q, age_group, u3_row = NULL) {
 
   qa <- setNames(q$quality[q$age_group == age_group], q$care_option[q$age_group == age_group])
   centers <- CARE_OPTIONS[1:3]
-  homes   <- CARE_OPTIONS[4:5]
+  homes   <- 'Home-Based'
   if (any(is.na(qa[centers]))) stop('Quality index missing for a center group, age group ', age_group)
 
-  row <- setNames(rep(NA_real_, 8), CARE_OPTIONS)
+  row <- setNames(rep(NA_real_, length(CARE_OPTIONS)), CARE_OPTIONS)
   row['Parent Only'] <- 0
 
   if (age_group == 'u3') {
     r <- qa[centers] / qa['Unpaid Center-Based']
     row[centers] <- sub$pc['est'] * r / mean(r)
-    h <- qa[homes] / qa['Paid Home-Based']
-    row[homes]   <- sub$ph['est'] * h / mean(h)
+    row[homes]   <- sub$ph['est']
     row[c('Other Paid', 'Other Unpaid')] <- sub$po['est']
   } else {
     row[centers] <- sub$nc['est'] * qa[centers] / qa['Unpaid Center-Based']
@@ -496,7 +497,7 @@ compare_matrices <- function(new, path) {
   old <- fread(path) %>% as.data.frame()
   a   <- as.matrix(new[, CARE_OPTIONS]); b <- as.matrix(old[match(CARE_OPTIONS, old$from), CARE_OPTIONS])
   cat('  ', basename(path), ': parent -> x, rebuilt vs existing\n', sep = '')
-  print(round(rbind(rebuilt = a[8, ], existing = b[8, ]), 4))
+  print(round(rbind(rebuilt = a[length(CARE_OPTIONS), ], existing = b[length(CARE_OPTIONS), ]), 4))
   gap <- max(abs(a - b))
   cat('  max |cell gap|:', signif(gap, 3), '\n\n')
   invisible(gap)

@@ -1859,7 +1859,7 @@ REPORT_SCENARIOS <- report_label(SCENARIO_LABELS[ALL_SCENARIOS])
 REPORT_POLICIES  <- REPORT_SCENARIOS[-1]
 EDUC_SHORT  <- c('Bachelor\'s Degree or Higher' = 'BA+', 'No Bachelor\'s Degree' = 'No BA')
 PRICE_SHORT <- c('high_center' = 'High-Priced Center-Based', 'low_center' = 'Low-Priced Center-Based',
-                 'home_based' = 'Paid Home-Based')
+                 'home_based' = 'Home-Based')
 
 write_sheet <- function(df, sheet) {
   path <- file.path(DATA_DIR, paste0(sheet, '.csv'))

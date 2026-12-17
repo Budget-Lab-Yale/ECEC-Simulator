@@ -2236,6 +2236,15 @@ calculate_child_earnings <- function(baseline_result, policy_result, year, tax_d
       child_earnings.pct_change = test_score.delta * .131
     )
   
+  # The matrices must cover exactly the model's care types
+  late_types <- sort(unique(late_matrix$from.ecec_type))
+  model_types <- sort(unique(CHILD_CARE_CHOICES$ecec_type))
+  if (!identical(late_types, model_types)) {
+    stop('calculate_child_earnings: LATE matrix care types (', paste(late_types, collapse = ', '),
+         ') differ from the choice catalog (', paste(model_types, collapse = ', '), '). ',
+         'Rebuild resources/late_matrix_*.csv with src/misc/make_late_matrices.R.')
+  }
+
   # Determine join keys based on what columns exist
   join_keys = c('hh_id', 'parent_unit_id', 'epsilon_id', 'child_index')
   if ('pseudofamily_id' %in% names(baseline) && 'pseudofamily_id' %in% names(policy)) {
@@ -2260,6 +2269,18 @@ calculate_child_earnings <- function(baseline_result, policy_result, year, tax_d
     ) %>%
     left_join(late_matrix,
               by = c('from.ecec_type', 'to.ecec_type', 'age_group')) %>%
+
+    # Every switch must find its effect: the join is by care-type name, so a
+    # matrix built for another set of care types would give NA silently
+    {
+      missing_late <- !is.na(.$from.ecec_type) & !is.na(.$to.ecec_type) & is.na(.$test_score.delta)
+      if (any(missing_late)) {
+        stop('calculate_child_earnings: ', sum(missing_late), ' child switches have no LATE entry (e.g. ',
+             .$from.ecec_type[missing_late][1], ' -> ', .$to.ecec_type[missing_late][1], '). ',
+             'Rebuild resources/late_matrix_*.csv with src/misc/make_late_matrices.R for the current care types.')
+      }
+      .
+    } %>%
     
     # Compute deltas in dollar amounts (in 2025$)
     mutate(
