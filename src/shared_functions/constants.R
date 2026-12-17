@@ -116,8 +116,10 @@ LOG_PROB_FLOOR <- 1e-300
 # Used when computing employment and care shares for percentage changes
 SHARE_FLOOR <- 1e-12
 
-# Default care demand elasticity target (Herbst 2023 meta-analysis)
-# This is the standard value used in processing.R
+# Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based)
+# Median estimate from the Budget Lab literature review. Target definition
+# (hours vs. participation) still to be confirmed; calibration use pending
+# the calibration redesign
 DEFAULT_CARE_ELASTICITY_TARGET <- -0.468
 
 # Care cost employment elasticity target for demand calibration
