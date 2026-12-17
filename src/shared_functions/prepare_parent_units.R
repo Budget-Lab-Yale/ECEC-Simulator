@@ -168,7 +168,8 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
                   n_children, n_children_original, child_category, n_parents,
                   hhm_id1, hhm_id2,
                   per_weight1, per_weight2, primary_caregiver, male1, male2,
-                  pc_male, pc_married, per_weight_pc, pc_age, pc_age_bin, pc_group,
+                  pc_male, pc_married, per_weight_pc, per_weight_pair, pair_factor,
+                  pc_age, pc_age_bin, pc_group,
                   age1, age2, married1, married2,
                   race1, race2, hispanic1, hispanic2, educ1, educ2, educd1, educd2,
                   hours_secondary, secondary_works, region, any_of(c('caregiver_unit', 'employment_observed')),
@@ -181,6 +182,7 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
 
   # Taxes by work state. Same parent unit and earnings as 1b, or the shells
   # belong to another ACS interface
+  stopifnot(all(c('pair_factor', 'per_weight_pair') %in% names(parent_units_wide)))
   n_before <- nrow(parent_units_wide)
   parent_units_wide <- parent_units_wide %>%
     left_join(pivot_tax_shells(tax_shells$shells), by = c('hh_id', 'parent_unit_id'))

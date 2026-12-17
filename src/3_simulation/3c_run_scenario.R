@@ -1823,7 +1823,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             # Adjust ALL weights to preserve aggregates (divide by n_draws_per_record)
             stopifnot('child_weight.1' %in% names(df_expanded))
             weight_cols <- c('child_weight.1', 'child_weight.2',
-                             'per_weight1', 'per_weight2', 'per_weight_pc')
+                             'per_weight1', 'per_weight2', 'per_weight_pc', 'per_weight_pair')
             for (w_col in intersect(weight_cols, names(df_expanded))) {
               df_expanded[[w_col]] <- df_expanded[[w_col]] / n_draws_per_record
             }
