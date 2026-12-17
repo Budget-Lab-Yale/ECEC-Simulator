@@ -1384,7 +1384,16 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
             welfare_ni_at_k0           = extract_matrix_at_choices(pc_welfare, 'net_income', unit_idx, baseline_choices),
             mechanical_gross_ecec_cost = extract_matrix_at_choices(pc_mech, 'gross_ecec_cost', unit_idx, baseline_choices),
             mechanical_subsidy         = extract_matrix_at_choices(pc_mech, 'subsidy', unit_idx, baseline_choices),
-            mechanical_cdctc           = extract_matrix_at_choices(pc_mech, 'cdctc', unit_idx, baseline_choices)
+            mechanical_cdctc           = extract_matrix_at_choices(pc_mech, 'cdctc', unit_idx, baseline_choices),
+            welfare_net_ecec_cost_k0   = extract_matrix_at_choices(pc_welfare, 'gross_ecec_cost', unit_idx, baseline_choices)
+                                       - extract_matrix_at_choices(pc_welfare, 'subsidy', unit_idx, baseline_choices)
+                                       - extract_matrix_at_choices(pc_welfare, 'cdctc', unit_idx, baseline_choices),
+            # 3+ child families: each pair row nets out only its pair's care
+            # costs, so its cost parts are scaled by m/2 (pair_factor) to give
+            # the family's change when rows are averaged with family weights
+            # W/choose(m,2): sum over pairs of (m/2) dC_pair / choose(m,2) =
+            # dC of all children. Rows of other families: factor 1
+            extra_cost_factor          = get_pair_factor(baseline_pu) - 1
           )
 
         flm_policy_cols <- policy_pu %>%
@@ -1404,6 +1413,9 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
             # inner_join keeps baseline row order, and passing the full baseline index
             # keeps the length check that stops on missing draws
             baseline_ni_at_k1 = extract_matrix_at_choices(pc_baseline, 'net_income', .env$unit_idx, policy_choice),
+            baseline_net_ecec_cost_k1 = extract_matrix_at_choices(pc_baseline, 'gross_ecec_cost', .env$unit_idx, policy_choice)
+                                      - extract_matrix_at_choices(pc_baseline, 'subsidy', .env$unit_idx, policy_choice)
+                                      - extract_matrix_at_choices(pc_baseline, 'cdctc', .env$unit_idx, policy_choice),
 
             parent_unit_weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
 
@@ -1411,17 +1423,22 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
             policy_net_ecec_cost = policy_gross_ecec_cost - policy_subsidy - policy_cdctc,
             mechanical_net_ecec_cost = mechanical_gross_ecec_cost - mechanical_subsidy - mechanical_cdctc,
 
-            baseline_expected_net_income = baseline_net_income,
+            g = extra_cost_factor,
+            baseline_expected_net_income = baseline_net_income - g * baseline_net_ecec_cost,
 
-            total_net_income_change = policy_net_income - baseline_net_income,
-            mechanical_effect = mechanical_ni - baseline_net_income,
+            total_net_income_change = (policy_net_income - baseline_net_income)
+                                    - g * (policy_net_ecec_cost - baseline_net_ecec_cost),
+            mechanical_effect = (mechanical_ni - baseline_net_income)
+                              - g * (mechanical_net_ecec_cost - baseline_net_ecec_cost),
 
-            welfare_effect = 0.5 * (welfare_ni_at_k0 - baseline_net_income)
-                           + 0.5 * (policy_net_income - baseline_ni_at_k1),
+            welfare_effect = 0.5 * ((welfare_ni_at_k0 - baseline_net_income)
+                                    - g * (welfare_net_ecec_cost_k0 - baseline_net_ecec_cost))
+                           + 0.5 * ((policy_net_income - baseline_ni_at_k1)
+                                    - g * (policy_net_ecec_cost - baseline_net_ecec_cost_k1)),
 
-            baseline_ecec_burden_level = if_else(baseline_agi > 0, pmax(baseline_net_ecec_cost, 0) / baseline_agi, NA_real_),
-            mechanical_ecec_burden_level = if_else(baseline_agi > 0, pmax(mechanical_net_ecec_cost, 0) / baseline_agi, NA_real_),
-            total_ecec_burden_level = if_else(baseline_agi > 0, pmax(policy_net_ecec_cost, 0) / baseline_agi, NA_real_),
+            baseline_ecec_burden_level = if_else(baseline_agi > 0, (1 + g) * pmax(baseline_net_ecec_cost, 0) / baseline_agi, NA_real_),
+            mechanical_ecec_burden_level = if_else(baseline_agi > 0, (1 + g) * pmax(mechanical_net_ecec_cost, 0) / baseline_agi, NA_real_),
+            total_ecec_burden_level = if_else(baseline_agi > 0, (1 + g) * pmax(policy_net_ecec_cost, 0) / baseline_agi, NA_real_),
 
             uses_paid_ecec_baseline = baseline_net_ecec_cost > 0,
             uses_paid_ecec_policy = policy_net_ecec_cost > 0,
@@ -1447,6 +1464,7 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
                  -baseline_net_income, -policy_net_income,
                  -mechanical_ni, -welfare_ni_at_k0, -baseline_ni_at_k1,
                  -baseline_net_ecec_cost, -policy_net_ecec_cost, -mechanical_net_ecec_cost,
+                 -welfare_net_ecec_cost_k0, -baseline_net_ecec_cost_k1, -extra_cost_factor, -g,
                  -baseline_employment_choice, -policy_employment_choice)
       }
     }
