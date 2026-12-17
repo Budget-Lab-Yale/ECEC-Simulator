@@ -44,3 +44,23 @@ test_that('LATE matrices cover exactly the catalog care types and are additive',
     expect_lt(max(abs(L - outer(g, g, function(a, b) b - a))), 1e-12)
   }
 })
+
+
+
+test_that('child_oop_matrices splits out-of-pocket cost by gross-cost share', {
+  # Flat 50% subsidy, 20% CDCTC on $7,500 capped at $6,000 (memo 2.7 example a)
+  pc <- list(
+    C_matrix = matrix(c(6300, 0), 2, 1),
+    base = list(child1_cost_matrix = matrix(c(10000, 0), 2, 1),
+                child2_cost_matrix = matrix(c(5000, 0), 2, 1))
+  )
+  out <- child_oop_matrices(pc, 2)
+  expect_equal(out$child1[1, 1], 4200)
+  expect_equal(out$child2[1, 1], 2100)
+  expect_equal(out$child1 + out$child2, pc$C_matrix)
+  # No gross cost: split evenly
+  expect_equal(out$child1[2, 1], 0)
+  one <- child_oop_matrices(pc, 1)
+  expect_equal(one$child1, pc$C_matrix)
+  expect_null(one$child2)
+})

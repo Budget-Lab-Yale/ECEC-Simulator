@@ -119,6 +119,41 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
 
 
 
+child_oop_matrices <- function(pc, n_children) {
+
+  #----------------------------------------------------------------------------
+  # Splits each choice's out-of-pocket care cost (C = gross - subsidy -
+  # CDCTC, per pseudofamily) between the two children by their shares of
+  # gross cost, the rule compute_tax_matrices() uses to split expenses
+  # between returns. Exact when subsidies are zero or proportional to cost
+  # (so in calibration, where baseline demand subsidies are zero); an
+  # approximation for subsidies that differ by child (post-2024 list 5.3).
+  # Used for the budget term of 3+ child families and the center-only price
+  # perturbation of the calibration (calibration redesign memo, 2.7).
+  #
+  # Params:
+  #   - pc (list): compute_policy_components() output
+  #   - n_children (int): Number of children (1 or 2)
+  #
+  # Returns: (list) child1, child2 -- n_units x n_choices out-of-pocket cost
+  #   by child (child2 NULL for one-child units); child1 + child2 = C
+  #----------------------------------------------------------------------------
+
+  C <- pc$C_matrix
+  if (n_children == 1) {
+    return(list(child1 = C, child2 = NULL))
+  }
+  g1 <- pc$base$child1_cost_matrix
+  g2 <- pc$base$child2_cost_matrix
+  g  <- g1 + g2
+
+  # Share of child 1; 1/2 when neither child has a gross cost
+  s1 <- ifelse(g > 0, g1 / pmax(g, 1e-9), 0.5)
+  list(child1 = s1 * C, child2 = (1 - s1) * C)
+}
+
+
+
 prepare_policy_fixed_cache <- function(parent_units_df, n_children, demand_params, policies,
                                        cpi_growth_factor = 1.0) {
 
