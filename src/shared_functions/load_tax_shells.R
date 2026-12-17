@@ -54,13 +54,15 @@ tax_states_match_numerically <- function(states_path, manifest, tol = 0.005) {
   # Returns: (lgl) TRUE when the files match up to tol
   #----------------------------------------------------------------------------
 
-  root <- if (exists('default_paths') && !is.null(default_paths$roots$output)) {
-    default_paths$roots$output
-  } else {
+  # The shells' interface lives under the configured output root; a run with
+  # --output-root elsewhere still finds it there
+  roots <- unique(c(
+    if (exists('default_paths')) default_paths$roots$output,
     yaml::read_yaml('config/default_paths.yaml')$roots$output
-  }
-  ref_path <- file.path(root, manifest$interface$run, 'estimation', 'data', manifest$interface$file)
-  if (!file.exists(ref_path)) return(FALSE)
+  ))
+  ref_paths <- file.path(roots, manifest$interface$run, 'estimation', 'data', manifest$interface$file)
+  ref_path <- ref_paths[file.exists(ref_paths)][1]
+  if (is.na(ref_path)) return(FALSE)
 
   a <- data.table::fread(states_path)
   b <- data.table::fread(ref_path)
