@@ -1240,6 +1240,77 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     enrollment_joint <- chain$joint %>%
       tibble()
 
+    # -- Caregiver units (children with no parent in the household) ----
+    # Not imputed by the chain (build_ecec_features() leaves them out). Each
+    # child takes the NSECE care distribution of no-parent children by
+    # whether the caregiver works (no_parent_care_dist, above), and each
+    # under-5 pair takes (1 - rho) s(a) s(b) + rho 1[a = b] s(a), rho =
+    # sibling_tie_rate (v2-dev rule, Anna 2026-11-23; here applied to every
+    # choose(m, 2) pair, as the chain does). Shares are the same in every
+    # employment state: the caregiver's work is held at observed.
+    cg_units <- processed_acs_2019$parent_units %>%
+      filter(caregiver_unit %in% 1L) %>%
+      distinct(hh_id, parent_unit_id, .keep_all = TRUE) %>%
+      transmute(hh_id, parent_unit_id,
+                cg_works = as.integer(derive_employment_choice(hours1) != 'none'))
+    if (nrow(cg_units) > 0) {
+      key <- c('hh_id', 'parent_unit_id')
+
+      # Shares on the full class grid (classes no no-parent child uses get 0)
+      class_grid <- imputation_specs$classes %>%
+        transmute(ecec_choice = as.character(ecec_type), ecec_hours_choice = as.character(hours_choice))
+      sh <- no_parent_care_dist %>%
+        mutate(across(c(ecec_choice, ecec_hours_choice), as.character))
+      off_grid <- sh %>% anti_join(class_grid, by = c('ecec_choice', 'ecec_hours_choice'))
+      if (nrow(off_grid) > 0) {
+        stop('ECEC imputation: no-parent care classes not in the choice catalog: ',
+             paste(unique(paste(off_grid$ecec_choice, off_grid$ecec_hours_choice)), collapse = '; '))
+      }
+      sh <- tidyr::crossing(cg_works = 0:1, class_grid) %>%
+        left_join(sh, by = c('cg_works', 'ecec_choice', 'ecec_hours_choice')) %>%
+        mutate(share = coalesce(share, 0))
+
+      cg_children <- processed_acs_2019$children %>%
+        filter(age < 5) %>%
+        semi_join(cg_units, by = key) %>%
+        select(hh_id, child_id, parent_unit_id, child_weight, age)
+
+      cg_enrollment <- cg_children %>%
+        inner_join(cg_units, by = key) %>%
+        inner_join(sh, by = 'cg_works', relationship = 'many-to-many') %>%
+        transmute(hh_id, child_id, parent_unit_id, child_weight,
+                  ecec_choice, ecec_hours_choice, p_enrollment = share)
+
+      # Every under-5 pair, youngest first (age, then child_id), as the chain
+      cg_pairs <- cg_children %>%
+        arrange(hh_id, parent_unit_id, age, child_id) %>%
+        group_by(hh_id, parent_unit_id) %>%
+        filter(n() >= 2) %>%
+        reframe({
+          cb <- combn(seq_along(child_id), 2)
+          tibble(child_id_1 = child_id[cb[1, ]], child_id_2 = child_id[cb[2, ]])
+        })
+
+      if (nrow(cg_pairs) > 0) {
+        sh_k <- function(k) sh %>% rename_with(~ paste0(.x, '_', k), -cg_works)
+        cg_joint <- cg_pairs %>%
+          inner_join(cg_units, by = key) %>%
+          inner_join(sh_k(1), by = 'cg_works', relationship = 'many-to-many') %>%
+          inner_join(sh_k(2), by = 'cg_works', relationship = 'many-to-many') %>%
+          mutate(
+            same    = ecec_choice_1 == ecec_choice_2 & ecec_hours_choice_1 == ecec_hours_choice_2,
+            p_joint = (1 - sibling_tie_rate) * share_1 * share_2 + sibling_tie_rate * same * share_1
+          ) %>%
+          select(all_of(names(enrollment_joint)))
+        enrollment_joint <- bind_rows(enrollment_joint, cg_joint)
+      }
+      enrollment <- bind_rows(enrollment, cg_enrollment)
+
+      cat('  Caregiver units:', nrow(cg_units), '| caregiver works:', sum(cg_units$cg_works),
+          '| children under 5 given the no-parent care distribution:', nrow(cg_children),
+          '| pairs:', nrow(cg_pairs), '\n')
+    }
+
     # -- Assertions: imputation integrity ----
 
     # Marginals and joints sum to 1
@@ -1248,7 +1319,12 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       stop('ECEC imputation: child marginals do not sum to 1 (max deviation ',
            signif(max(abs(marg_sums - 1)), 3), ').')
     }
-    joint_sums <- chain$joint[, .(s = sum(p_joint)), by = .(hh_id, parent_unit_id, child_id_1, child_id_2)]
+    joint_sums <- data.table::as.data.table(enrollment_joint)[, .(s = sum(p_joint)),
+                                                               by = .(hh_id, parent_unit_id, child_id_1, child_id_2)]
+    cg_marg_sums <- enrollment %>% group_by(hh_id, child_id) %>% summarise(s = sum(p_enrollment), .groups = 'drop')
+    if (any(abs(cg_marg_sums$s - 1) > 1e-6)) {
+      stop('ECEC imputation: child marginals (incl. caregiver units) do not sum to 1.')
+    }
     if (any(abs(joint_sums$s - 1) > 1e-6)) {
       stop('ECEC imputation: pair joints do not sum to 1 (max deviation ',
            signif(max(abs(joint_sums$s - 1)), 3), ').')
