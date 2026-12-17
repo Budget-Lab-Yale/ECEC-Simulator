@@ -176,9 +176,9 @@ LOG_PROB_FLOOR <- 1e-300
 SHARE_FLOOR <- 1e-12
 
 # Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based)
-# Median estimate from the Budget Lab literature review. Target definition
-# (hours vs. participation) still to be confirmed; calibration use pending
-# the calibration redesign
+# Median estimate from the Budget Lab literature review. A participation
+# elasticity (use of those two options), confirmed Dec 2026; calibration use
+# pending the calibration redesign
 DEFAULT_CARE_ELASTICITY_TARGET <- -0.468
 
 # Care cost employment elasticity target for demand calibration
