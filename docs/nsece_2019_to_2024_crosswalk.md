@@ -15,7 +15,7 @@ The checks that produced the numbers are in [`src/misc/nsece_2024_checks/`](../s
 
 ## Supply-side terms
 
-Sectors. The supply side has four sectors, which are kinds of provider the model prices on their own: Unpaid Center-Based (families pay nothing), Low-Priced Center-Based, High-Priced Center-Based, and Paid Home-Based. Low and High split at the median posted price of the age group, weighted by FTE enrollment. Each sector has a price, a staff count per child-hour, and a non-labor residual, which is price minus labor cost. Parent care, other paid care, and other unpaid care are not supply-side sectors.
+Sectors. The supply side has four sectors, which are kinds of provider the model prices on their own: Unpaid Center-Based (families pay nothing), Low-Priced Center-Based, High-Priced Center-Based, and Home-Based (paid and unpaid home-based care form one sector since the Home-Based merge, Dec 2026: unpaid users have a price wedge of 0, and the sector's price comes from paid users; the supply YAML keeps the key `paid_home_based`). Low and High split at the median posted price of the age group, weighted by FTE enrollment. Each sector has a price, a staff count per child-hour, and a non-labor residual, which is price minus labor cost. Parent care, other paid care, and other unpaid care are not supply-side sectors.
 
 `L_0`. `L_0` is the care workforce at the base year, by staff type (no BA, BA). `1a` builds it from the provider side (Open item 1):
 - `L_0[type]` is the sum over the four sectors of `L_req[sector, type]` times `child-hours[sector]`.
@@ -204,6 +204,8 @@ Decided by Anna on 2026-11-09. `1b` counts a parent as working if at work in the
 
 `is_paid` is `paid_calc == 1`, so a don't-know cost (−1, which the status helper labels MISS and prices NA) stays NA: the arrangement gets no category, and the child is classified by its other arrangements or is NA. The rule applies to both years. On `main`, the `is_paid` test turns NA into "unpaid", so a don't-know provider of any type lands in an unpaid category.
 
+Exception since the Home-Based merge (Harris, 2026-12-17): a regular home-based arrangement with a don't-know cost is still typed Home-Based, because payment no longer decides the home-based type (about 21 to 22 arrangements of children under 5 per survey year, about 0.1 million children weighted, about 10% of home-based arrangements). It stays out of every price calculation (its status is MISS). The no-category counts in this section were measured before this exception.
+
 Measured on 2026-10-28 (`1a` with the `main` rule and this rule, children under 5, child weights): the change moves 2.3 points of 2019 children into no category (4.03% to 6.31%) and 2.7 points of 2024 children (1.18% to 3.87%). Unpaid Center-Based falls from 7.10% to 5.64% in 2019 and from 6.78% to 5.45% in 2024. Other Unpaid falls 0.9 and 1.1 points, and Unpaid Home-Based 0.4 and 0.3 points. Children with no category are left out of the care-choice forest's training data. Among children with a category, Unpaid Center-Based falls 1.4 points in 2019 (7.40% to 6.02%) and 1.2 points in 2024 (6.86% to 5.67%), and Parent Only rises 1.7 and 1.2 points. Regular center arrangements, children under 5:
 
 | | 2019 DK | 2019 free | 2019 paid | 2024 DK | 2024 free | 2024 paid |
@@ -231,7 +233,9 @@ Measured on the 2019 home-based file (listed providers, 3,855 used): weighting m
 
 ### Care-choice forest
 
-`1b` trains each care forest on 50,000 records drawn with replacement in proportion to the child weight, with the published settings: 500 trees, every feature tried at each split, and a minimum node size of 10 (*Forest settings*). The caregiver-first parent ages and the caregiver rule for NSECE training records align the training records with the ACS records.
+Superseded (Dec 2026): the care forests are replaced by the NSECE-trained care-choice chain (README, *ECEC Enrollment Imputation*), chosen by household-grouped cross-validation. The chain keeps this branch's rules for its training records: the caregiver rule (same-sex couples by hours), caregiver-first parent ages, the per-survey part-time line (now also for partners), and mid-rank income percentiles. Caregiver units take the no-parent care distribution, as before. The text below described the forests at the time.
+
+`1b` trained each care forest on 50,000 records drawn with replacement in proportion to the child weight, with the published settings: 500 trees, every feature tried at each split, and a minimum node size of 10 (*Forest settings*). The caregiver-first parent ages and the caregiver rule for NSECE training records align the training records with the ACS records.
 
 ### Administrative-data centers
 
@@ -441,13 +445,13 @@ Forests that are in the published model (care, employment, and price wedge) keep
 
 | Forest | Trees | Predictors tried per split | Minimum node size |
 |---|---|---|---|
-| Care forests (`1b`, 50,000-row weighted resample) | 500 | all | 10 (published) |
-| Employment (`1b`) | 500 | ranger default (3) | ranger default (10) (published) |
+| Care forests (`1b`, 50,000-row weighted resample) | replaced by the care-choice chain (Dec 2026) | | |
+| Employment (`1b`) | removed (Dec 2026; calibration redesign) | | |
 | Usual-week hours (`1a`) | 500 | ranger default | 10 |
 | Admin staff counts (`1a`, seed 1117) | 500 | half | 5 |
 | Hours and weeks in choices not made (`1b`, seed base + 1213) | 1,000 | all | 5 |
 | Other fill forests (`1a`, seeds base + 1208 to 1212) | 500 | ranger default | 10 |
-| Price wedge (Harris Eppsteiner's) | 500 | 4 (published) | 10 (published) |
+| Price wedge (Harris Eppsteiner's) | 500 | 4 (published) | about 20 original price records per leaf: `ceiling(20 * 50000 / n)` resampled rows (Harris, Nov 2026); rows with filled-in hours (`hours_imputed`) left out of training (Dec 2026). A cross-validated rebuild is in progress |
 
 The settings test favored larger nodes for the care forests (square-root predictors, minimum node size 8,000, 4,000 for one child with two parents) and the employment forest (all 11 predictors, minimum node size 100). Those settings spread the care forests' probabilities more evenly across choices, which made families respond more to large price cuts, so they were not adopted. The price wedge forests' result (pinball loss down 25% to 45% at square-root predictors and a minimum node size of 8,000 to 16,000) went to Harris.
 
