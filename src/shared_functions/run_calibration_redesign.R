@@ -17,7 +17,7 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
                                      supply_prices, other_paid_base_price, policies, calib_year,
                                      output_dir, data_dir, start = NULL, targets = NULL,
                                      control = list(), max_evals = 60, b_rounds = 1,
-                                     data_only = FALSE) {
+                                     data_only = FALSE, fixed_lambda = NULL) {
 
   #----------------------------------------------------------------------------
   # Runs the redesigned calibration and writes its outputs.
@@ -36,13 +36,15 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   #   - data_dir (chr): estimation data folder (diagnostics)
   #   - start (num vec): named beta, rho, lambda reference point; NULL =
   #       pick from a coarse constants-only grid
-  #   - targets (num vec): named center_participation, employment_cost,
-  #       hours_income; NULL = defaults from constants.R
+  #   - targets (num vec): named center_participation (or center_hours, the
+  #       hours option of target (a)), employment_cost, hours_income, in
+  #       that order; NULL = defaults from constants.R
   #   - control (list): fit_calibration_inner() control
   #   - max_evals (int): outer-loop evaluations
   #   - b_rounds (int): budget-term updates from the fitted model
   #   - data_only (logical): save the inner-loop data and stop (diagnostics,
   #       e.g. tests/debug_calib_target_b.R)
+  #   - fixed_lambda (dbl): hold lambda fixed (NULL = estimate it)
   #
   # Returns: (list) outer-loop result (invisible)
   #----------------------------------------------------------------------------
@@ -51,6 +53,12 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
     targets <- c(center_participation = DEFAULT_CARE_ELASTICITY_TARGET,
                  employment_cost      = DEFAULT_CARE_COST_ELASTICITY_TARGET,
                  hours_income         = DEFAULT_INCOME_ELASTICITY_TARGET)
+  }
+  stopifnot(length(targets) == 3,
+            names(targets)[1] %in% c('center_participation', 'center_hours'),
+            identical(names(targets)[2:3], c('employment_cost', 'hours_income')))
+  if (!is.null(fixed_lambda) && !(fixed_lambda > 0 && fixed_lambda <= 1)) {
+    stop('run_calibration_redesign: fixed lambda must be in (0, 1].')
   }
   cat('Calibration redesign: targets', paste(names(targets), round(targets, 3), sep = ' = ', collapse = ', '), '\n')
 
@@ -109,19 +117,21 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   # Reference point: coarse constants-only grid when none is given
   if (is.null(start)) {
     cat('Calibration redesign: choosing a reference point (constants-only fits)\n')
-    grid <- expand.grid(beta = c(1e-4, 1e-3, 1e-2, 1e-1), rho = c(0.05, 0.1), lambda = 0.5)
+    grid <- expand.grid(beta = c(1e-4, 1e-3, 1e-2, 1e-1), rho = c(0.05, 0.1),
+                        lambda = if (is.null(fixed_lambda)) 0.5 else fixed_lambda)
     ctl0 <- modifyList(control, list(max_rounds = 0))
     errs <- sapply(seq_len(nrow(grid)), function(g) {
       f <- fit_calibration_inner(data, grid$beta[g], grid$rho[g], grid$lambda[g], control = ctl0)
       el <- calib_elasticities(f, data, margins = f$margins)
-      got <- c(el$center_participation, el$employment_cost, el$hours_income)
+      got <- unlist(el[names(targets)])
       cat(sprintf('  beta %.0e rho %.2f: (a) %.3f (b) %.3f (c) %.3f\n', grid$beta[g], grid$rho[g], got[1], got[2], got[3]))
       sum(((got - targets) / targets)^2)
     })
     start <- unlist(grid[which.min(errs), ])
   }
 
-  result <- calibrate_outer(data, targets, start, control = control, max_evals = max_evals)
+  result <- calibrate_outer(data, targets, start, control = control, max_evals = max_evals,
+                            fixed_lambda = fixed_lambda)
 
   # Budget term from the fitted model's care probabilities, then refit
   for (r in seq_len(b_rounds)) {
@@ -142,7 +152,8 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
     beta = unname(result$par[['beta']]), rho = unname(result$par[['rho']]),
     lambda = unname(result$par[['lambda']]),
     targets = as.list(targets),
-    achieved = list(center_participation = el$center_participation,
+    lambda_fixed = !is.null(fixed_lambda),
+    achieved = list(center_participation = el$center_participation, center_hours = el$center_hours,
                     employment_cost = el$employment_cost, hours_income = el$hours_income)
   )
   yaml::write_yaml(params, file.path(output_dir, paste0('demand_params_', calib_year, '.yaml')), precision = 15)
@@ -157,7 +168,7 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   }
   readr::write_csv(result$trace, file.path(data_dir, paste0('calibration_outer_trace_', calib_year, '.csv')))
   diag <- calib_inner_diagnostics(predict_calibration_inner(result$fit, data, margins = result$fit$margins), data)
-  saveRDS(list(diagnostics = diag, exactness = result$fit$exactness, elasticities = el[1:4],
+  saveRDS(list(diagnostics = diag, exactness = result$fit$exactness, elasticities = el[c('center_participation', 'center_hours', 'employment_cost', 'hours_income', 'levels')],
                care_tv = result$fit$care$tv, care_stop = result$fit$care$stop_reason,
                flat_income_share = result$fit$flat_income_share),
           file.path(data_dir, paste0('calibration_diagnostics_', calib_year, '.rds')))

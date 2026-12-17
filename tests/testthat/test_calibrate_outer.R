@@ -54,3 +54,33 @@ test_that('elasticities have the expected signs and the outer loop runs', {
   expect_true(nrow(out$trace) >= 4)
   expect_true(all(is.finite(out$trace$err)))
 })
+
+
+
+test_that('hours option of target (a) and fixed lambda', {
+  sim <- sim_calibration_population(seed = 22, n1 = 300, n_m2 = 100, n_m3 = 10, n_m4 = 2)
+  data <- add_outer_extras(sim$data)
+  ctl <- list(max_rounds = 20, care_subsample = 1, care_colsample = 1, emp_max_rounds = 40,
+              emp_early_stopping = 10, verbose = FALSE)
+  fit <- fit_calibration_inner(data, sim$beta, sim$rho, sim$lambda, control = ctl)
+  el <- calib_elasticities(fit, data, margins = fit$margins)
+  expect_lt(el$center_hours, 0)
+
+  tg <- build_redesign_targets(care_target = el$center_hours * 1.2, care_measure = 'hours',
+                               emp_target = el$employment_cost, hours_target = el$hours_income)
+  expect_equal(names(tg), c('center_hours', 'employment_cost', 'hours_income'))
+  out <- calibrate_outer(data, tg, c(beta = sim$beta, rho = sim$rho, lambda = 0.9),
+                         control = ctl, max_evals = 4, fixed_lambda = 0.7)
+  expect_true(all(out$trace$lambda == 0.7))
+  expect_equal(unname(out$par[['lambda']]), 0.7)
+})
+
+
+
+test_that('redesign targets: defaults and validation', {
+  tg <- build_redesign_targets()
+  expect_equal(unname(tg), c(DEFAULT_CARE_ELASTICITY_TARGET, DEFAULT_CARE_COST_ELASTICITY_TARGET,
+                             DEFAULT_INCOME_ELASTICITY_TARGET))
+  expect_error(build_redesign_targets(care_measure = 'slots'), 'participation or hours')
+  expect_error(build_redesign_targets(emp_target = 0), 'nonzero')
+})

@@ -1625,8 +1625,15 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       output_dir            = estimation_info$paths$output,
       data_dir              = estimation_info$paths$data,
       start                 = if (exists('calib_start')) calib_start else NULL,
+      targets               = build_redesign_targets(
+        care_target  = if (exists('calib_care_target')) calib_care_target else NULL,
+        care_measure = if (exists('calib_care_measure') && !is.null(calib_care_measure)) calib_care_measure else 'participation',
+        emp_target   = if (exists('calib_emp_target')) calib_emp_target else NULL,
+        hours_target = if (exists('calib_hours_target')) calib_hours_target else NULL
+      ),
       data_only             = exists('calib_data_only') && isTRUE(calib_data_only),
-      max_evals             = if (exists('calib_max_evals')) calib_max_evals else 60
+      max_evals             = if (exists('calib_max_evals') && !is.null(calib_max_evals)) calib_max_evals else 60,
+      fixed_lambda          = if (exists('calib_lambda')) calib_lambda else NULL
     )
     cat('Calibration complete!\n')
     return(invisible(NULL))

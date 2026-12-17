@@ -34,6 +34,13 @@ parse_args <- function() {
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
   calib_data_only         <- FALSE # If TRUE, redesigned calibration saves its inner-loop data and stops
+  calib_care_target       <- NULL  # Redesign target (a) value (NULL = DEFAULT_CARE_ELASTICITY_TARGET)
+  calib_care_measure      <- 'participation'  # Redesign target (a) outcome: participation or hours
+  calib_emp_target        <- NULL  # Redesign target (b) value (NULL = DEFAULT_CARE_COST_ELASTICITY_TARGET)
+  calib_hours_target      <- NULL  # Redesign target (c) value (NULL = DEFAULT_INCOME_ELASTICITY_TARGET)
+  calib_lambda            <- NULL  # Redesign: fix lambda (NULL = estimate)
+  calib_start             <- NULL  # Redesign: reference point c(beta, rho, lambda) (NULL = grid)
+  calib_max_evals         <- NULL  # Redesign: outer-loop evaluations (NULL = 60)
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
@@ -108,6 +115,28 @@ parse_args <- function() {
     } else if (arg == '--setup-only') {
       setup_only <- TRUE
       i <- i + 1
+    } else if (arg == '--calib-care-target') {
+      calib_care_target <- as.numeric(consume_arg('--calib-care-target'))
+      if (is.na(calib_care_target) || calib_care_target == 0) stop('Error: --calib-care-target must be a nonzero number')
+    } else if (arg == '--calib-care-measure') {
+      calib_care_measure <- consume_arg('--calib-care-measure')
+      if (!calib_care_measure %in% c('participation', 'hours')) stop('Error: --calib-care-measure must be participation or hours')
+    } else if (arg == '--calib-emp-target') {
+      calib_emp_target <- as.numeric(consume_arg('--calib-emp-target'))
+      if (is.na(calib_emp_target) || calib_emp_target == 0) stop('Error: --calib-emp-target must be a nonzero number')
+    } else if (arg == '--calib-hours-target') {
+      calib_hours_target <- as.numeric(consume_arg('--calib-hours-target'))
+      if (is.na(calib_hours_target) || calib_hours_target == 0) stop('Error: --calib-hours-target must be a nonzero number')
+    } else if (arg == '--calib-lambda') {
+      calib_lambda <- as.numeric(consume_arg('--calib-lambda'))
+      if (is.na(calib_lambda) || calib_lambda <= 0 || calib_lambda > 1) stop('Error: --calib-lambda must be in (0, 1]')
+    } else if (arg == '--calib-start') {
+      calib_start <- as.numeric(strsplit(consume_arg('--calib-start'), ',')[[1]])
+      if (length(calib_start) != 3 || anyNA(calib_start)) stop('Error: --calib-start must be beta,rho,lambda')
+      names(calib_start) <- c('beta', 'rho', 'lambda')
+    } else if (arg == '--calib-max-evals') {
+      calib_max_evals <- as.integer(consume_arg('--calib-max-evals'))
+      if (is.na(calib_max_evals) || calib_max_evals < 1) stop('Error: --calib-max-evals must be a positive integer')
     } else if (arg == '--calib-data-only') {
       calib_data_only <- TRUE
       i <- i + 1
@@ -223,6 +252,13 @@ parse_args <- function() {
     setup_only              = setup_only,
     acs_only                = acs_only,
     calib_data_only         = calib_data_only,
+    calib_care_target       = calib_care_target,
+    calib_care_measure      = calib_care_measure,
+    calib_emp_target        = calib_emp_target,
+    calib_hours_target      = calib_hours_target,
+    calib_lambda            = calib_lambda,
+    calib_start             = calib_start,
+    calib_max_evals         = calib_max_evals,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
     slurm_year_index        = slurm_year_index,
@@ -283,6 +319,13 @@ print_usage <- function() {
   cat('                              Useful for verifying setup before launching simulation jobs\n')
   cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
   cat('  --calib-data-only           Calibration saves its inner-loop data and stops (diagnostics)\n')
+  cat('  --calib-care-target <x>     Redesign target (a), center own-price elasticity (default -0.468)\n')
+  cat('  --calib-care-measure <m>    Target (a) outcome: participation (default) or hours\n')
+  cat('  --calib-emp-target <x>      Redesign target (b), employment w.r.t. care cost (default -0.15)\n')
+  cat('  --calib-hours-target <x>    Redesign target (c), hours w.r.t. income (default -0.05)\n')
+  cat('  --calib-lambda <x>          Redesign: fix the nest parameter lambda in (0, 1]\n')
+  cat('  --calib-start <b,r,l>       Redesign: reference point beta,rho,lambda (default: grid)\n')
+  cat('  --calib-max-evals <n>       Redesign: outer-loop evaluations (default 60)\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')

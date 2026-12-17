@@ -10,6 +10,8 @@
 #       cost of High- and Low-Priced Center-Based care +1% (each child's
 #       share of the pair's cost), outcome = children in those options, child
 #       weights, caregiver units included
+#       (or, as center_hours, outcome = center child-hours, the hours option
+#       of target (a))
 #   (b) employment w.r.t. care cost: all out-of-pocket costs +1% (incl. the
 #       3+ family budget term), outcome = caregiver employment share,
 #       family weights, caregiver units excluded
@@ -34,8 +36,8 @@ calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
   #   - pert (dbl): proportional perturbation
   #   - margins (list): care margins of fit on data (fit$margins), or NULL
   #
-  # Returns: (list) center_participation, employment_cost, hours_income,
-  #   plus the baseline levels
+  # Returns: (list) center_participation, center_hours, employment_cost,
+  #   hours_income, plus the baseline levels
   #----------------------------------------------------------------------------
 
   center_types <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
@@ -68,16 +70,26 @@ calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
   pb <- predict_calibration_inner(fit, data, NI = ni_b, margins = margins)
   pcx <- predict_calibration_inner(fit, data, NI = ni_c, margins = margins)
 
+  # Annual care hours of each child in each choice (0 outside center care)
+  center_hours_of <- function(catalog, slot) {
+    type_col <- if (slot == 1) catalog$child1_ecec_type else catalog$child2_ecec_type
+    hours_col <- if (slot == 1) catalog$child1_hours_choice else catalog$child2_hours_choice
+    h <- unname(HOURS_ANNUAL[as.character(hours_col)])
+    ifelse(type_col %in% center_types & !is.na(h), h, 0)
+  }
+
   agg <- function(pred) {
-    center <- 0; emp <- 0; hours <- 0; w_emp_tot <- 0
+    center <- 0; center_h <- 0; emp <- 0; hours <- 0; w_emp_tot <- 0
     for (type in setdiff(names(pred), 'margins')) {
       d <- data[[type]]
       p <- pred[[type]]$probs$p
       catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
       wc <- if (is.matrix(d$w_child)) d$w_child else cbind(d$w_child)
       center <- center + sum(wc[, 1] * rowSums(p[, catalog$child1_ecec_type %in% center_types, drop = FALSE]))
+      center_h <- center_h + sum(wc[, 1] * (p %*% center_hours_of(catalog, 1)))
       if (!is.null(d$oop2)) {
         center <- center + sum(wc[, 2] * rowSums(p[, catalog$child2_ecec_type %in% center_types, drop = FALSE]))
+        center_h <- center_h + sum(wc[, 2] * (p %*% center_hours_of(catalog, 2)))
       }
       keep <- !d$caregiver
       working <- catalog$employment_choice != 'none'
@@ -85,12 +97,13 @@ calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
       hours <- hours + sum(d$w_emp[keep] * rowSums(p[keep, , drop = FALSE] * d$work_hours[keep, , drop = FALSE]))
       w_emp_tot <- w_emp_tot + sum(d$w_emp[keep])
     }
-    c(center = center, emp = emp / w_emp_tot, hours = hours)
+    c(center = center, center_h = center_h, emp = emp / w_emp_tot, hours = hours)
   }
   a0 <- agg(base); aa <- agg(pa); ab <- agg(pb); ac <- agg(pcx)
 
   list(
     center_participation = log(aa[['center']] / a0[['center']]) / log(1 + pert),
+    center_hours         = log(aa[['center_h']] / a0[['center_h']]) / log(1 + pert),
     employment_cost      = log(ab[['emp']] / a0[['emp']]) / log(1 + pert),
     hours_income         = (ac[['hours']] / a0[['hours']] - 1) / pert,
     levels               = a0,
@@ -100,7 +113,8 @@ calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
 
 
 
-calibrate_outer <- function(data, targets, start, control = list(), max_evals = 60) {
+calibrate_outer <- function(data, targets, start, control = list(), max_evals = 60,
+                            fixed_lambda = NULL) {
 
   #----------------------------------------------------------------------------
   # Finds (beta, rho, lambda) whose inner-loop fit hits the three targets.
@@ -110,32 +124,40 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
   #
   # Params:
   #   - data (list): build_calibration_inner_data() output
-  #   - targets (num vec): named center_participation, employment_cost,
-  #       hours_income
+  #   - targets (num vec): named center_participation (or center_hours),
+  #       employment_cost, hours_income
   #   - start (num vec): named beta, rho, lambda (reference point)
   #   - control (list): fit_calibration_inner() control
   #   - max_evals (int): cap on objective evaluations
+  #   - fixed_lambda (dbl): hold lambda at this value and search beta and rho
+  #       only (NULL = search lambda too)
   #
   # Returns: (list) par (beta, rho, lambda), fit (re-selected at par),
   #   elasticities (at par), reference (fit at start), trace (df)
   #----------------------------------------------------------------------------
 
+  if (!is.null(fixed_lambda)) start[['lambda']] <- fixed_lambda
   cat('Outer loop: reference fit at beta =', start[['beta']], 'rho =', start[['rho']],
       'lambda =', start[['lambda']], '\n')
   ref <- fit_calibration_inner(data, start[['beta']], start[['rho']], start[['lambda']], control = control)
 
   # Unconstrained parameters: log beta, rho in (0, 0.5), lambda in (0.05, 1)
-  to_par <- function(x) c(beta = exp(x[1]), rho = 0.5 * plogis(x[2]), lambda = 0.05 + 0.95 * plogis(x[3]))
-  from_par <- function(p) c(log(p[['beta']]), qlogis(p[['rho']] / 0.5), qlogis((p[['lambda']] - 0.05) / 0.95))
+  # (lambda dropped from the search when fixed)
+  to_par <- function(x) c(beta = exp(x[1]), rho = 0.5 * plogis(x[2]),
+                          lambda = if (is.null(fixed_lambda)) 0.05 + 0.95 * plogis(x[3]) else fixed_lambda)
+  from_par <- function(p) {
+    x <- c(log(p[['beta']]), qlogis(p[['rho']] / 0.5))
+    if (is.null(fixed_lambda)) x <- c(x, qlogis((p[['lambda']] - 0.05) / 0.95))
+    x
+  }
 
   trace <- list()
   objective <- function(x) {
     p <- to_par(x)
     f <- fit_calibration_inner(data, p[['beta']], p[['rho']], p[['lambda']], structure = ref, control = control)
     el <- calib_elasticities(f, data, margins = f$margins)
-    got <- c(center_participation = el$center_participation, employment_cost = el$employment_cost,
-             hours_income = el$hours_income)
-    err <- sum(((got - targets[names(got)]) / targets[names(got)])^2)
+    got <- unlist(el[names(targets)])
+    err <- sum(((got - targets) / targets)^2)
     trace[[length(trace) + 1]] <<- c(p, got, err = err)
     cat(sprintf('  eval %d: beta %.4g rho %.4f lambda %.3f | (a) %.3f (b) %.3f (c) %.3f | err %.2e\n',
                 length(trace), p[['beta']], p[['rho']], p[['lambda']],

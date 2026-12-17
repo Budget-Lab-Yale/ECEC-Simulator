@@ -56,6 +56,13 @@ if (interactive()) {
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
   calib_data_only          <- F  # Set to TRUE to save the calibration inner-loop data and stop
+  calib_care_target        <- NULL  # Redesign target (a) (NULL = default)
+  calib_care_measure       <- 'participation'  # Target (a) outcome: participation or hours
+  calib_emp_target         <- NULL  # Redesign target (b) (NULL = default)
+  calib_hours_target       <- NULL  # Redesign target (c) (NULL = default)
+  calib_lambda             <- NULL  # Fix lambda (NULL = estimate)
+  calib_start              <- NULL  # Reference point c(beta = , rho = , lambda = ) (NULL = grid)
+  calib_max_evals          <- NULL  # Outer-loop evaluations (NULL = 60)
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector

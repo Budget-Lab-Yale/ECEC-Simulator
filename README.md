@@ -53,6 +53,13 @@ Rscript src/main.R --help
 | `--output-root` | | Folder for run output instead of the `output` root in `config/default_paths.yaml`. Interfaces (`-N`, `-A`, `-C`, `-b`) are read from it too |
 | `--acs-only` | | Stop after the NSECE and ACS processing. Produces the ACS data a tax-shell build reads |
 | `--calib-data-only` | | With `--setup-only`: the redesigned calibration saves its inner-loop data (`estimation/data/calibration_inner_data_<year>.rds`, also saved on every full run) and stops before fitting. For diagnostics such as `tests/debug_calib_target_b.R` |
+| `--calib-care-target` | | Redesigned calibration, target (a): center own-price elasticity (default -0.468) |
+| `--calib-care-measure` | | Outcome of target (a): `participation` (children in center care, default) or `hours` (center child-hours) |
+| `--calib-emp-target` | | Target (b): caregiver employment w.r.t. care cost (default -0.15) |
+| `--calib-hours-target` | | Target (c): caregiver hours w.r.t. income (default -0.05) |
+| `--calib-lambda` | | Fix the nest parameter lambda in (0, 1] and search beta and rho only |
+| `--calib-start` | | Reference point of the outer loop, `beta,rho,lambda` (default: a coarse grid) |
+| `--calib-max-evals` | | Outer-loop evaluations (default 60) |
 | `--nsece-year` | | NSECE survey year to calibrate on: `2024` (default, production) or `2019` (comparison). Sets the paired ACS year, which is the model base year (see Calibration year below). Pass the same value when reusing a run with `-N`, `-A`, or `-C` |
 | `--calib-target1-name` | | First calibration target (default: `part_cost`) |
 | `--calib-target1-value` | | Value for first calibration target |
