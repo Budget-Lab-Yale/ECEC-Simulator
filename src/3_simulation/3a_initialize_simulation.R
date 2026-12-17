@@ -272,6 +272,16 @@ initialize_simulation <- function() {
             stop(paste0('Missing beta/rho for type ', pu_type, ' in demand_params.yaml'))
           }
         }
+      } else if (identical(demand_yaml_data$model, 'nested_logit')) {
+        # Redesigned calibration: one beta, rho and nest parameter lambda
+        if (is.null(demand_yaml_data$lambda)) {
+          stop('demand_params.yaml: nested_logit model without lambda. Re-run calibration.')
+        }
+        uniform_params <- list(model = 'nested_logit', beta = demand_yaml_data$beta,
+                               rho = demand_yaml_data$rho, lambda = demand_yaml_data$lambda)
+        base_demand_params <- setNames(rep(list(uniform_params), length(pu_types)), pu_types)
+        cat('  Demand model: nested logit (beta', signif(uniform_params$beta, 4), ', rho',
+            round(uniform_params$rho, 4), ', lambda', round(uniform_params$lambda, 3), ')\n')
       } else if (!is.null(demand_yaml_data$beta) && !is.null(demand_yaml_data$rho)) {
         uniform_params <- list(beta = demand_yaml_data$beta, rho = demand_yaml_data$rho)
         base_demand_params <- setNames(rep(list(uniform_params), length(pu_types)), pu_types)
@@ -301,8 +311,17 @@ initialize_simulation <- function() {
       alpha_path <- file.path(estimation_dir, paste0('alpha_', pu_type, '_', calibration_year, '.rds'))
       if (file.exists(alpha_path)) {
         alpha_data <- readRDS(alpha_path)
-        base_demand_params[[pu_type]]$alpha <- alpha_data$alpha
-        base_demand_params[[pu_type]]$row_ids <- alpha_data$row_ids
+        if (identical(base_demand_params[[pu_type]]$model, 'nested_logit')) {
+          # Per-row nested-logit inputs (export_nested_demand())
+          if (!identical(alpha_data$model, 'nested_logit')) {
+            stop('3a: ', alpha_path, ' is not a nested-logit demand file but demand_params.yaml is. Re-run calibration.')
+          }
+          base_demand_params[[pu_type]]$nested <- alpha_data
+          base_demand_params[[pu_type]]$row_ids <- alpha_data$row_ids
+        } else {
+          base_demand_params[[pu_type]]$alpha <- alpha_data$alpha
+          base_demand_params[[pu_type]]$row_ids <- alpha_data$row_ids
+        }
       }
     }
 

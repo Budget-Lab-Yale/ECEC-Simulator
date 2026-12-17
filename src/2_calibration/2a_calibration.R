@@ -1625,7 +1625,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       output_dir            = estimation_info$paths$output,
       data_dir              = estimation_info$paths$data,
       start                 = if (exists('calib_start')) calib_start else NULL,
-      data_only             = exists('calib_data_only') && isTRUE(calib_data_only)
+      data_only             = exists('calib_data_only') && isTRUE(calib_data_only),
+      max_evals             = if (exists('calib_max_evals')) calib_max_evals else 60
     )
     cat('Calibration complete!\n')
     return(invisible(NULL))

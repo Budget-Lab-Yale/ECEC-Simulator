@@ -149,6 +149,12 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   model <- result$fit
   model$margins <- NULL
   saveRDS(model, file.path(output_dir, paste0('calibration_model_', calib_year, '.rds')))
+  # Per-row demand inputs for the simulation (3a/3c), same file names as the
+  # old per-unit alpha matrices so interface copies (-C) carry them
+  rows <- export_nested_demand(result$fit, data)
+  for (type in names(rows)) {
+    saveRDS(rows[[type]], file.path(output_dir, paste0('alpha_', type, '_', calib_year, '.rds')))
+  }
   readr::write_csv(result$trace, file.path(data_dir, paste0('calibration_outer_trace_', calib_year, '.csv')))
   diag <- calib_inner_diagnostics(predict_calibration_inner(result$fit, data, margins = result$fit$margins), data)
   saveRDS(list(diagnostics = diag, exactness = result$fit$exactness, elasticities = el[1:4],

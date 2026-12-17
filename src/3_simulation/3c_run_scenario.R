@@ -358,15 +358,96 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params) {
     ), 'Check that calibration data covers all simulation households.')
   }
 
+  # Nested logit (redesigned calibration): per-row care preferences, employment
+  # preferences and family structure, in parent_units_df row order
+  if (!is.null(type_params$nested)) {
+    nd <- type_params$nested
+    m <- nd$m[alpha_idx]
+    big <- which(m >= 3)
+    p_care_ref <- NULL
+    if (length(big) > 0) {
+      ref_pos <- match(alpha_idx[big], nd$big_rows)
+      stopifnot(!anyNA(ref_pos))
+      p_care_ref <- nd$p_care_ref[ref_pos, , drop = FALSE]
+    }
+    return(list(
+      model      = 'nested_logit',
+      lambda     = type_params$lambda,
+      care_alpha = nd$care_alpha[alpha_idx, , drop = FALSE],
+      a_emp      = nd$a_emp[alpha_idx, , drop = FALSE],
+      m          = m,
+      fixed_emp  = nd$fixed_emp[alpha_idx],
+      family_id  = paste(parent_units_df[['hh_id']], parent_units_df[['parent_unit_id']], sep = '_'),
+      big        = big,
+      p_care_ref = p_care_ref,
+      big_units  = if (length(big) > 0) {
+        parent_units_df[big, intersect(c('hh_id', 'parent_unit_id', 'child_id.1', 'child_id.2'),
+                                       names(parent_units_df)), drop = FALSE]
+      } else NULL
+    ))
+  }
+
   # Reorder alpha to parent_units_df row order and prepend the choice-1 zero column
   cbind(0, alpha[alpha_idx, , drop = FALSE])
 }
 
 
 
+is_nested_demand <- function(alpha_full) {
+
+  #----------------------------------------------------------------------------
+  # TRUE when match_alpha_to_parent_units() returned nested-logit inputs.
+  #
+  # Params:
+  #   - alpha_full (matrix or list): match_alpha_to_parent_units() output
+  #
+  # Returns: (logical)
+  #----------------------------------------------------------------------------
+
+  is.list(alpha_full) && identical(alpha_full$model, 'nested_logit')
+}
+
+
+
+nested_budget_term <- function(pc, n_children, alpha_full) {
+
+  #----------------------------------------------------------------------------
+  # Budget term of 3+ child families at the prices and policies of pc: for
+  # each pair row and nest, the expected out-of-pocket cost of the family's
+  # other under-5 children, with their care distributions within each nest
+  # held at the calibrated ones (p_care_ref) and their costs at the current
+  # prices (calibration redesign memo 2.5; deterministic, no fixed point).
+  #
+  # Params:
+  #   - pc (list): compute_policy_components() for these rows
+  #   - n_children (int): Number of children (1 or 2)
+  #   - alpha_full (list): match_alpha_to_parent_units() nested output
+  #
+  # Returns: (dbl matrix) length(big) x n_choices term to subtract from net
+  #   income on the big rows, or NULL when there are none
+  #----------------------------------------------------------------------------
+
+  big <- alpha_full$big
+  if (length(big) == 0 || n_children == 1) return(NULL)
+  oop <- child_oop_matrices(pc, n_children)
+  mini <- list(pairs = list(
+    NI    = pc$net_income_matrix[big, , drop = FALSE],
+    oop1  = oop$child1[big, , drop = FALSE],
+    oop2  = oop$child2[big, , drop = FALSE],
+    m     = alpha_full$m[big],
+    units = alpha_full$big_units
+  ))
+  eoop <- expected_child_oop(mini, list(pairs = alpha_full$p_care_ref))
+  B <- budget_term_B(mini, eoop)$pairs
+  emp <- match(get_choice_catalog(n_children)$employment_choice, c('none', 'pt', 'ft'))
+  B[, emp, drop = FALSE]
+}
+
+
+
 compute_base_utility_matrix <- function(P, parent_units_df, n_children, demand_params,
                                         pu_name, policies, cpi_growth_factor = 1.0,
-                                        policy_fixed = NULL) {
+                                        policy_fixed = NULL, alpha_full = NULL, pc = NULL) {
 
   #----------------------------------------------------------------------------
   # Returns the utility of net income by choice, V = beta * u(NI), before any
@@ -386,6 +467,11 @@ compute_base_utility_matrix <- function(P, parent_units_df, n_children, demand_p
   #   - cpi_growth_factor (dbl): CPI growth factor for price scaling
   #   - policy_fixed (list): prepare_policy_fixed_cache() for exactly these
   #       rows and policies, or NULL to build it here
+  #   - alpha_full (matrix or list): match_alpha_to_parent_units() for these
+  #       rows; with the nested logit, the budget term of 3+ child families
+  #       is taken off their net income (NULL: no budget term)
+  #   - pc (list): compute_policy_components() at P for these rows, when the
+  #       caller already has it; NULL to compute it here
   #
   # Returns: (dbl matrix) n_units x n_choices utility matrix
   #----------------------------------------------------------------------------
@@ -395,8 +481,10 @@ compute_base_utility_matrix <- function(P, parent_units_df, n_children, demand_p
   beta <- type_params$beta
   rho <- type_params$rho
 
-  pc <- compute_policy_components(parent_units_df, P, n_children, demand_params, policies,
-                                   cpi_growth_factor, fixed = policy_fixed)
+  if (is.null(pc)) {
+    pc <- compute_policy_components(parent_units_df, P, n_children, demand_params, policies,
+                                     cpi_growth_factor, fixed = policy_fixed)
+  }
   NI_policy <- pc$net_income_matrix
 
   if (any(!is.finite(NI_policy))) {
@@ -419,6 +507,15 @@ compute_base_utility_matrix <- function(P, parent_units_df, n_children, demand_p
     }
   }
 
+  # Nested logit: 3+ child families' pair rows pay the other children's
+  # expected costs too (budget term B, as in calibration)
+  if (is_nested_demand(alpha_full)) {
+    B <- nested_budget_term(pc, n_children, alpha_full)
+    if (!is.null(B)) {
+      NI_policy[alpha_full$big, ] <- NI_policy[alpha_full$big, , drop = FALSE] - B
+    }
+  }
+
   NI_real_2019 <- NI_policy / cpi_factor_2019
   V_matrix <- compute_V_crra(NI_real_2019, beta, rho)
 
@@ -432,7 +529,8 @@ compute_base_utility_matrix <- function(P, parent_units_df, n_children, demand_p
 
 
 probs_from_base_utility <- function(V_base_matrix, alpha_full, n_children,
-                                    employment_shifts = NULL, group_rows = NULL) {
+                                    employment_shifts = NULL, group_rows = NULL,
+                                    return_parts = FALSE) {
 
   #----------------------------------------------------------------------------
   # Demand probabilities p = exp(alpha + V) / Z from the utility of net income
@@ -448,9 +546,35 @@ probs_from_base_utility <- function(V_base_matrix, alpha_full, n_children,
   #   - employment_shifts (num vec): Shifts named by group, or NULL for none
   #   - group_rows (list): Row indices of each group in these rows, named by
   #       group. A group with no entry gets no shift (a type with no pc_group)
+  #   - return_parts (logical): nested logit only; also return U, the
+  #       shifted employment preferences and inclusive values (for the draws)
   #
-  # Returns: (matrix) n_units x n_choices probability matrix
+  # Returns: (matrix) n_units x n_choices probability matrix; with
+  #   return_parts, list(p, U, a_emp, I)
   #----------------------------------------------------------------------------
+
+  # Nested logit: U = care preferences + V within nests, employment shifts on
+  # the working nests' preferences (same odds scaling as the flat logit)
+  if (is_nested_demand(alpha_full)) {
+    a_emp <- alpha_full$a_emp
+    if (!is.null(employment_shifts) && any(employment_shifts != 0)) {
+      for (g in names(employment_shifts)) {
+        rows_g <- group_rows[[g]]
+        if (employment_shifts[g] != 0 && length(rows_g) > 0) {
+          a_emp[rows_g, c('pt', 'ft')] <- a_emp[rows_g, c('pt', 'ft')] + employment_shifts[g]
+        }
+      }
+    }
+    U <- alpha_full$care_alpha + V_base_matrix
+    probs <- compute_nested_probs(U, a_emp, alpha_full$lambda,
+                                  get_choice_catalog(n_children)$employment_choice,
+                                  family_id = alpha_full$family_id, m = alpha_full$m,
+                                  fixed_emp = alpha_full$fixed_emp)
+    if (return_parts) {
+      return(list(p = probs$p, U = U, a_emp = a_emp, I = probs$I))
+    }
+    return(probs$p)
+  }
 
   V_matrix <- V_base_matrix
 
@@ -495,14 +619,15 @@ get_demand_prob_matrix <- function(P, parent_units_df, n_children, demand_params
   #----------------------------------------------------------------------------
 
   type_params <- demand_params[[pu_name]]
-  if (is.null(type_params$alpha)) {
+  if (is.null(type_params$alpha) && is.null(type_params$nested)) {
     stop('get_demand_prob_matrix: alpha matrix not found for ', pu_name, '. ',
          'Re-run calibration to generate alpha matrices.')
   }
 
-  V_matrix <- compute_base_utility_matrix(P, parent_units_df, n_children, demand_params,
-                                          pu_name, policies, cpi_growth_factor)
   alpha_full <- match_alpha_to_parent_units(parent_units_df, type_params)
+  V_matrix <- compute_base_utility_matrix(P, parent_units_df, n_children, demand_params,
+                                          pu_name, policies, cpi_growth_factor,
+                                          alpha_full = alpha_full)
   group_rows <- lapply(setNames(nm = names(employment_shifts)),
                        function(g) which(parent_units_df$pc_group == g))
 
@@ -897,7 +1022,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         pu_name           = pu_name_v,
         policies          = policies,
         cpi_growth_factor = supply_params$cpi_factor,
-        policy_fixed      = policy_fixed_list[[pu_name_v]]
+        policy_fixed      = policy_fixed_list[[pu_name_v]],
+        alpha_full        = alpha_full_list[[pu_name_v]]
       )
     }
     V_base_list
@@ -1092,7 +1218,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     if (is.null(V_base_matrix)) {
       V_base_matrix <- compute_base_utility_matrix(P, parent_units_df, n_children, demand_params,
                                                    pu_name, policies, supply_params$cpi_factor,
-                                                   policy_fixed = policy_fixed_list[[pu_name]])
+                                                   policy_fixed = policy_fixed_list[[pu_name]],
+                                                   alpha_full = alpha_full_list[[pu_name]])
     }
     p_matrix <- probs_from_base_utility(V_base_matrix, alpha_full_list[[pu_name]], n_children,
                                         employment_shifts, group_rows_list[[pu_name]])
@@ -1254,7 +1381,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     if (nrow(pu_df) == 0) next
 
     type_params <- demand_params[[pu_name]]
-    if (is.null(type_params$alpha)) {
+    if (is.null(type_params$alpha) && is.null(type_params$nested)) {
       stop('run_scenario: alpha matrix not found for ', pu_name, '. ',
            'Re-run calibration to generate alpha matrices.')
     }
@@ -1477,29 +1604,21 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               ))
             }
 
-            beta <- type_params$beta
-            rho <- type_params$rho
+            # V = beta * u(NI) in real calibration-year dollars (incl. the
+            # nested logit's budget term for 3+ child families)
+            V_utility <- compute_base_utility_matrix(P_eq, parent_units_list[[pu_name]], n_children,
+                                                     demand_params, pu_name, policies,
+                                                     supply_params$cpi_factor,
+                                                     alpha_full = alpha_full_list[[pu_name]], pc = pc)
+            nested <- is_nested_demand(alpha_full_list[[pu_name]])
 
-            NI_policy <- pc$net_income_matrix
-
-            # Compute V = beta * u(NI) in REAL 2019 dollars
-            cpi_factor_2019 <- parent_units_list[[pu_name]][['cpi_factor_2019']]
-            if (is.null(cpi_factor_2019)) {
-              cpi_factor_2019 <- 1.0
-            } else {
-              cpi_factor_2019 <- unique(cpi_factor_2019)
-              if (length(cpi_factor_2019) != 1 || !is.finite(cpi_factor_2019) || cpi_factor_2019 <= 0) {
-                stop('get_demand: invalid cpi_factor_2019 (must be a single positive finite value) for ', pu_name, '.')
-              }
-            }
-
-            NI_real_2019 <- NI_policy / cpi_factor_2019
-            V_utility <- compute_V_crra(NI_real_2019, beta, rho)
-
-            # Probabilities p = exp(alpha + V) / Z with employment shifts, alpha
-            # matched to these rows once after apply_tax_policies()
-            p_matrix <- probs_from_base_utility(V_utility, alpha_full_list[[pu_name]], n_children,
-                                                final_employment_shifts, group_rows_list[[pu_name]])
+            # Probabilities with employment shifts, alpha matched to these rows
+            # once after apply_tax_policies(). Nested logit: keep U, shifted
+            # employment preferences and inclusive values for the draws
+            parts <- probs_from_base_utility(V_utility, alpha_full_list[[pu_name]], n_children,
+                                             final_employment_shifts, group_rows_list[[pu_name]],
+                                             return_parts = nested)
+            p_matrix <- if (nested) parts$p else parts
 
             # -- Assertions: probability validity ----
             # Rows must sum to 1 (catches bugs in softmax normalization or
@@ -1514,8 +1633,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
             # For discrete choice simulation with Gumbel shocks:
             # argmax(V + epsilon) has same distribution as drawing from p
-            # when V = log(p) (up to an additive constant)
-            V_log_matrix <- log(pmax(p_matrix, LOG_PROB_FLOOR))
+            # when V = log(p) (up to an additive constant). The nested logit
+            # draws from its own utilities instead (draw_nested_choices())
+            V_log_matrix <- if (nested) NULL else log(pmax(p_matrix, LOG_PROB_FLOOR))
 
             # Keep only the budget matrices the collapse reads, in the list
             # layout extract_matrix_at_choices() expects, plus log probabilities
@@ -1534,10 +1654,15 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                 Y_matrix          = pc$Y_matrix,
                 C_matrix          = pc$C_matrix
               ),
-              V_log = V_log_matrix
+              V_log = V_log_matrix,
+              nested = if (nested) {
+                af <- alpha_full_list[[pu_name]]
+                list(U = parts$U, a_emp = parts$a_emp, I = parts$I, lambda = af$lambda,
+                     m = af$m, fixed_emp = af$fixed_emp, family_id = af$family_id)
+              } else NULL
             )
 
-            rm(pc, NI_policy, NI_real_2019, V_utility, p_matrix, V_log_matrix)
+            rm(pc, V_utility, p_matrix, V_log_matrix, parts)
           }
         }
       }
@@ -1804,21 +1929,38 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
             # RAM tiny while consuming the exact same RNG sequence across
             # scenarios (Common Random Numbers); strict '>' breaks ties toward
             # the lower choice index.
-            V_log <- choice_mats$V_log
-            best_util <- rep(-Inf, n_total)
-            choices <- integer(n_total)
-            for (col_j in seq_len(n_choices)) {
-              eps_j <- -log(-log(runif(n_total)))
-              util_j <- V_log[unit_row, col_j] + eps_j
-              # Most columns improve only a small share of draws; sparse integer
-              # indices avoid scanning full logical masks for both updates.
-              better <- which(util_j > best_util)
-              if (length(better) > 0L) {
-                best_util[better] <- util_j[better]
-                choices[better] <- col_j
+            if (!is.null(choice_mats$nested)) {
+              # Nested logit: Cardell shocks (draw_nested_choices()); care
+              # shocks stream by column from the same RNG state as the flat
+              # loop, nest shocks from their own seeded stream; one
+              # employment draw per (3+ child family, draw)
+              nm <- choice_mats$nested
+              choices <- draw_nested_choices(
+                U = nm$U, a_emp = nm$a_emp, lambda = nm$lambda, I = nm$I,
+                employment_choices = get_choice_catalog(n_children)$employment_choice,
+                unit_row = unit_row,
+                family_draw = paste(nm$family_id[unit_row], df_expanded$epsilon_id, sep = '#'),
+                m = nm$m, fixed_emp = nm$fixed_emp,
+                eta_seed = (if (is.null(seed_for_pu)) 0L else seed_for_pu) + NESTED_ETA_SEED_OFFSET
+              )
+              rm(nm)
+            } else {
+              V_log <- choice_mats$V_log
+              best_util <- rep(-Inf, n_total)
+              choices <- integer(n_total)
+              for (col_j in seq_len(n_choices)) {
+                eps_j <- -log(-log(runif(n_total)))
+                util_j <- V_log[unit_row, col_j] + eps_j
+                # Most columns improve only a small share of draws; sparse integer
+                # indices avoid scanning full logical masks for both updates.
+                better <- which(util_j > best_util)
+                if (length(better) > 0L) {
+                  best_util[better] <- util_j[better]
+                  choices[better] <- col_j
+                }
               }
+              rm(V_log, best_util, eps_j, util_j, better)
             }
-            rm(V_log, best_util, eps_j, util_j, better)
 
             # Adjust ALL weights to preserve aggregates (divide by n_draws_per_record)
             stopifnot('child_weight.1' %in% names(df_expanded))

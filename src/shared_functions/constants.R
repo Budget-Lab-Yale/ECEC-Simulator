@@ -162,6 +162,10 @@ PRICE_WEDGE_INCOME_BREAKS <- c(0, 33, 66, 100)
 # Equilibrium Solver Settings
 #------------------------------------------------------------------------------
 
+# Offset of the nested logit's nest-shock seed from the type's draw seed
+# (draw_nested_choices(); same in every scenario for common random numbers)
+NESTED_ETA_SEED_OFFSET <- 7919L
+
 # Initial prices for optimizer (sector 1 fixed at 0)
 INITIAL_PRICES <- c(0, 1, 1, 1)
 
