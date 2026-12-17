@@ -51,7 +51,7 @@ ECEC_HOURS_OUTCOME_LEVELS  <- c('none', 'pt', 'ft')
 build_ecec_features <- function(children, parent_units, households,
                                 household_members = NULL, enrollment = NULL,
                                 income_pctiles, source_label, is_nsece = FALSE,
-                                pt_line = 35) {
+                                pt_line = 35, partner_pt_line = pt_line) {
 
   #----------------------------------------------------------------------------
   # Build one row per under-5 child in a parent unit with the imputation
@@ -76,6 +76,8 @@ build_ecec_features <- function(children, parent_units, households,
   #   - is_nsece (logical): whether the source is NSECE
   #   - pt_line (num): part-time/full-time line for caregiver and partner
   #     employment: 35 for the ACS, NSECE_WORK_LINE[[survey year]] for NSECE
+  #   - partner_pt_line (num): line for the partner (default pt_line; the
+  #     harness tests 35 for NSECE partners)
   #
   # Returns: (df) child-level feature table with columns hh_id,
   #   parent_unit_id, child_id, child_weight, family_id, m, child_rank,
@@ -173,7 +175,7 @@ build_ecec_features <- function(children, parent_units, households,
       employment_choice_pc = factor(as.character(derive_employment_choice(hours_pc, pt_line)),
                                     levels = ECEC_EMPLOYMENT_LEVELS),
       partner_employment = factor(
-        if_else(has_partner == 1L, as.character(derive_employment_choice(hours_partner, pt_line)), 'no_partner'),
+        if_else(has_partner == 1L, as.character(derive_employment_choice(hours_partner, partner_pt_line)), 'no_partner'),
         levels = ECEC_PARTNER_EMP_LEVELS
       ),
 

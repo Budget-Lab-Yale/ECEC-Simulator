@@ -44,7 +44,8 @@
 #       [--families grf,xgboost_rf --compare-dir <prior full-run output dir>]
 #
 # --interface: an output timestamp whose estimation/data holds NSECE tables
-#   (nsece_*_2019.csv), or a full path to such a data directory.
+#   (nsece_*_<year>.csv), or a full path to such a data directory.
+# --nsece-year: NSECE survey year of those tables (default 2024).
 # --quick: reduced grid and 2 x 3 folds for a fast end-to-end check.
 # --resume: reuse cv_main_phase.rds in --out (skip the candidate comparison).
 # --se-rule: SE used by the one-SE rule (default 'household'):
@@ -151,7 +152,8 @@ parse_cv_args <- function(args) {
     families  = get('--families'),
     exclude_families = strsplit(get('--exclude-families', ''), ',')[[1]],
     rfsrc_top = as.integer(get('--rfsrc-top', NA)),
-    compare_dir = get('--compare-dir')
+    compare_dir = get('--compare-dir'),
+    nsece_year = as.integer(get('--nsece-year', 2024))
   )
   if (!is.null(out$families) && is.null(out$compare_dir)) {
     stop('analyze_ecec_imputation_cv: --families requires --compare-dir (a prior full-run output dir).')
@@ -193,13 +195,15 @@ cat('Folds:', args$folds, 'x', args$repeats, 'repeats | cores:', args$cores, '| 
 # Data
 #------------------------------------------------------------------------------
 
-read_nsece <- function(table) tibble(fread(file.path(data_dir, paste0('nsece_', table, '_2019.csv'))))
+read_nsece <- function(table) tibble(fread(file.path(data_dir, paste0('nsece_', table, '_', args$nsece_year, '.csv'))))
+nsece_pt_line <- NSECE_WORK_LINE[[as.character(args$nsece_year)]]
+cat('NSECE survey year:', args$nsece_year, '| part-time line:', nsece_pt_line, 'hours\n')
 
 nsece <- map(set_names(c('children', 'parent_units', 'households', 'household_members', 'enrollment')), read_nsece)
 income_pctiles <- compute_income_pctiles(nsece$children, nsece$households)
 child_features <- build_ecec_features(nsece$children, nsece$parent_units, nsece$households,
                                       nsece$household_members, nsece$enrollment,
-                                      income_pctiles, 'NSECE', is_nsece = TRUE)
+                                      income_pctiles, 'NSECE', is_nsece = TRUE, pt_line = nsece_pt_line)
 pair_features <- build_ecec_pairs(child_features)
 training <- prepare_ecec_training_data(child_features, pair_features)
 
@@ -1273,6 +1277,36 @@ for (stage_name in c('A', 'B')) {
   oof <- run_oof(sd_add, spec)
   challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(
     'D2 add sib_age_min / sib_age_max', 'A', sd, oof, spec$lambda)
+}
+
+# D2: add the grandparent-in-household flag (gp; v2-dev's care forests used
+# it, the chain does not)
+if ('gp' %in% names(stage_defs$A$df)) {
+  sd <- stage_defs$A
+  sd_add <- sd; sd_add$features <- c(sd$features, 'gp')
+  sd_add$df <- sd_add$df %>% mutate(gp = factor(as.character(gp)))
+  spec <- winners$A
+  oof <- run_oof(sd_add, spec)
+  challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(
+    'D2 add gp (grandparent in household)', 'A', sd, oof, spec$lambda)
+}
+
+# D2: NSECE partner employment at the ACS 35-hour line instead of the
+# per-survey caregiver line (A)
+{
+  alt <- build_ecec_features(nsece$children, nsece$parent_units, nsece$households,
+                             nsece$household_members, nsece$enrollment,
+                             income_pctiles, 'NSECE (partner line 35)', is_nsece = TRUE,
+                             pt_line = nsece_pt_line, partner_pt_line = 35)
+  sd <- stage_defs$A
+  sd_alt <- sd
+  k_sd  <- paste(sd$df$hh_id, sd$df$parent_unit_id, sd$df$child_id)
+  k_alt <- paste(alt$hh_id, alt$parent_unit_id, alt$child_id)
+  sd_alt$df$partner_employment <- alt$partner_employment[match(k_sd, k_alt)]
+  spec <- winners$A
+  oof <- run_oof(sd_alt, spec)
+  challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(
+    'D2 NSECE partner line 35 (vs per-survey line)', 'A', sd, oof, spec$lambda)
 }
 
 #--------------------------------------------------------------------------
