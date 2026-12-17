@@ -186,6 +186,10 @@ DEFAULT_CARE_ELASTICITY_TARGET <- -0.468
 # Alpha-based CRRA utility model: V = beta * u(NI) where NI = Y - C
 DEFAULT_CARE_COST_ELASTICITY_TARGET <- -0.15
 
+# Caregiver work hours w.r.t. non-labor income (lump sum), third target of
+# the calibration redesign (2a's previous default second target)
+DEFAULT_INCOME_ELASTICITY_TARGET <- -0.05
+
 # Wage elasticity target for demand calibration
 # Measures employment response to wage changes
 DEFAULT_WAGE_ELASTICITY_TARGET <- 0.35

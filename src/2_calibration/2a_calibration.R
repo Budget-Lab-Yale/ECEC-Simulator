@@ -1504,21 +1504,6 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     }
   }
 
-  # Calibration redesign pending (Nov 2026 change list, item 6). ACS
-  # processing now imputes ACTUAL care given observed employment only: the
-  # enrollment tables carry a single p_enrollment / p_joint column and
-  # p_employment is the observed-state indicator (the employment RF was
-  # removed). The alpha inversion below still expects care probabilities
-  # under every employment state (p_enrollment.<emp>, p_joint.<emp>) and RF
-  # employment probabilities, so it cannot run on these inputs.
-  if (!is.null(processed_acs_2019$enrollment) &&
-      !'p_enrollment.none' %in% names(processed_acs_2019$enrollment)) {
-    stop('run_calibration: ACS enrollment imputations no longer include counterfactual ',
-         'employment states (single p_enrollment / p_joint columns). The calibration ',
-         'redesign that replaces the counterfactual-employment alpha inversion is pending ',
-         '(model change list item 6). Next step: implement the redesigned calibration, or ',
-         'use a calibration interface (-C) built before this change.')
-  }
 
 
   #-------------------------------------------
@@ -1623,6 +1608,27 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       )
   }
 
+
+  # Redesigned calibration (docs/calibration_redesign_memo.md) when the ACS
+  # enrollment tables come from the care-choice chain (actual care given
+  # observed employment, one p_enrollment / p_joint column)
+  if (!'p_enrollment.none' %in% names(processed_acs_2019$enrollment)) {
+    run_calibration_redesign(
+      processed_acs         = processed_acs_2019,
+      tax_shells            = tax_shells,
+      tax_shell_id          = tax_shell_id,
+      price_wedge_cache     = price_wedge_cache,
+      supply_prices         = supply_prices,
+      other_paid_base_price = other_paid_base_price,
+      policies              = policies,
+      calib_year            = calib_year,
+      output_dir            = estimation_info$paths$output,
+      data_dir              = estimation_info$paths$data,
+      start                 = if (exists('calib_start')) calib_start else NULL
+    )
+    cat('Calibration complete!\n')
+    return(invisible(NULL))
+  }
 
   calibration_data <- {
     cat('Preparing calibration data...\n')
