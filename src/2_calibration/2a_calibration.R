@@ -349,7 +349,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
     # Combine into final tibble
     pu_subset %>%
-      select(-matches('^r[12]_'), -ends_with('_101')) %>%
+      select(-matches('^r[0-9]+_'), -ends_with('_101')) %>%
       bind_cols(
         as_tibble(prob_matrix),
         as_tibble(Y_matrix),

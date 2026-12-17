@@ -1971,9 +1971,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
           # Remove simulation variables before writing
           {
-            # Return-level tax inputs (r1_*, r2_*) can be had from tax shells
+            # Return-level tax inputs can be had from tax shells
             cols_to_remove <- c(intersect(names(pu_df), SIMULATION_VARIABLE_COLS),
-                                grep('^r[12]_', names(pu_df), value = TRUE))
+                                grep('^r[0-9]+_', names(pu_df), value = TRUE))
             if (length(cols_to_remove) > 0) {
               pu_df <- pu_df %>%
                 select(-all_of(cols_to_remove))

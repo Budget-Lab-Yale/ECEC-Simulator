@@ -220,11 +220,19 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
 
 
 
+tax_return_slots <- function(parent_units_df) {
+  # Includes the dependent caregiver's own return when present. Older
+  # shells and some subsets contain only the original slots.
+  cols <- grep('^r[0-9]+_filing_status$', names(parent_units_df), value = TRUE)
+  sort(as.integer(sub('^r([0-9]+)_filing_status$', '\\1', cols)))
+}
+
+
 pivot_tax_shells <- function(shells) {
 
   #----------------------------------------------------------------------------
-  # Tax shells as one row per parent unit. Columns r1_*, r2_* describe the
-  # unit's two possible returns (r2_filing_status 0 = no second return);
+  # Tax shells as one row per parent unit. Columns r1_*, r2_*, r3_* describe
+  # each return (filing_status 0 = absent for this parent unit).
   # r1_<name>.<work state> varies by work state. Unit totals -- AGI, MAGI,
   # payroll taxes -- have no prefix.
   #
@@ -257,7 +265,7 @@ pivot_tax_shells <- function(shells) {
                  hh_id + parent_unit_id ~ emp_state,
                  value.var = c('agi', 'magi', 'payroll_tax', 'employer_payroll_tax', 'taxed_earnings_pc'), sep = '.')
 
-  for (slot in 1:2) {
+  for (slot in sort(unique(long$return_slot))) {
     one <- long[return_slot == slot]
     stub <- paste0('r', slot, '_')
 
@@ -268,10 +276,9 @@ pivot_tax_shells <- function(shells) {
     setnames(slot_wide, setdiff(names(slot_wide), keys), paste0(stub, setdiff(names(slot_wide), keys)))
 
     units <- merge(units, slot_wide, by = keys, all.x = TRUE)
-    if (slot == 2) {
-      # No second return: zeros
-      r2_cols <- grep('^r2_', names(units), value = TRUE)
-      setnafill(units, fill = 0, cols = r2_cols)
+    if (slot != 1) {
+      slot_cols <- names(units)[startsWith(names(units), stub)]
+      setnafill(units, fill = 0, cols = slot_cols)
     }
   }
 

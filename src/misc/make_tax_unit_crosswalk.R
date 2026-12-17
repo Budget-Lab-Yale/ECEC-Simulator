@@ -173,12 +173,14 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
       mars     = coalesce(mars, 0L),  # 0 = unit w/o return
       tax_unit = as.numeric(sub('^.*-', '', hh_id)) * 100 + as.numeric(sub('^.*-', '', tu_id)),
       serialno = as.numeric(CBSERIAL) - year * 1e9,
-      filer    = as.integer(person_role %in% c('primary', 'spouse'))
+      is_primary_or_spouse = as.integer(person_role %in% c('primary', 'spouse'))
     )
   stopifnot(n_distinct(out$tax_unit) == n_distinct(out$tu_id))
 
+  # Retain the crosswalk CSV header. The federal return's filer flag is a separate field.
   out <- out %>%
-    transmute(serialno, sporder = PERNUM, tax_unit, agi, magi, agi_wages, acs_wages_box1, premium_tier, filer, mars)
+    transmute(serialno, sporder = PERNUM, tax_unit, agi, magi, agi_wages, acs_wages_box1, premium_tier,
+              filer = is_primary_or_spouse, mars)
   stopifnot(!anyNA(out))
   out
 }
