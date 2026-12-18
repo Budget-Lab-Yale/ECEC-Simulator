@@ -22,8 +22,9 @@
 #   3. Quality by price: bottom row (parent -> x) scaled by quality index
 #      from 2019 NSECE (mean of five min-max normalized items: curriculum,
 #      BA, staff per child, 1 - staff departure rate (centers only), meals).
-#      LATE_p,x = (q_x / q_ref) LATE_p,ref. Under 3 centers, home-based:
-#      adjusted values average to unadjusted LATE. Ages 3-4 centers:
+#      LATE_p,x = (q_x / q_ref) LATE_p,ref. Under 3 centers:
+#      adjusted values average to unadjusted LATE. Home-Based (one option since
+#      Paid/Unpaid merge, 2026-12-17): LATE_ph, not adjusted. Ages 3-4 centers:
 #      LATE_p,uc = LATE_nc, high/low scaled from it. Other care not adjusted.
 #      Ages 3-4 home-based, other: under-3 values (report: no 3-4 studies).
 #
@@ -50,6 +51,8 @@
 #   resources/late_matrix_*.csv. Current resources/ matrices: this script,
 #   Dec 15 2026 inputs, 2019 NSECE quality index (replaced Dec 2025
 #   published matrices -- ages 3-4 parent -> center 0.30-0.33 -> 0.22-0.27).
+#   Rebuilt Dec 17 2026 w/ Home-Based merged: Home-Based = LATE_ph,
+#   mean of old Paid/Unpaid Home-Based values, other cells unchanged.
 #
 # Usage (repo root):
 #   Rscript src/misc/make_late_matrices.R [--nsece-root <dir>]
@@ -67,8 +70,7 @@ suppressPackageStartupMessages({
 
 CARE_OPTIONS <- c(
   'High-Priced Center-Based', 'Low-Priced Center-Based', 'Unpaid Center-Based',
-  'Home-Based', 'Other Paid', 'Other Unpaid',
-  'Parent Only'
+  'Home-Based', 'Other Paid', 'Other Unpaid', 'Parent Only'
 )
 QUALITY_ITEMS <- c('curriculum', 'ba', 'staff_per_child', 'stay', 'meals')
 N_BOOT        <- 10000
@@ -314,8 +316,8 @@ build_quality_index <- function(nsece_root) {
   #   mean of INF, 2YR rates; 3-4: 3YR, 4YR); rate flag -8 = free (Unpaid);
   #   rate < 0 or > $2,000 missing. High/Low at weighted median of paying
   #   classrooms' prices by age group (as 1a).
-  # Home: listed providers (HB9_METH_SAMPLE_SOURCE = 1) -> Paid/Unpaid
-  #   Home-Based by HB9_PRGM_PAID; unlisted -> Other Paid/Unpaid. Age group
+  # Home: listed providers (HB9_METH_SAMPLE_SOURCE = 1) -> Home-Based (paid,
+  #   unpaid merged); unlisted -> Other Paid/Unpaid by HB9_PRGM_PAID. Age group
   #   from HB9_REGSERVE_0TO3YRS, _3TO5YRS.
   # Group quality = weighted mean index (WF9_METH_WEIGHT, HB9_METH_WEIGHT).
   #
@@ -395,7 +397,6 @@ build_quality_index <- function(nsece_root) {
       stay            = NA_real_,
       meals           = case_when(HB9_G_FOOD_MEALS == 1 ~ 1, HB9_G_FOOD_MEALS == 2 ~ 0),
       care_option     = case_when(
-        # Paid and unpaid listed home-based providers form one care option
         HB9_METH_SAMPLE_SOURCE == 1                      ~ 'Home-Based',
         HB9_PRGM_PAID == 1                               ~ 'Other Paid',
         TRUE                                             ~ 'Other Unpaid'
@@ -426,11 +427,9 @@ build_quality_index <- function(nsece_root) {
 bottom_row <- function(sub, q, age_group, u3_row = NULL) {
 
   #----------------------------------------------------------------------------
-  # Step 3: parent -> x row of the 7 x 7 matrix.
-  #   Under 3: centers q-scaled, mean = LATE_pc; Home-Based = LATE_ph (one
-  #     home option since Paid and Unpaid Home-Based merged, so no quality
-  #     split: the former two-tier scaling averaged to LATE_ph exactly);
-  #     other = LATE_po (not adjusted).
+  # Step 3: parent -> x row of 7 x 7 matrix.
+  #   Under 3: centers q-scaled, mean = LATE_pc; Home-Based = LATE_ph, other
+  #     = LATE_po (not adjusted).
   #   Ages 3-4: LATE_p,uc = LATE_nc, high/low = (q_x / q_uc) LATE_nc; home,
   #     other copied from under-3 row.
   #
@@ -494,10 +493,13 @@ compare_matrices <- function(new, path) {
   # Returns: (dbl) max abs gap, invisibly
   #----------------------------------------------------------------------------
 
+  # Options in both (existing matrix may predate Home-Based merge)
   old <- fread(path) %>% as.data.frame()
-  a   <- as.matrix(new[, CARE_OPTIONS]); b <- as.matrix(old[match(CARE_OPTIONS, old$from), CARE_OPTIONS])
-  cat('  ', basename(path), ': parent -> x, rebuilt vs existing\n', sep = '')
-  print(round(rbind(rebuilt = a[length(CARE_OPTIONS), ], existing = b[length(CARE_OPTIONS), ]), 4))
+  opt <- intersect(CARE_OPTIONS, old$from)
+  a   <- as.matrix(new[match(opt, new$from), opt]); b <- as.matrix(old[match(opt, old$from), opt])
+  rownames(a) <- rownames(b) <- opt
+  cat('  ', basename(path), ': parent -> x, rebuilt vs existing (options in both: ', length(opt), ')\n', sep = '')
+  print(round(rbind(rebuilt = a['Parent Only', ], existing = b['Parent Only', ]), 4))
   gap <- max(abs(a - b))
   cat('  max |cell gap|:', signif(gap, 3), '\n\n')
   invisible(gap)

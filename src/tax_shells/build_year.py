@@ -95,6 +95,23 @@ def law_value(params, section, param, status):
     return pd.Series(status).map(p).to_numpy(float)
 
 
+def filing_decision(rec, m, t, state, params):
+    """Keep the donor's filing decision only for unchanged earnings."""
+    status = rec.filing_status.to_numpy(int)
+    std = law_value(params, 'std_ded', 'value', status)
+    need = np.where(status == 3, MFS_FLOOR, std)
+    gross = t.gross_inc.to_numpy()
+    # All positive earners file under the model's take-up assumption. For
+    # single dependents without earnings, apply the unearned-income floor.
+    floor = law_value(params, 'std_ded', 'dep_floor', status)
+    floor = floor + (rec.age1.to_numpy() >= 65) * law_value(params, 'std_ded', 'bonus', status)
+    required = np.where(rec.dep_status.to_numpy() == 1, gross > floor, gross >= need)
+    se = np.maximum(t.se1, t.se2).to_numpy() * SE_SHARE
+    files = required | (se >= SE_FLOOR) | (t.ei.to_numpy() > 0)
+    own = ~m.cg_moves.to_numpy(bool) | m[f'observed.{state}'].to_numpy(bool)
+    return np.where(own, m.donor_filer, files)
+
+
 def shell(rec, m, taxes, state, wage, params):
     """Shell columns for one state from the calculator's credits-off run."""
     t = taxes.set_index('id').loc[rec['id']].reset_index(drop=True)
@@ -123,13 +140,7 @@ def shell(rec, m, taxes, state, wage, params):
     pens_exempt = np.maximum(rec.gross_pens_dist.to_numpy(float) - rec.txbl_pens_dist.to_numpy(float), 0.0)
     ss_exempt = np.maximum(rec.gross_ss.to_numpy(float) - t.txbl_ss.to_numpy(float), 0.0)
     magi = t.agi + pretax_wages + rec.exempt_int + pens_exempt + ss_exempt
-    # -- filer: the donor's, where its earnings are its own ---------------------
-    std = law_value(params, 'std_ded', 'value', status)
-    need = np.where(status == 3, MFS_FLOOR, std)
-    se = np.maximum(t.se1, t.se2) * SE_SHARE
-    required = (t.gross_inc.to_numpy() >= need) | (se.to_numpy() >= SE_FLOOR)
-    own = ~m.cg_moves.to_numpy(bool) | m[f'observed.{state}'].to_numpy(bool)
-    filer = np.where(own, m.donor_filer, (required | (t.ei.to_numpy() > 0)).astype(float))
+    filer = filing_decision(rec, m, t, state, params)
     inv = (rec.txbl_int + rec.exempt_int + rec.div_ord + rec.div_pref + np.maximum(t.txbl_kg, 0)
            + np.maximum(t.net_rent + t.net_estate, 0))
     out = pd.DataFrame({

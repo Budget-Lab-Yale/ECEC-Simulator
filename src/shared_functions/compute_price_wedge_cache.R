@@ -121,8 +121,8 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
     # Clip to reasonable bounds
     price_wedge.center_low  <- pmax(0.1, pmin(5.0, price_wedge.center_low))
     price_wedge.center_high <- pmax(0.1, pmin(5.0, price_wedge.center_high))
-    # Home-Based allows an exact zero: unpaid users (zero net payment) are
-    # part of the sector, so the QRF carries a point mass at 0
+    # Home-Based allows exact zero: unpaid users (zero net payment) part of
+    # sector, so QRF carries point mass at 0 (Harris Eppsteiner's merge)
     price_wedge.home        <- pmax(0.0, pmin(5.0, price_wedge.home))
     price_wedge.other_paid  <- pmax(0.1, pmin(5.0, price_wedge.other_paid))
 

@@ -51,6 +51,7 @@ initialize_simulation <- function() {
   tax_shell_id <- validate_tax_shells(
     data_dir           = file.path(output_root, 'estimation', 'data'),
     base_year          = acs_base_year,
+    sample_pct         = calib_sample,
     demand_params_path = file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
   )
   write_shell_record(tax_shell_id)
@@ -190,7 +191,7 @@ initialize_simulation <- function() {
     supply_yaml_data <- read_yaml(supply_params_path)
 
     sector_keys <- c('unpaid_center_based', 'low_price_center_based',
-                     'high_price_center_based', 'paid_home_based')
+                     'high_price_center_based', 'home_based')
     L_req <- do.call(rbind, lapply(sector_keys, function(s) {
       c(supply_yaml_data$labor_requirements[[s]]$no_ba,
         supply_yaml_data$labor_requirements[[s]]$ba)
@@ -219,7 +220,7 @@ initialize_simulation <- function() {
         supply_yaml_data$per_unit_residual$unpaid_center_based,
         supply_yaml_data$per_unit_residual$low_price_center_based,
         supply_yaml_data$per_unit_residual$high_price_center_based,
-        supply_yaml_data$per_unit_residual$paid_home_based
+        supply_yaml_data$per_unit_residual$home_based
       )
     )
   }

@@ -1657,7 +1657,7 @@ finalize_simulation <- function(sim_ctx) {
     baseline_info <- get_scenario_info(baseline_id)
 
     cat('\n--- EQUILIBRIUM PRICES BY SCENARIO ---\n')
-    cat('Sectors: [Unpaid CB, Low-Priced CB, High-Priced CB, Home-Based]\n\n')
+    cat('Sectors: [Unpaid CB, Low-Priced CB, High-Priced CB, HB]\n\n')
 
     baseline_prices <- list()
     if (length(counterfactual_ids) > 0) {

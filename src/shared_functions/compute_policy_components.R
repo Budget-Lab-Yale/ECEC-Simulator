@@ -239,7 +239,7 @@ compute_pre_care_taxes <- function(parent_units_df, catalog) {
     unit_ctc <- numeric(n_units)
     plain[[emp]] <- list()
 
-    for (slot in 1:2) {
+    for (slot in tax_return_slots(parent_units_df)) {
       static <- function(name) parent_units_df[[paste0('r', slot, '_', name)]]
       state  <- function(name) parent_units_df[[paste0('r', slot, '_', name, '.', emp)]]
       if (all(static('filing_status') == 0)) next
@@ -302,7 +302,7 @@ prepare_tax_slots <- function(parent_units_df, catalog, n_children, pre_care) {
   for (emp in EMPLOYMENT_CHOICES) {
     cols <- which(catalog$employment_choice == emp)
 
-    for (slot in 1:2) {
+    for (slot in tax_return_slots(parent_units_df)) {
       static <- function(name) parent_units_df[[paste0('r', slot, '_', name)]]
       state  <- function(name) parent_units_df[[paste0('r', slot, '_', name, '.', emp)]]
       if (all(static('filing_status') == 0)) next

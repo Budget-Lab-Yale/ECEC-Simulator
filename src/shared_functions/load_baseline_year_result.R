@@ -379,7 +379,7 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
 
     # Return-level tax inputs (stripped before disk output), baseline credits
     returns <- prepared %>%
-      select(all_of(key_cols), matches('^r[12]_')) %>%
+      select(all_of(key_cols), matches('^r[0-9]+_')) %>%
       mutate(across(all_of(key_cols), as.character))
     row_match <- match(do.call(paste, lapply(loaded[key_cols], as.character)),
                        do.call(paste, returns[key_cols]))
@@ -420,7 +420,7 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
          '  The baseline for year ', year, ' did not converge in the source run.')
   }
   sector_keys <- c('unpaid_center_based', 'low_price_center_based',
-                   'high_price_center_based', 'paid_home_based')
+                   'high_price_center_based', 'home_based')
   prices <- as.numeric(unlist(supply_yaml$equilibrium_prices[sector_keys]))
   stopifnot(length(prices) == 4, all(is.finite(prices)))
 

@@ -1051,6 +1051,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       # usual-week concept (docs/nsece_2024/calendar_and_work_hours.md,
       # choices 1c, 2e)
       if (use_usual_week) providers <- impute_usual_week_hours(providers, nsece_hh, children, parent_units)
+      if (!'hours_imputed' %in% names(providers)) providers$hours_imputed <- FALSE
 
       # Low/high center price cut: within-year weighted median (Anna,
       # 2026-11-24) -- follows any processing change (C17 coding, fills)
@@ -1097,12 +1098,9 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
             is_center & is_paid & is_lowprice                   ~ 'Low-Priced Center-Based',
             is_center & is_paid & is_highprice                  ~ 'High-Priced Center-Based',
             is_center & is_paid & !(is_lowprice | is_highprice) ~ NA,
-            # Paid and unpaid home-based care form one market sector; unpaid
-            # users (zero net household payment) get a price wedge of 0.
-            # Exception to the unknown-cost rule above: a home-based
-            # arrangement with unknown cost (is_paid NA) is still typed
-            # Home-Based, since payment no longer defines the type; it stays
-            # out of every price calculation (Harris, 2026-12-17)
+            # Paid, unpaid, don't-know-cost home-based care: one market
+            # sector (Harris Eppsteiner's merge; Anna, 2026-12-17 -- unpriced
+            # stays Home-Based, out of price calcs via net_hourly_cost_status)
             is_home_based                                       ~ 'Home-Based',
             is_other_kind & !is_paid                            ~ 'Other Unpaid',
             is_other_kind &  is_paid                            ~ 'Other Paid',
@@ -1890,11 +1888,12 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           processed_nsece_hh$providers,
           by = c('hh_id', 'child_id')
         ) %>%
-        # Supply price comes from PAID users only; unpaid Home-Based users
-        # (zero net payment) enter through a zero price wedge instead
+        # Supply price from PAID users only; unpaid Home-Based users enter
+        # through zero price wedge, don't-know cost ones not at all
         filter(
           ecec_choice == 'Home-Based',
-          is_paid,
+          is_paid %in% TRUE,
+          !hours_imputed %in% TRUE,   # filled hours out of prices (D14)
           age < 5,
           net_hourly_cost_status == 'OK'
         ) %>%
@@ -2106,13 +2105,13 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       labor_requirements = setNames(lapply(1:4, function(i) {
         list(no_ba = supply_params$L_req[i, 1], ba = supply_params$L_req[i, 2])
       }), c('unpaid_center_based', 'low_price_center_based',
-           'high_price_center_based', 'paid_home_based')),
+           'high_price_center_based', 'home_based')),
 
       # Labor cost multipliers (cost per hour of pay); staffing above in worker hours
       labor_cost_multipliers = setNames(lapply(1:4, function(i) {
         list(no_ba = supply_params$M[i, 1], ba = supply_params$M[i, 2])
       }), c('unpaid_center_based', 'low_price_center_based',
-           'high_price_center_based', 'paid_home_based')),
+           'high_price_center_based', 'home_based')),
 
       wages = list(
         no_ba = supply_params$w[1],
@@ -2133,7 +2132,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         unpaid_center_based     = supply_params$delta_0[1],
         low_price_center_based  = supply_params$delta_0[2],
         high_price_center_based = supply_params$delta_0[3],
-        paid_home_based         = supply_params$delta_0[4]
+        home_based              = supply_params$delta_0[4]
       )
     )
 
@@ -2154,7 +2153,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           unpaid_center_based     = supply_params_nsece_dollars$delta_0[1],
           low_price_center_based  = supply_params_nsece_dollars$delta_0[2],
           high_price_center_based = supply_params_nsece_dollars$delta_0[3],
-          paid_home_based         = supply_params_nsece_dollars$delta_0[4]
+          home_based              = supply_params_nsece_dollars$delta_0[4]
         )
       )
     }
@@ -2199,7 +2198,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
       # Build base provider data with required joins
       provider_base <- processed_nsece_hh$providers %>%
-        filter(regular == 1) %>%
+        # Filled hours (impute_usual_week_hours()) out of wedges, Other Paid base (D14)
+        filter(regular == 1, !hours_imputed %in% TRUE) %>%
         left_join(
           processed_nsece_hh$children %>%
             select(hh_id, child_id, age, child_weight, parent_unit_id),
@@ -2221,7 +2221,6 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           region = factor(region),
           child_age = age
         )
-      if (!'hours_imputed' %in% names(provider_base)) provider_base$hours_imputed <- 0L
 
       make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE) {
 
@@ -2231,8 +2230,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         # Params:
         #   - choice (chr): ECEC care type choice label
         #   - base_price (dbl): Base supply price for the care type
-        #   - allow_zero (logical): keep providers with zero net hourly cost
-        #     (Home-Based: unpaid users enter with a wedge of exactly 0)
+        #   - allow_zero (logical): keep providers w/ zero net hourly cost
+        #     (Home-Based: unpaid users enter w/ wedge of exactly 0)
         #
         # Returns: (df) Price wedge data with income_pctile, region, n_parents,
         #   child_age, price_wedge, weight
@@ -2242,10 +2241,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           filter(
             ecec_choice == choice,
             net_hourly_cost_status == 'OK',
-            if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0,
-            # Hourly prices from filled-in hours stay out of the wedge
-            # forests (Harris, 2026-12-17)
-            !(hours_imputed %in% 1L)
+            if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0
           ) %>%
           mutate(price_wedge = net_hourly_cost / base_price) %>%
           select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
@@ -2260,6 +2256,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       center_low_price  <- make_price_wedge_df('Low-Priced Center-Based', supply_price_center_low)
       center_high_price <- make_price_wedge_df('High-Priced Center-Based', supply_price_center_high)
       home_price        <- make_price_wedge_df('Home-Based', supply_price_home, allow_zero = TRUE)
+      cat('  Home-Based wedge rows:', nrow(home_price), '| wedge 0 (unpaid), child-weighted share',
+          round(weighted.mean(home_price$price_wedge == 0, home_price$weight), 3), '\n')
       other_paid_price  <- make_price_wedge_df('Other Paid', other_paid_base_price)
 
       list(
@@ -2395,7 +2393,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       base_prices <- list(
         'Low-priced center-based (supply)'  = ss$supply_price_center_low,
         'High-priced center-based (supply)' = ss$supply_price_center_high,
-        'Paid home-based (supply)'          = ss$supply_price_home,
+        'Home-based (supply)'               = ss$supply_price_home,
         'Other paid (weighted mean OOP)'    = ss$other_paid_base_price
       )
       wedge_stats <- list(
@@ -2470,13 +2468,16 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
   #       hours1, hours2
   #   - seed (int): seed for forest, donor draws
   #
-  # Returns: (df) providers w/ hours filled for those arrangements, and
-  #   hours_imputed = 1 on them (0 otherwise; the price-wedge forests leave
-  #   them out of training, Harris 2026-12-17)
+  # Returns: (df) providers w/ hours filled for those arrangements, flag
+  #   hours_imputed (TRUE = filled here). Filled rows count for care type,
+  #   stay out of every price statistic: Low/High cut, Home-Based supply
+  #   price, Other Paid base price, price-wedge forests (D14; Anna,
+  #   2026-12-17 -- fill test 20261217-filltest: paid center w/ filled hours
+  #   on right side of cut 69% (2019) / 71% (2024), hourly price off 0.51 /
+  #   0.56 log points)
   #----------------------------------------------------------------------------
 
-  providers$hours_imputed <- 0L
-
+  providers$hours_imputed <- FALSE
   hhv <- nsece_hh %>%
     transmute(
       hh_id   = HH9_METH_CASEID,
@@ -2559,8 +2560,8 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
   cat('  Usual-week concept: regular arrangements w/ 0 hours given donor hours (PMM):', nrow(need),
       '(calendar', sum(need$typical == 0), '| typical week', sum(need$typical == 1),
       ') | mean donor hours', round(mean(drawn), 1), '| share 20+', round(mean(drawn >= 20), 3), '\n')
-  providers$hours[need$row_id] <- drawn
-  providers$hours_imputed[need$row_id] <- 1L
+  providers$hours[need$row_id]         <- drawn
+  providers$hours_imputed[need$row_id] <- TRUE
   providers
 }
 
@@ -2583,9 +2584,11 @@ get_center_price_cut <- function(providers, children) {
   # Returns: (dbl) cut, $/hour
   #----------------------------------------------------------------------------
 
+  # Filled hours (impute_usual_week_hours()) out of price stats (D14)
+  if (!'hours_imputed' %in% names(providers)) providers$hours_imputed <- FALSE
   z <- providers %>%
     filter(regular %in% 1, type_raw %in% 4, net_weekly_cost_status == 'OK',
-           hours > 0, net_weekly_cost > 0) %>%
+           hours > 0, net_weekly_cost > 0, !hours_imputed %in% TRUE) %>%
     mutate(price = net_weekly_cost / hours) %>%
     inner_join(children %>% filter(age < 5, child_weight > 0) %>% select(hh_id, child_id, child_weight),
                by = c('hh_id', 'child_id')) %>%

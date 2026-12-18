@@ -6,7 +6,7 @@ The build runs on Bouchet only. It uses the IRS public use file, which cannot le
 
 ## When to rebuild
 
-- 1b's output changes in a way that changes `acs_tax_states_<year>.csv`. A run on other ACS data than the shells were built on stops with an error.
+- A full 1b run changes `acs_tax_states_<year>.csv`. A sampled calibration (`-a` below 100) reuses the original run's earnings and tax rows and needs no rebuild.
 - John Iselin promotes a new income run. Every run checks this and stops.
 - The calculator commit, Tax-Data vintage, or draw seed in `config/tax_shells.yaml` changes.
 - The macro projections' wage growth changes.
@@ -16,6 +16,8 @@ Calibration must be rerun after a rebuild. A run that reuses older demand parame
 ## Inputs
 
 `config/tax_shells.yaml` names the calculator commit (`tax-simulator-gpu`), the snapshot and live folder of the Affordability-Index income run, and the Tax-Data vintage. The other input is one 100 percent ACS interface per survey year: a run folder from `Rscript src/main.R -r <runscript> --nsece-year <year> --acs-only`.
+
+Keep the full run's `acs_parent_units_<year>.csv` and `acs_tax_states_<year>.csv` in `<run id>/estimation/data` under the output root. Sampled runs use the run ID from the manifest to find both files. Use the default `-a 100` for a new shell build.
 
 ## Steps
 
@@ -43,12 +45,14 @@ Run both after a change to the calculator commit, the build, or the model's cred
 1. `launch.sh <work_dir> verify_v10.py $PWD/config/tax_shells.yaml <verify_dir> <base>` runs the calculator on every return of the income run and compares it with the taxes in that run's own files.
 2. `launch.sh <work_dir> verify_credits.py $PWD/config/tax_shells.yaml <work_dir> <verify_dir> <base> <year>` runs the calculator on the parent units' returns with the credits on, and `Rscript src/tax_shells/verify_credits.R <verify_dir> <base> <years>` compares the model's R credits on the shells with it. Test A covers the CTC and EITC, and test B adds the CDCTC at several levels of care expenses.
 
+For caregiver changes, run `launch.sh <work_dir> test_caregivers.py` for synthetic cases. Run `Rscript src/tax_shells/verify_caregivers.R <original/base> <rebuilt/base> <year> <data>/acs_tax_states_<base>.csv` on two builds of the same interface and tax law, before and after adding dependent returns. It checks that MAGI moves with positive earnings outside pinned units. It also checks that claimants, partners, child claims and population statistics stay fixed for dependent caregivers and that the R budget counts the caregiver's income and taxes exactly once.
+
 ## Rules
 
-- **Returns.** Shells cover modeled parent units (at least one child under 5). Each return comes from the Affordability-Index file with its own filing status and dependents, including couples filing separately and couples given two unmarried returns. Slot 1 is the primary caregiver's return and slot 2 the other parent's, if different.
-- **Whose earnings change.** Only the caregiver's, and only on a return where the caregiver is the filer or spouse. Returns of caregiver units and of caregivers claimed as dependents do not change.
-- **Earnings in each work choice.** `none` removes the caregiver's wages and self-employment income. A part-time or full-time choice the caregiver made keeps the return's own amounts. The other choices move the return's Box 1 wages by 1b's change (or, when a wage-reporting caregiver matched a zero-wage Schedule C/farm donor, scale the caregiver's Schedule C share instead). The return's wages are divided between spouses by their ACS wages (and SE by total ACS earnings on zero-wage SE donors), so the Social Security wage limit and the Additional Medicare Tax apply to the right person.
-- **Filing.** A return keeps the income run's filing flag where its earnings are its own. Where the caregiver's earnings were changed, it files if the law requires it or if it has any earned income.
+- **Returns.** Shells cover parent units with a child under 5. Slot 1 holds the return covering the primary caregiver, including a claimant's return. Slot 2 holds the other parent's return if different. Only the caregiver's own earnings change. The model pins employment in caregiver units where no parent is present.
+- **Dependent caregivers.** The claimant and child assignments stay fixed. Slot 3 holds the caregiver's separate single return with dependent status and no child claims. The builder uses the original Affordability-Index tax unit ID plus `-D<person number>` to find the caregiver's own return. It retains that return's nonlabor inputs, uses its taxable share of wages, and replaces labor earnings with the caregiver's ACS choice in calendar-year dollars. If no return exists, the builder starts one with no other income or deductions and treats gross wages as taxable. The R model sums resources across returns and computes each return's credits separately. The whole-population AGI benchmarks still use the original income run.
+- **Earnings.** `none` removes the caregiver's labor income. Normally, observed work keeps the matched return's earnings, and unobserved work adds the ACS change in Box 1 wages and business income. A wage earner matched to a zero-wage business donor scales business earnings instead. If the caregiver reports only self-employment and the donor has wages but no caregiver business or partnership income, use the caregiver's share of ACS earnings to move gross pay from wages to Schedule C. Reduce the remaining wages and pretax amount proportionally. Hold the partner's share fixed. With no donor labor dollars available, use the caregiver's own ACS earnings. If an additive change would erase a positive Schedule C or farm amount for a positive work choice, scale the existing amount by the ratio of choice to observed earnings. Both 1% wage perturbations use the same allocation.
+- **Filing.** The ACS columns `filer` (crosswalk) and `filer_pc` (tax states) identify a primary taxpayer or spouse. The shell builder stores the federal return's separate `filer` flag as `donor_filer`. A return keeps that flag where its earnings are its own. Where the caregiver's earnings were changed, it files if the law requires it or if it has any earned income.
 - **MAGI** is AGI plus non-negative pre-tax wages (gross wages less Box 1 wages, zero when total wages are zero), tax-exempt interest, non-negative nontaxable pensions, and non-negative nontaxable Social Security.
 - **Random elections.** The calculator draws some elections at random by return id. A return keeps one id across work choices and years, so its draws never change.
 - **Charitable deduction.** When the law lets a filer take a gift either above the line or as an itemized deduction, the calculator computes the return both ways and keeps the cheaper, and that choice could depend on the credits left out here. In the years the model uses (2019 and 2024 on) the law has no such choice: the 2026 deduction for filers who do not itemize is taken after AGI. `build_year.py` records whether it applies, and `verify_credits.py` counts returns whose AGI changes when the credits are turned on (none).

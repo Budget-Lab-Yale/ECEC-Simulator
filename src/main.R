@@ -113,13 +113,14 @@ walk(
                         '4_output/report_figures_thresh85.R',
                         # Standalone scripts -- top-level code runs on source
                         '4_output/report_chart_data.R',
-                        'misc/make_late_matrices.R')) source(file.path('./src/', .x))
+                        'misc/make_late_matrices.R') &&
+             !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
 # Tax shells, crosswalks must come from John Iselin's newest production income
 # run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
-# --acs-only runs come before the shells exist
-if ((is.null(slurm_phase) || slurm_phase == 'setup') && !isTRUE(acs_only)) {
+# Full --acs-only runs build the interface before the shells exist.
+if ((is.null(slurm_phase) || slurm_phase == 'setup') && (!isTRUE(acs_only) || calib_sample < 100)) {
   # A missing shell folder stops here, not after an hour of processing
   read_shell_manifest(get_tax_shell_dir(acs_base_year))
   check_tax_inputs_current(
@@ -317,7 +318,11 @@ if (is.null(interfaces$acs)) {
 if (acs_only) {
   cat('\n--acs-only flag set. NSECE and ACS processing complete.\n')
   cat('Output:', output_root, '\n')
-  cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
+  if (calib_sample == 100) {
+    cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
+  } else {
+    cat('Reuse this sample for calibration with -A', time_stamp, '-a', calib_sample, '\n')
+  }
   quit(status = 0)
 }
 

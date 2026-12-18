@@ -12,12 +12,10 @@ returns, and writes to <out_dir>:
 Return slots. Slot 1 is the return the primary caregiver is on, as filer,
 spouse or dependent. Slot 2 is the other parent's return when that is a
 different one: cohabiting parents, spouses filing separately, or a couple filing
-two unmarried returns. A return two parent units share (two dependent caregivers
-of one filer) appears once under each.
-
-The caregiver's earnings move only the caregiver's own return, and only when the
-caregiver is a filer on it. Caregiver units' and dependent caregivers' returns
-hold still. An adult whose tax unit filed no return gets a slot with mars 0.
+two unmarried returns. Slot 3 holds a dependent caregiver's own income. The
+claimant's return, child claims and original random draw IDs stay fixed.
+Caregiver units (no parent present) never move. An adult without a return
+record gets a slot with mars 0.
 """
 
 import shutil
@@ -101,10 +99,123 @@ def dependent_counts(e):
     return out
 
 
+def dependent_slots(wide, cg):
+    """Affordability-Index keys dependent returns off the original partition,
+    even when a later claim optimization has changed the claimant."""
+    mask = cg.dependent & wide.caregiver_unit.ne(1)
+    unit = wide.index[mask]
+    key = cg.loc[mask, 'tu_id'] + '-D' + wide.loc[mask, 'hhm_id_pc'].astype('int64').astype(str)
+    return wide.loc[mask, ['hh_id', 'parent_unit_id']].assign(
+        unit=unit, return_slot=3, id=2 * len(wide) + unit, tu_id=key, part=0,
+        has_return=True, cg_moves=True, cg_role='primary')
+
+
+def calculator_records(filed, fed, dependent_fed, cg, sig, snap, base, tax_dir):
+    """Overlay actual records. A dependent without an own return starts with
+    a blank single return, never a copy of the claimant's income or credits."""
+    dep = filed.return_slot.eq(3).to_numpy()
+    main = fed.set_index(['tu_id', 'part'])
+    rows = main.loc[pd.MultiIndex.from_frame(filed.loc[~dep, ['tu_id', 'part']])].reset_index()
+    if dependent_fed.tu_id.duplicated().any():
+        raise ValueError('more than one return per dependent')
+    own = dependent_fed.set_index('tu_id').reindex(filed.loc[dep, 'tu_id'])
+    rows.index = filed.index[~dep]
+    own = own.reset_index()
+    own.index = filed.index[dep]
+    rows = pd.concat([rows, own]).loc[filed.index].reset_index(drop=True)
+    rows['row'] = filed.id.to_numpy()
+    missing = rows.donor_id.isna()
+    if (missing & ~dep).any():
+        raise ValueError('missing donor on a primary return')
+    actual = rows.loc[~missing].astype({'donor_id': 'int64'})
+    donors = rt.read_donors(snap, base, actual.donor_id, tax_dir)
+    rec = rt.overlay(actual, sig, donors)
+    rec.index = actual.index
+    rec = rec.reindex(rows.index, fill_value=0.0)
+    unit = filed.unit.to_numpy()[missing]
+    rec.loc[missing, 'id'] = rows.loc[missing, 'row']
+    rec.loc[missing, ['filing_status', 'dep_status']] = 1
+    rec.loc[missing, 'age1'] = cg.loc[unit, 'AGE'].to_numpy()
+    rec.loc[missing, 'male1'] = cg.loc[unit, 'SEX'].eq(1).to_numpy(float)
+    rec.loc[missing, ['age2', 'dep_age1', 'dep_age2', 'dep_age3']] = np.nan
+    rows.loc[missing, 'mars'] = 1
+    rows.loc[missing, 'hhwt'] = cg.loc[unit, 'HHWT'].to_numpy()
+    rows.loc[missing, ['filer', 'y_wages', 'y_wages_box1', 'acs_wages_box1']] = 0
+    if (rec.loc[dep, ['dep_status', 'filing_status', 'n_dep', 'n_dep_eitc']].to_numpy() != [1, 1, 0, 0]).any():
+        raise ValueError('dependent caregiver must be single with no claims')
+    # Slot 3 replaces all own business earnings from the ACS work choice.
+    for line in SE_LINES + ('part_se',):
+        rec.loc[dep, [line + '1', line + '2']] = 0.0
+    rec.loc[dep, ['se_health', 'keogh_contr']] = 0.0
+    return rows, rec, int(missing.sum())
+
+
+def reconcile_earnings(meta, u, choices, rec, joint, moves, se_proxy, cg_se_obs):
+    """Handle positive survey work that a donor + dollar change would erase.
+
+    Anchor the whole work schedule (including 1% raises) to the same observed
+    amount. Use survey earnings directly only where the donor has no anchor.
+    All arrays follow filed-record order. The partner's amount stays fixed.
+    """
+    dependent = np.asarray(meta['return_slot']) == 3
+    wages = (rec.wages1 + rec.wages2).to_numpy()
+    gross = wages + meta['y_gap']
+    cw, cs = u.wages_obs.to_numpy(float), u.se_obs.to_numpy(float)
+    other = np.where(joint, u.wages_partner + u.se_partner.clip(lower=0), 0.)
+    partnership = np.where(meta['cg_slot'] == 2, rec.part_se2, rec.part_se1)
+    ordinary = moves & ~dependent
+    se_only = ordinary & (cs > 0) & (cw == 0)
+    # When all labor income is on the wage line, apportion the gross dollars
+    # before moving the caregiver's share to Schedule C. Do not add a second
+    # copy of those dollars. Leave the partner's share of pretax wages in MAGI.
+    # Existing partnership earnings preclude imputing missing business
+    # income. They do not preclude scaling an existing Schedule C below.
+    missing_business = (cg_se_obs == 0) & (partnership == 0)
+    transfer = se_only & missing_business & (wages > 0)
+    share = np.divide(cs, cs + other, out=np.zeros(len(u)), where=transfer)
+    meta['wages_other'][transfer] = (wages * (1 - share))[transfer]
+    meta['y_gap'][transfer] *= 1 - share[transfer]
+    meta['wages_cg_obs'][transfer] = 0.
+    # Small positive donors can also hit zero under the additive rule. In
+    # that case keep the observed return and scale both working choices.
+    clipped = np.zeros(len(u), dtype=bool)
+    for s in ('pt', 'ft'):
+        clipped |= (choices[s].se_choice.to_numpy() > 0) & (cg_se_obs + meta[f'se_change.{s}'] <= 0)
+    scale = ordinary & ~se_proxy & (cs > 0) & (cg_se_obs > 0) & clipped
+    no_labor = ordinary & (wages == 0) & missing_business & ~se_proxy
+    fallback = no_labor & ((cw > 0) | (cs > 0))
+    direct = dependent | fallback
+    se_anchor = np.where(transfer, gross * share, cg_se_obs)
+    se_rate = np.divide(se_anchor, cs, out=np.zeros(len(u)), where=transfer | scale)
+    # A dependent's return uses only that person's wage conversion, never
+    # the claimant's premium tier. With no donor, assume no pretax deductions.
+    taxable = np.divide(wages, gross, out=np.ones(len(u)), where=(wages > 0) & (gross > 0))
+    meta['wages_cg_obs'][direct] = 0.
+    meta['y_gap'][direct] = 0.
+    meta['wages_other'][direct] = 0.
+    for s in STATES:
+        st = choices[s]
+        gross_s = np.zeros(len(u)) if s == 'none' else st.ref_wages.to_numpy() * st.wages_choice.to_numpy()
+        se_s = np.zeros(len(u)) if s == 'none' else st.se_choice.to_numpy()
+        meta[f'wages_cg.{s}'][transfer] = 0.
+        meta[f'gross_change.{s}'][transfer] = 0.
+        meta[f'se_change.{s}'][transfer | scale] = (se_rate * se_s - cg_se_obs)[transfer | scale]
+        meta[f'wages_cg.{s}'][direct] = (taxable * gross_s)[direct]
+        meta[f'gross_change.{s}'][direct] = gross_s[direct]
+        meta[f'se_change.{s}'][direct] = (st.ref_se.to_numpy() * se_s)[direct]
+        # The income run's filing decision cannot describe synthetic earnings.
+        meta[f'observed.{s}'][direct | transfer] = False
+    return {'wages reassigned to caregiver business': int(transfer.sum()),
+            'caregiver business scaled to prevent clipping': int(scale.sum()),
+            'no donor labor income, ACS fallback': int(fallback.sum())}
+
+
 def main(config_path, interface_dir, out_dir, base):
     cfg = yaml.safe_load(open(config_path))
     snap = cfg['affordability_index']['snapshot']
-    states = pd.read_csv(f'{interface_dir}/acs_tax_states_{base}.csv')
+    # The ACS role flag is separate from the income run's filing decision (donor_filer).
+    states = pd.read_csv(f'{interface_dir}/acs_tax_states_{base}.csv').rename(
+        columns={'filer_pc': 'pc_is_primary_or_spouse'})
     children = pd.read_csv(f'{interface_dir}/acs_children_{base}.csv')
     # Restrict shells to modeled parent units (those with at least one child under 5)
     u5_units = children.loc[children.age < 5, ['hh_id', 'parent_unit_id']].drop_duplicates()
@@ -112,9 +223,10 @@ def main(config_path, interface_dir, out_dir, base):
     children = children[children.age < 5].reset_index(drop=True)
     fed = rt.read_federal(snap, base)
     sig = rt.read_signatures(snap, base)
+    dependent_fed = fed[fed.is_dependent_return]
     fed = fed[~fed.is_dependent_return].copy()
     persons = pq.read_table(f'{snap}/{base}/tax_units_{base}.parquet',
-                            columns=['SERIAL', 'PERNUM', 'hh_id', 'tu_id', 'person_role']).to_pandas()
+                            columns=['SERIAL', 'PERNUM', 'hh_id', 'tu_id', 'person_role', 'AGE', 'SEX', 'HHWT']).to_pandas()
     persons = persons.astype({'SERIAL': 'int64', 'PERNUM': 'int64'})
     if persons.duplicated(['SERIAL', 'PERNUM']).any():
         raise ValueError('two persons share a household serial and person number')
@@ -138,7 +250,8 @@ def main(config_path, interface_dir, out_dir, base):
     # a person neither filer, spouse nor claimed dependent is on no return
     persons.loc[~persons.dependent & ~persons.person_role.isin(['primary', 'spouse']), 'has_return'] = False
     persons['ret_part'] = persons.ret_part.fillna(0).astype(int)
-    p = persons.set_index(['SERIAL', 'PERNUM'])[['ret_tu', 'ret_part', 'has_return', 'dependent', 'person_role']]
+    p = persons.set_index(['SERIAL', 'PERNUM'])[['ret_tu', 'ret_part', 'has_return', 'dependent',
+                                                'person_role', 'tu_id', 'AGE', 'SEX', 'HHWT']]
 
     def on_return(hh, pernum):
         found = p.reindex(pd.MultiIndex.from_arrays([hh, pernum]))
@@ -156,7 +269,8 @@ def main(config_path, interface_dir, out_dir, base):
     has_other = pd.notna(other_pn)
     units1 = wide[['hh_id', 'parent_unit_id']].assign(return_slot=1, tu_id=cg.ret_tu, part=cg.ret_part,
                                                       has_return=cg.has_return, unit=wide.index)
-    units1['cg_moves'] = cg.has_return & ~cg.dependent & wide.caregiver_unit.ne(1) & wide.filer_pc.fillna(1).ne(0)
+    units1['cg_moves'] = (cg.has_return & ~cg.dependent & wide.caregiver_unit.ne(1)
+                          & wide.pc_is_primary_or_spouse.fillna(1).ne(0))
     units1['cg_role'] = cg.person_role
     o = on_return(wide.hh_id[has_other], other_pn[has_other].astype('int64'))
     units2 = wide.loc[has_other, ['hh_id', 'parent_unit_id']].reset_index().rename(columns={'index': 'unit'})
@@ -169,12 +283,12 @@ def main(config_path, interface_dir, out_dir, base):
     slots['id'] = slots.unit * 2 + slots.return_slot - 1   # same id in every work state and year: same random draws
 
     # -- calculator records ---------------------------------------------------
-    filed = slots[slots.has_return].copy()
-    key = fed.set_index(['tu_id', 'part'])
-    rows = key.loc[pd.MultiIndex.from_frame(filed[['tu_id', 'part']])].reset_index()
-    rows['row'] = filed.id.to_numpy()
-    donors = rt.read_donors(snap, base, rows.donor_id, cfg['tax_data']['dir'])
-    rec = rt.overlay(rows, sig, donors)
+    # Only the original slots participate in the child claim lookup below.
+    extras = dependent_slots(wide, cg)
+    filed = pd.concat([slots[slots.has_return], extras], ignore_index=True)
+    if filed.id.duplicated().any():
+        raise ValueError('return slots must have distinct calculator IDs')
+    rows, rec, synthetic = calculator_records(filed, fed, dependent_fed, cg, sig, snap, base, cfg['tax_data']['dir'])
     keep = sorted(set(needed_columns()) & set(rec.columns) | set(MAGI_COLUMNS) | {'id', 'ei_prior_yr', 'care_exp'})
     out = rec[keep].copy()
     out.index = filed.index
@@ -182,7 +296,7 @@ def main(config_path, interface_dir, out_dir, base):
     meta = {'hh_id': filed.hh_id, 'parent_unit_id': filed.parent_unit_id, 'return_slot': filed.return_slot,
             'tu_id': filed.tu_id, 'part': filed.part, 'mars': rows.mars.to_numpy(), 'donor_filer': rows.filer.to_numpy(),
             'hhwt': rows.hhwt.to_numpy(), 'cg_moves': filed.cg_moves,
-            'y_gap': np.maximum(rows.y_wages - rows.y_wages_box1, 0.0).to_numpy()}
+            'y_gap': np.maximum(rows.y_wages - rows.y_wages_box1, 0.0).to_numpy(copy=True)}
     meta.update({c: cnt[c].to_numpy() for c in ('n_dep_ctc_young', 'n_dep_ctc_old', 'n_dep_ctc_age17',
                                                 'n_dep_ctc_newborn', 'n_dep_odc', 'n_dep_cdctc')})
 
@@ -225,8 +339,10 @@ def main(config_path, interface_dir, out_dir, base):
 
     gross_ref = u.ref_wages.to_numpy(float)
     by_state = states.set_index(['hh_id', 'parent_unit_id', 'emp_state'])
+    choices = {}
     for s in STATES:
         st = by_state.loc[pd.MultiIndex.from_arrays([u.hh_id, u.parent_unit_id, [s] * len(u)])]
+        choices[s] = st
         observed = (st.employment_observed.to_numpy() == s) & (s != 'none')
         d_box1 = k * (st.box1_state.to_numpy() - st.box1_obs.to_numpy())
         w = 0.0 if s == 'none' else np.maximum(cg_w + np.where(observed, 0, d_box1), 0)
@@ -238,6 +354,7 @@ def main(config_path, interface_dir, out_dir, base):
         meta[f'earnings_pc.{s}'] = st.earnings_pc.to_numpy()
         obs = st.employment_observed.to_numpy()
         meta[f'observed.{s}'] = (s != 'none') & ((obs == s) | (obs + '_101' == s))
+    diagnostics = reconcile_earnings(meta, u, choices, rec, joint, moves, se_proxy, cg_se_obs)
     meta = pd.DataFrame({k_: np.asarray(v) for k_, v in meta.items()}, index=filed.index)
     out = pd.concat([out, meta.add_prefix('m.')], axis=1)
 
@@ -268,7 +385,9 @@ def main(config_path, interface_dir, out_dir, base):
     young = kids[kids.age < 5]
     shared = f.duplicated(['m.tu_id', 'm.part'], keep=False)
     table = {
-        'parent units': len(wide), 'return slots': len(out), 'parent units with two slots': int((out['m.return_slot'] == 2).sum()),
+        'parent units': len(wide), 'return slots': len(out), 'units with a partner return': len(units2),
+        'dependent caregiver returns': len(extras), 'of which synthetic': synthetic,
+        **diagnostics,
         'slots with no return (mars 0)': int((out['m.mars'] == 0).sum()),
         'slots whose return never moves': int((~f['m.cg_moves'].astype(bool)).sum()),
         'slots: joint': int((f['m.mars'] == 2).sum()), 'slots: single or head, one return': int((f['m.mars'].isin([1, 4]) & (f['m.part'] == 0)).sum()),
