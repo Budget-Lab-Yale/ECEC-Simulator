@@ -335,7 +335,8 @@ calib_care_fit_stats <- function(prep, A, const, maps) {
 
 
 
-calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 200, max_step = 2) {
+calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 200, max_step = 2,
+                                  kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Exact solve of the score equations of a set of unpenalized constants in
@@ -358,6 +359,9 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   #   - tol (dbl): convergence tolerance on max |residual| / total weight
   #   - max_iter (int): Newton iterations
   #   - max_step (dbl): largest change of any constant in one iteration
+  #   - kernels (list): calib_care_kernels() for the compiled block moments
+  #     (calib_logit_block_cpp(); same residuals and Jacobian up to
+  #     rounding), or NULL (R code)
   #
   # Returns: (list) par, resid (residual vector at par), iter, converged
   #----------------------------------------------------------------------------
@@ -367,12 +371,34 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   wtot <- sum(vapply(blocks, function(b) sum(b$wh), numeric(1)))
   if (wtot <= 0) wtot <- 1
 
+  # Compiled path: per block, the transposed utilities, the weight columns
+  # (moment weights, then the hessian weight) and the label sums, fixed
+  # across iterations
+  if (!is.null(kernels)) {
+    blocks <- lapply(blocks, function(b) {
+      if (nrow(b$Zbase) == 0) return(b)
+      b$W <- do.call(cbind, c(lapply(b$moments, function(mm) mm$w), list(b$wh)))
+      b$WPhat <- crossprod(b$Phat, b$W)
+      b$Zt <- t(b$Zbase)
+      b
+    })
+  }
+
   evaluate <- function(par, need_hess = TRUE) {
     r <- numeric(p)
     H <- matrix(0, p, p)
     for (b in blocks) {
       n <- nrow(b$Zbase)
       if (n == 0) next
+      if (!is.null(kernels)) {
+        q <- ncol(b$W)
+        km <- kernels$logit_block(b$Zt, drop(b$S %*% par), b$W, b$S, q)
+        for (m in seq_along(b$moments)) {
+          r <- r + drop(crossprod(b$moments[[m]]$S, b$WPhat[, m] - km$WP[, m]))
+        }
+        if (need_hess) H <- H + crossprod(b$S, km$WP[, q] * b$S) - km$EE
+        next
+      }
       P <- calib_softmax_rows(b$Zbase + rep(drop(b$S %*% par), each = n))$P
       D <- b$Phat - P
       for (mm in b$moments) {
@@ -455,7 +481,8 @@ calib_fixed_constants <- function(blocks, par, always_fixed, floor_value = -30) 
 
 
 
-calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_iter = 100) {
+calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_iter = 100,
+                                       kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Exact constants layer of the non-caregiver care model, nest by nest:
@@ -471,6 +498,7 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
   #   - const (list): constants layer (starting values; caregiver part kept)
   #   - maps (list): calib_cell_maps()
   #   - tol, max_iter: solver settings
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
   #
   # Returns: (list) const (updated), resid (list by nest: share residuals
   #   of delta and of theta/phi), info (data frame of iterations, floors)
@@ -520,7 +548,7 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
     }
     par0 <- c(const$delta[e, ], const$theta[e, ], const$phi[e])
     fx <- calib_fixed_constants(blocks, par0, always_fixed)
-    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter)
+    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter, kernels = kernels)
     const$delta[e, ] <- sol$par[1:nC]
     const$theta[e, ] <- sol$par[nC + 1:nT]
     const$phi[e] <- sol$par[p]
@@ -538,7 +566,8 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
 
 
 
-calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_iter = 100) {
+calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_iter = 100,
+                                            kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Constants-only care model of caregiver units (memo Part 2.8): delta^cg by
@@ -551,6 +580,7 @@ calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_
   #   - const (list): constants layer (caregiver part updated)
   #   - maps (list): calib_cell_maps()
   #   - tol, max_iter: solver settings
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
   #
   # Returns: (list) const, resid (list by w: share and tie residuals), info
   #----------------------------------------------------------------------------
@@ -592,7 +622,7 @@ calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_
     }
     par0 <- c(const$delta_cg[g, ], const$phi_cg[g])
     fx <- calib_fixed_constants(blocks, par0, always_fixed)
-    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter)
+    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter, kernels = kernels)
     const$delta_cg[g, ] <- sol$par[1:nC]
     const$phi_cg[g] <- sol$par[p]
     resid[[g]] <- list(share = if (den_child > 0) sol$resid[1:nC] / den_child else rep(0, nC),
@@ -663,7 +693,8 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   prep <- calib_care_gradient_cache(prep, maps)
   kernels <- calib_kernels_for(control)
   solve_const <- function(A, const) {
-    calib_solve_care_constants(prep, A, const, maps, control$const_tol, control$const_max_iter)
+    calib_solve_care_constants(prep, A, const, maps, control$const_tol, control$const_max_iter,
+                               kernels)
   }
   sc <- solve_const(A, const)
   const <- sc$const
@@ -773,7 +804,8 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   # Final exact constants (Step 4, care part) and caregiver-unit constants
   sc <- solve_const(A, const)
   const <- sc$const
-  cg <- calib_solve_caregiver_constants(prep, const, maps, control$const_tol, control$const_max_iter)
+  cg <- calib_solve_caregiver_constants(prep, const, maps, control$const_tol, control$const_max_iter,
+                                        kernels)
   const <- cg$const
   if (!all(sc$info$converged) || !all(cg$info$converged)) {
     warning('calib_fit_care: constants solver did not converge (see $care$solver and ',

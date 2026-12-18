@@ -161,3 +161,75 @@ NumericMatrix calib_tree_margin_cpp(IntegerMatrix feature, NumericMatrix split, 
   }
   return out;
 }
+
+
+// Moments of one block of row-wise logits (the evaluate() step of
+// calib_solve_constants()). Row i has utilities Zt[, i] + shift and
+// probabilities P_i = softmax. Returns the weighted probability sums
+// WP[j, q] = sum_i W[i, q] P_ij for every weight column q, and
+// EE = sum_i W[i, wh] E_i E_i' with E_i = S' P_i.
+//
+// Params:
+//   Zt (J x n): base utilities, transposed; shift (J): S %*% par
+//   W (n x q): weight columns (moment weights, hessian weight)
+//   S (J x p): statistics; wh (int, 1-based column of W for the hessian)
+//
+// Returns: list(WP = J x q, EE = p x p)
+// [[Rcpp::export]]
+List calib_logit_block_cpp(NumericMatrix Zt, NumericVector shift, NumericMatrix W,
+                           NumericMatrix S, int wh) {
+  const int J = Zt.nrow();
+  const int n = Zt.ncol();
+  const int q = W.ncol();
+  const int p = S.ncol();
+  const int h = wh - 1;
+  std::vector<long double> wp((size_t) J * q, 0.0L);
+  std::vector<long double> ee((size_t) p * p, 0.0L);
+  std::vector<double> P(J), E(p);
+  // Nonzero pattern of S (statistics are sparse 0/1 indicators)
+  std::vector<std::vector<int> > nzj(J);
+  std::vector<std::vector<double> > nzv(J);
+  for (int j = 0; j < J; j++) {
+    for (int k = 0; k < p; k++) {
+      if (S(j, k) != 0) { nzj[j].push_back(k); nzv[j].push_back(S(j, k)); }
+    }
+  }
+  for (int i = 0; i < n; i++) {
+    const double* zi = &Zt[(long) i * J];
+    double zmax = R_NegInf;
+    for (int j = 0; j < J; j++) {
+      const double v = zi[j] + shift[j];
+      P[j] = v;
+      if (v > zmax) zmax = v;
+    }
+    long double s = 0;
+    for (int j = 0; j < J; j++) {
+      P[j] = std::exp(P[j] - zmax);
+      s += P[j];
+    }
+    const double sd = (double) s;
+    for (int k = 0; k < p; k++) E[k] = 0;
+    for (int j = 0; j < J; j++) {
+      P[j] /= sd;
+      for (size_t t = 0; t < nzj[j].size(); t++) E[nzj[j][t]] += nzv[j][t] * P[j];
+    }
+    for (int c = 0; c < q; c++) {
+      const double w = W(i, c);
+      if (w == 0) continue;
+      long double* col = &wp[(size_t) c * J];
+      for (int j = 0; j < J; j++) col[j] += w * P[j];
+    }
+    const double wi = W(i, h);
+    if (wi != 0) {
+      for (int a = 0; a < p; a++) {
+        if (E[a] == 0) continue;
+        const double wa = wi * E[a];
+        for (int b = 0; b < p; b++) ee[(size_t) b * p + a] += wa * E[b];
+      }
+    }
+  }
+  NumericMatrix WP(J, q), EE(p, p);
+  for (size_t t = 0; t < wp.size(); t++) WP[t] = (double) wp[t];
+  for (size_t t = 0; t < ee.size(); t++) EE[t] = (double) ee[t];
+  return List::create(_["WP"] = WP, _["EE"] = EE);
+}

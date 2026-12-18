@@ -70,6 +70,11 @@ test_that('compiled pair-gradient kernel matches the R code', {
                                  control = list(compiled_kernels = TRUE))
   expect_lt(max(abs(fit_c$care$leafval - fit_r$care$leafval)), 1e-10)
   expect_lt(max(abs(fit_c$delta_emp - fit_r$delta_emp)), 1e-9)
+  for (k in c('delta', 'theta', 'phi', 'delta_cg', 'phi_cg')) {
+    ok <- abs(fit_r$constants[[k]]) < 25
+    expect_lt(max(abs(fit_c$constants[[k]] - fit_r$constants[[k]])[ok]), 1e-9)
+  }
+  expect_lt(max(unlist(fit_c$exactness)), 1e-6)
 })
 
 
