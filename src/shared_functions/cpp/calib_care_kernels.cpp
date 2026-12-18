@@ -233,3 +233,40 @@ List calib_logit_block_cpp(NumericMatrix Zt, NumericVector shift, NumericMatrix 
   for (size_t t = 0; t < ee.size(); t++) EE[t] = (double) ee[t];
   return List::create(_["WP"] = WP, _["EE"] = EE);
 }
+
+
+// One Newton step on fixed splits (calib_round_leaf_values()): per class k,
+// leaf value -eta G / (H + reg_lambda) with G, H the sums of grad and hess
+// over the rows in the leaf (accumulated in row order, as rowsum()), and the
+// margin increment of every row.
+//
+// Params:
+//   leaves (int, n x G): 0-based leaf ids of this round's trees
+//   grad, hess (n x G); n_nodes (int); eta, reg_lambda (dbl)
+//
+// Returns: list(leafval = n_nodes x G, delta = n x G)
+// [[Rcpp::export]]
+List calib_round_leaf_values_cpp(IntegerMatrix leaves, NumericMatrix grad, NumericMatrix hess,
+                                 int n_nodes, double eta, double reg_lambda) {
+  const int n = leaves.nrow();
+  const int G = leaves.ncol();
+  NumericMatrix vals(n_nodes, G), delta(n, G);
+  std::vector<double> gs(n_nodes), hs(n_nodes);
+  std::vector<int> cnt(n_nodes);
+  for (int k = 0; k < G; k++) {
+    std::fill(gs.begin(), gs.end(), 0.0);
+    std::fill(hs.begin(), hs.end(), 0.0);
+    std::fill(cnt.begin(), cnt.end(), 0);
+    for (int i = 0; i < n; i++) {
+      const int nd = leaves(i, k);
+      gs[nd] += grad(i, k);
+      hs[nd] += hess(i, k);
+      cnt[nd]++;
+    }
+    for (int nd = 0; nd < n_nodes; nd++) {
+      if (cnt[nd] > 0) vals(nd, k) = -eta * gs[nd] / (hs[nd] + reg_lambda);
+    }
+    for (int i = 0; i < n; i++) delta(i, k) = vals(leaves(i, k), k);
+  }
+  return List::create(_["leafval"] = vals, _["delta"] = delta);
+}

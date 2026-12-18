@@ -789,7 +789,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
       lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE, kernels = kernels, x_t = x32_t)
       gh <- calib_care_gradients(prep, A, const, maps, control$care_hess_factor, kernels)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess, control$care_eta,
-                                     control$care_reg_lambda)
+                                     control$care_reg_lambda, kernels)
       leafval[, trees] <- upd$leafval
       A <- A + upd$delta
       if (r %% block == 0 || r == n_rounds) {

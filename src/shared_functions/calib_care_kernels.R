@@ -3,8 +3,8 @@
 #
 # Loader of the compiled kernels of the calibration inner loop
 # (src/shared_functions/cpp/calib_care_kernels.cpp): the pair-unit care
-# gradient, tree traversal (leaf ids), tree margins, and the block moments of
-# the constants solver. The kernels are compiled
+# gradient, tree traversal (leaf ids), tree margins, the block moments of
+# the constants solver, and the leaf values of the frozen-structure replays. The kernels are compiled
 # with Rcpp::sourceCpp() the first time they are needed in an R session
 # (~10-20 s); if compilation fails (no compiler, Rcpp missing) the inner loop
 # falls back to its R code, which gives the same results up to
@@ -31,10 +31,11 @@ calib_care_kernels <- function(cpp_file = getOption('ecec_calib_kernel_file', NU
   #       working directory or up to three levels above it (tests run in
   #       tests/testthat)
   #
-  # Returns: (list) pair_gradients, tree_leaves, tree_margin, logit_block
-  #   (functions calib_pair_gradients_cpp(), calib_tree_leaves_cpp(),
-  #   calib_tree_margin_cpp(), calib_logit_block_cpp()), or NULL when the
-  #   kernels are unavailable (R fallback)
+  # Returns: (list) pair_gradients, tree_leaves, tree_margin, logit_block,
+  #   round_leaf_values (functions calib_pair_gradients_cpp(),
+  #   calib_tree_leaves_cpp(), calib_tree_margin_cpp(),
+  #   calib_logit_block_cpp(), calib_round_leaf_values_cpp()), or NULL when
+  #   the kernels are unavailable (R fallback)
   #----------------------------------------------------------------------------
 
   if (exists('kernels', envir = calib_kernel_cache, inherits = FALSE)) {
@@ -66,7 +67,8 @@ calib_care_kernels <- function(cpp_file = getOption('ecec_calib_kernel_file', NU
       kernels <- list(pair_gradients = env$calib_pair_gradients_cpp,
                       tree_leaves = env$calib_tree_leaves_cpp,
                       tree_margin = env$calib_tree_margin_cpp,
-                      logit_block = env$calib_logit_block_cpp)
+                      logit_block = env$calib_logit_block_cpp,
+                      round_leaf_values = env$calib_round_leaf_values_cpp)
     }
   }
   assign('kernels', kernels, envir = calib_kernel_cache)

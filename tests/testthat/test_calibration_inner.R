@@ -63,6 +63,13 @@ test_that('compiled pair-gradient kernel matches the R code', {
   gh_c <- calib_care_gradients(prep, A, fit$constants, maps, kernels = kernels)
   expect_lt(max(abs(gh_c$grad - gh_r$grad)), 1e-13)
   expect_lt(max(abs(gh_c$hess - gh_r$hess)), 1e-13)
+  # Leaf-value step: same sums in the same order
+  st <- fit$care$structure
+  lf <- calib_tree_leaves(st, prep$x_obs, 1:13)
+  u_r <- calib_round_leaf_values(st, lf, gh_r$grad, gh_r$hess, 0.05, 1)
+  u_c <- calib_round_leaf_values(st, lf, gh_r$grad, gh_r$hess, 0.05, 1, kernels)
+  expect_identical(u_c$leafval, u_r$leafval)
+  expect_identical(u_c$delta, u_r$delta)
   # Fits with either code agree to rounding
   fit_r <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
                                  control = list(compiled_kernels = FALSE))

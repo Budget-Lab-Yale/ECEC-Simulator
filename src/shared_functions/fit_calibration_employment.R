@@ -151,7 +151,7 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
       lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE, kernels = kernels, x_t = x32_t)
       gh <- calib_softprob_gradients(F + offset, y, wn)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess,
-                                     structure$params$eta, structure$params$reg_lambda)
+                                     structure$params$eta, structure$params$reg_lambda, kernels)
       leafval[, trees] <- upd$leafval
       F <- F + upd$delta
     }

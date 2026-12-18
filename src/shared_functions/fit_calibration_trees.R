@@ -231,7 +231,7 @@ calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6, kernels = 
 
 
 
-calib_round_leaf_values <- function(structure, leaves, grad, hess, eta, reg_lambda) {
+calib_round_leaf_values <- function(structure, leaves, grad, hess, eta, reg_lambda, kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # One Newton step on fixed splits: the leaf values of the trees of one
@@ -245,6 +245,8 @@ calib_round_leaf_values <- function(structure, leaves, grad, hess, eta, reg_lamb
   #     loss (to be minimized) at the current margins
   #   - eta (dbl): learning rate
   #   - reg_lambda (dbl): L2 penalty on leaf values
+  #   - kernels (list): calib_care_kernels() for the compiled step (same
+  #     sums in the same order), or NULL
   #
   # Returns: (list) leafval (n_nodes x n_class new leaf values for these
   #   trees) and delta (n_rows x n_class margin increments)
@@ -252,6 +254,10 @@ calib_round_leaf_values <- function(structure, leaves, grad, hess, eta, reg_lamb
 
   G <- structure$n_class
   n_nodes <- nrow(structure$feature)
+  if (!is.null(kernels)) {
+    storage.mode(leaves) <- 'integer'
+    return(kernels$round_leaf_values(leaves, grad, hess, as.integer(n_nodes), eta, reg_lambda))
+  }
   vals <- matrix(0, n_nodes, G)
   delta <- matrix(0, nrow(grad), G)
   for (k in seq_len(G)) {
