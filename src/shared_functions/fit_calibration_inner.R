@@ -86,6 +86,9 @@ calib_inner_control <- function(control = list()) {
     # (calib_care_kernels(); R code if they cannot be compiled). Same results
     # up to floating-point rounding
     compiled_kernels      = TRUE,
+    # OpenMP threads of the row-wise kernels (same results for any count).
+    # Default: the SLURM allocation's CPUs
+    kernel_threads        = calib_default_workers(),
     tv_target             = 0.01,
     tv_plateau            = 5e-4,
     plateau_rounds        = 50,

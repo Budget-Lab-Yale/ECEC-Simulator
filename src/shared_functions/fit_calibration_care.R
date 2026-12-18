@@ -205,7 +205,7 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2, kernels 
       kap <- calib_kappa_matrix(const$theta, const$phi, maps)
       gk <- kernels$pair_gradients(A[tp$b1, , drop = FALSE], A[tp$b2, , drop = FALSE], const$delta,
                                    kap, as.integer(tp$e_nc), tp$Vobs_nc_t, tp$wb_nc,
-                                   tp$lab_m1, tp$lab_m2, hess_factor)
+                                   tp$lab_m1, tp$lab_m2, hess_factor, kernels$threads %||% 1L)
       grad[tp$b1, ] <- gk$g1
       hess[tp$b1, ] <- gk$h1
       grad[tp$b2, ] <- gk$g2

@@ -63,6 +63,13 @@ test_that('compiled pair-gradient kernel matches the R code', {
   gh_c <- calib_care_gradients(prep, A, fit$constants, maps, kernels = kernels)
   expect_lt(max(abs(gh_c$grad - gh_r$grad)), 1e-13)
   expect_lt(max(abs(gh_c$hess - gh_r$hess)), 1e-13)
+  # Thread count does not change the row-wise kernels
+  k4 <- kernels
+  k4$threads <- 4L
+  gh_4 <- calib_care_gradients(prep, A, fit$constants, maps, kernels = k4)
+  expect_identical(gh_4$grad, gh_c$grad)
+  expect_identical(calib_tree_margin(fit$care$structure, fit$care$leafval, prep$x_obs, kernels = k4),
+                   calib_tree_margin(fit$care$structure, fit$care$leafval, prep$x_obs, kernels = kernels))
   # Leaf-value step: same sums in the same order
   st <- fit$care$structure
   lf <- calib_tree_leaves(st, prep$x_obs, 1:13)

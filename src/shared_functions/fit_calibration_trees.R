@@ -137,7 +137,7 @@ calib_tree_leaves <- function(structure, x, trees, x_float32 = FALSE, kernels = 
   if (!is.null(kernels)) {
     if (is.null(x_t)) x_t <- t(if (x_float32) x else calib_float32(x))
     return(kernels$tree_leaves(structure$feature, structure$split, structure$yes, structure$no,
-                               structure$missing, x_t, as.integer(trees)))
+                               structure$missing, x_t, as.integer(trees), kernels$threads %||% 1L))
   }
   if (!x_float32) x <- calib_float32(x)
   n <- nrow(x)
@@ -192,7 +192,8 @@ calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6, kernels = 
   nn <- nrow(structure$feature)
   if (!is.null(kernels)) {
     return(kernels$tree_margin(structure$feature, structure$split, structure$yes, structure$no,
-                               structure$missing, leafval, t(calib_float32(x)), as.integer(G)))
+                               structure$missing, leafval, t(calib_float32(x)), as.integer(G),
+                               kernels$threads %||% 1L))
   }
   out <- matrix(0, n, G)
   # Fast path: leaf ids of all trees from xgboost (C++), in row chunks

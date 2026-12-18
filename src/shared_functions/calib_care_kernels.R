@@ -80,14 +80,18 @@ calib_care_kernels <- function(cpp_file = getOption('ecec_calib_kernel_file', NU
 calib_kernels_for <- function(control) {
 
   #----------------------------------------------------------------------------
-  # Compiled kernels if the inner-loop control asks for them.
+  # Compiled kernels if the inner-loop control asks for them, with the
+  # thread count of the row-wise kernels (results do not depend on it).
   #
   # Params:
-  #   - control (list): inner-loop control (compiled_kernels)
+  #   - control (list): inner-loop control (compiled_kernels, kernel_threads)
   #
-  # Returns: (list) calib_care_kernels(), or NULL (R code)
+  # Returns: (list) calib_care_kernels() plus element threads (int), or
+  #   NULL (R code)
   #----------------------------------------------------------------------------
 
   if (isFALSE(control$compiled_kernels)) return(NULL)
-  calib_care_kernels()
+  kernels <- calib_care_kernels()
+  if (!is.null(kernels)) kernels$threads <- max(1L, as.integer(control$kernel_threads %||% 1L))
+  kernels
 }

@@ -4,9 +4,16 @@
 // Loaded by calib_care_kernels() through Rcpp::sourceCpp(); every kernel has
 // an R twin that is used when compilation is unavailable, and the two agree
 // to floating-point rounding (tests/testthat/test_calibration_inner.R).
+// The row-wise kernels (pair gradients, tree traversal, tree margins) run
+// their rows in nthreads OpenMP threads; every row is computed on its own,
+// so the results do not depend on the thread count.
 
+// [[Rcpp::plugins(openmp)]]
 #include <Rcpp.h>
 #include <cmath>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 using namespace Rcpp;
 
 
@@ -25,31 +32,40 @@ using namespace Rcpp;
 //   e (int, 1-based nest of each row), Vt (169 x n): V / lambda, transposed
 //     (rows contiguous)
 //   w (n): booster weights; L1, L2 (n x 13): label marginals
-//   hess_factor (dbl)
+//   hess_factor (dbl); nthreads (int)
 //
 // Returns: list(g1, h1, g2, h2), each n x 13
 // [[Rcpp::export]]
 List calib_pair_gradients_cpp(NumericMatrix A1, NumericMatrix A2, NumericMatrix delta,
                               NumericMatrix kap, IntegerVector e, NumericMatrix Vt,
                               NumericVector w, NumericMatrix L1, NumericMatrix L2,
-                              double hess_factor) {
+                              double hess_factor, int nthreads) {
   const int n = A1.nrow();
   const int nC = A1.ncol();
   const int J = nC * nC;
+  const int nk = kap.nrow();
+  const int nd = delta.nrow();
   NumericMatrix g1(n, nC), h1(n, nC), g2(n, nC), h2(n, nC);
+  const double *pA1 = A1.begin(), *pA2 = A2.begin(), *pD = delta.begin(), *pK = kap.begin(),
+               *pV = Vt.begin(), *pw = w.begin(), *pL1 = L1.begin(), *pL2 = L2.begin();
+  const int* pe = e.begin();
+  double *pg1 = g1.begin(), *ph1 = h1.begin(), *pg2 = g2.begin(), *ph2 = h2.begin();
+#pragma omp parallel num_threads(nthreads)
+  {
   std::vector<double> z(J), u1(nC), u2(nC), m1(nC), m2(nC);
+#pragma omp for schedule(static)
   for (int i = 0; i < n; i++) {
-    const int ei = e[i] - 1;
-    const double* vi = &Vt(0, i);
+    const int ei = pe[i] - 1;
+    const double* vi = pV + (long) i * J;
     for (int c = 0; c < nC; c++) {
-      u1[c] = A1(i, c) + delta(ei, c);
-      u2[c] = A2(i, c) + delta(ei, c);
+      u1[c] = pA1[i + (long) c * n] + pD[ei + c * nd];
+      u2[c] = pA2[i + (long) c * n] + pD[ei + c * nd];
     }
     double zmax = R_NegInf;
     for (int c1 = 0; c1 < nC; c1++) {
       for (int c2 = 0; c2 < nC; c2++) {
         const int j = c1 * nC + c2;
-        const double v = u1[c1] + u2[c2] + kap(ei, j) + vi[j];
+        const double v = u1[c1] + u2[c2] + pK[ei + j * nk] + vi[j];
         z[j] = v;
         if (v > zmax) zmax = v;
       }
@@ -68,13 +84,15 @@ List calib_pair_gradients_cpp(NumericMatrix A1, NumericMatrix A2, NumericMatrix 
         m2[c2] += p;
       }
     }
-    const double wi = w[i];
+    const double wi = pw[i];
     for (int c = 0; c < nC; c++) {
-      g1(i, c) = wi * (m1[c] - L1(i, c));
-      h1(i, c) = hess_factor * wi * m1[c] * (1 - m1[c]);
-      g2(i, c) = wi * (m2[c] - L2(i, c));
-      h2(i, c) = hess_factor * wi * m2[c] * (1 - m2[c]);
+      const long ic = i + (long) c * n;
+      pg1[ic] = wi * (m1[c] - pL1[ic]);
+      ph1[ic] = hess_factor * wi * m1[c] * (1 - m1[c]);
+      pg2[ic] = wi * (m2[c] - pL2[ic]);
+      ph2[ic] = hess_factor * wi * m2[c] * (1 - m2[c]);
     }
+  }
   }
   return List::create(_["g1"] = g1, _["h1"] = h1, _["g2"] = g2, _["h2"] = h2);
 }
@@ -102,27 +120,28 @@ static inline int calib_leaf_of(const int* feat, const double* split, const int*
 // Params:
 //   feature, yes, no, missing (int, n_nodes x n_trees), split (dbl): tree
 //     table; xt (p x n): float32-rounded design, transposed; trees (int,
-//     1-based)
+//     1-based); nthreads (int)
 //
 // Returns: (int matrix) n x length(trees) leaf node ids (0-based)
 // [[Rcpp::export]]
 IntegerMatrix calib_tree_leaves_cpp(IntegerMatrix feature, NumericMatrix split, IntegerMatrix yes,
                                     IntegerMatrix no, IntegerMatrix missing, NumericMatrix xt,
-                                    IntegerVector trees) {
+                                    IntegerVector trees, int nthreads) {
   const int nn = feature.nrow();
   const int n = xt.ncol();
   const int p = xt.nrow();
   const int nt = trees.size();
   IntegerMatrix out(n, nt);
-  for (int k = 0; k < nt; k++) {
-    const long off = (long) (trees[k] - 1) * nn;
-    const int* f = &feature[off];
-    const double* s = &split[off];
-    const int* y = &yes[off];
-    const int* o = &no[off];
-    const int* m = &missing[off];
-    for (int i = 0; i < n; i++) {
-      out(i, k) = calib_leaf_of(f, s, y, o, m, &xt[(long) i * p]);
+  const int *pf = feature.begin(), *py = yes.begin(), *po = no.begin(), *pm = missing.begin(),
+            *ptr = trees.begin();
+  const double *ps = split.begin(), *px = xt.begin();
+  int* pout = out.begin();
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+  for (int i = 0; i < n; i++) {
+    for (int k = 0; k < nt; k++) {
+      const long off = (long) (ptr[k] - 1) * nn;
+      pout[i + (long) k * n] = calib_leaf_of(pf + off, ps + off, py + off, po + off, pm + off,
+                                             px + (long) i * p);
     }
   }
   return out;
@@ -136,28 +155,35 @@ IntegerMatrix calib_tree_leaves_cpp(IntegerMatrix feature, NumericMatrix split, 
 // Params:
 //   feature, yes, no, missing (int), split, leafval (dbl): n_nodes x
 //     n_trees tree table and leaf values; xt (p x n): float32-rounded
-//     design, transposed; n_class (int)
+//     design, transposed; n_class (int); nthreads (int)
 //
 // Returns: (dbl matrix) n x n_class
 // [[Rcpp::export]]
 NumericMatrix calib_tree_margin_cpp(IntegerMatrix feature, NumericMatrix split, IntegerMatrix yes,
                                     IntegerMatrix no, IntegerMatrix missing, NumericMatrix leafval,
-                                    NumericMatrix xt, int n_class) {
+                                    NumericMatrix xt, int n_class, int nthreads) {
   const int nn = feature.nrow();
   const int T = feature.ncol();
   const int n = xt.ncol();
   const int p = xt.nrow();
   NumericMatrix out(n, n_class);
+  const int *pf = feature.begin(), *py = yes.begin(), *po = no.begin(), *pm = missing.begin();
+  const double *ps = split.begin(), *pl = leafval.begin(), *px = xt.begin();
+  double* pout = out.begin();
+#pragma omp parallel num_threads(nthreads)
+  {
   std::vector<long double> acc(n_class);
+#pragma omp for schedule(static)
   for (int i = 0; i < n; i++) {
-    const double* xi = &xt[(long) i * p];
+    const double* xi = px + (long) i * p;
     for (int k = 0; k < n_class; k++) acc[k] = 0;
     for (int t = 0; t < T; t++) {
       const long off = (long) t * nn;
-      const int leaf = calib_leaf_of(&feature[off], &split[off], &yes[off], &no[off], &missing[off], xi);
-      acc[t % n_class] += leafval[off + leaf];
+      const int leaf = calib_leaf_of(pf + off, ps + off, py + off, po + off, pm + off, xi);
+      acc[t % n_class] += pl[off + leaf];
     }
-    for (int k = 0; k < n_class; k++) out(i, k) = (double) acc[k];
+    for (int k = 0; k < n_class; k++) pout[i + (long) k * n] = (double) acc[k];
+  }
   }
   return out;
 }
