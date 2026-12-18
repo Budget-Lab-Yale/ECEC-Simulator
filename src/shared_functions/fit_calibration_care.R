@@ -191,8 +191,9 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2, kernels 
   #   - const (list): constants layer
   #   - maps (list): calib_cell_maps()
   #   - hess_factor (dbl): hessian multiplier
-  #   - kernels (list): calib_care_kernels() for the compiled pair kernel
-  #     (needs calib_care_gradient_cache()), or NULL for the R code
+  #   - kernels (list): calib_care_kernels() for the compiled kernels (the
+  #     pair kernel needs calib_care_gradient_cache()), or NULL for the R
+  #     code
   #
   # Returns: (list) grad, hess (n_booster_rows x 13)
   #----------------------------------------------------------------------------
@@ -201,6 +202,14 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2, kernels 
   hess <- grad
   for (tp in prep$types) {
     if (length(tp$nc) == 0) next
+    if (!tp$pair && !is.null(kernels)) {
+      gk <- kernels$child_gradients(A[tp$b1, , drop = FALSE], const$delta, as.integer(tp$e_nc),
+                                    tp$Vobs_nc, tp$wb_nc, tp$lab_nc, hess_factor,
+                                    kernels$threads %||% 1L)
+      grad[tp$b1, ] <- gk$g
+      hess[tp$b1, ] <- gk$h
+      next
+    }
     if (tp$pair && !is.null(kernels) && !is.null(tp$Vobs_nc_t)) {
       kap <- calib_kappa_matrix(const$theta, const$phi, maps)
       gk <- kernels$pair_gradients(A[tp$b1, , drop = FALSE], A[tp$b2, , drop = FALSE], const$delta,

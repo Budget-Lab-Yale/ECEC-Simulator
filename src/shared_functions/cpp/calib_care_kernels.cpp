@@ -315,3 +315,57 @@ List calib_round_leaf_values_cpp(IntegerMatrix leaves, NumericMatrix grad, Numer
   }
   return List::create(_["leafval"] = vals, _["delta"] = delta);
 }
+
+
+// Custom-objective gradient and diagonal hessian of only children (the
+// one-child branch of calib_care_gradients()): z_c = A[i, c] +
+// delta[e_i, c] + V[i, c], P = softmax(z), grad = w (P - L),
+// hess = hess_factor w P (1 - P).
+//
+// Params:
+//   A (n x 13): booster margins; delta (3 x 13); e (int, 1-based nest);
+//   V (n x 13): V / lambda; w (n); L (n x 13): labels; hess_factor (dbl);
+//   nthreads (int)
+//
+// Returns: list(g, h), each n x 13
+// [[Rcpp::export]]
+List calib_child_gradients_cpp(NumericMatrix A, NumericMatrix delta, IntegerVector e,
+                               NumericMatrix V, NumericVector w, NumericMatrix L,
+                               double hess_factor, int nthreads) {
+  const int n = A.nrow();
+  const int nC = A.ncol();
+  const int nd = delta.nrow();
+  NumericMatrix g(n, nC), h(n, nC);
+  const double *pA = A.begin(), *pD = delta.begin(), *pV = V.begin(), *pw = w.begin(),
+               *pL = L.begin();
+  const int* pe = e.begin();
+  double *pg = g.begin(), *ph = h.begin();
+#pragma omp parallel num_threads(nthreads)
+  {
+  std::vector<double> z(nC);
+#pragma omp for schedule(static)
+  for (int i = 0; i < n; i++) {
+    const int ei = pe[i] - 1;
+    double zmax = R_NegInf;
+    for (int c = 0; c < nC; c++) {
+      const long ic = i + (long) c * n;
+      z[c] = pA[ic] + pD[ei + c * nd] + pV[ic];
+      if (z[c] > zmax) zmax = z[c];
+    }
+    long double s = 0;
+    for (int c = 0; c < nC; c++) {
+      z[c] = std::exp(z[c] - zmax);
+      s += z[c];
+    }
+    const double sd = (double) s;
+    const double wi = pw[i];
+    for (int c = 0; c < nC; c++) {
+      const long ic = i + (long) c * n;
+      const double p = z[c] / sd;
+      pg[ic] = wi * (p - pL[ic]);
+      ph[ic] = hess_factor * wi * p * (1 - p);
+    }
+  }
+  }
+  return List::create(_["g"] = g, _["h"] = h);
+}
