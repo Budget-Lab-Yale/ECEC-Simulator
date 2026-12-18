@@ -326,6 +326,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         arrange(hh_id, child_id, hhm_id) %>%
         select(hh_id, child_id, hhm_id) %>%
 
+        # Respondent's unflagged spouse/partner -> second parent, as ACS
+        # family links (Harris, 2026-12-18; add_resp_partner())
+        add_resp_partner(nsece_hh) %>%
+
         # Family holds at most two parents. Child w/ 3+ flagged parents (0.4%
         # of children under 5, 2024): keep respondent + respondent's spouse/
         # partner (RSPOUSEPARTNER_LOOP) when both flagged, else two listed first
@@ -346,9 +350,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
         # Create parent IDs
         mutate(
-          parent_index = dense_rank(hhm_id)
+          parent_index  = dense_rank(hhm_id),
+          partner_added = any(added)
         ) %>%
-        select(-sp_loop) %>%
+        select(-sp_loop, -added) %>%
         pivot_wider(
           names_from   = parent_index,
           names_prefix = 'hhm_id',
@@ -476,7 +481,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           hi_num <- function(s) case_when(s == 'p1' ~ 1, s == 'p2' ~ -1, TRUE ~ 0)
 
           # Known couples, one row per couple (first child), both orientations
-          known <- filter(., !is.na(hhm_id2), resp_known, p_age1 > 0, p_age2 > 0,
+          # (added partners out -- household father/mother counts don't cover them)
+          known <- filter(., !is.na(hhm_id2), !partner_added, resp_known, p_age1 > 0, p_age2 > 0,
                           (male1 %in% 1L & has_mom %in% 1L) | (male1 %in% 0L & n_fathers %in% 1:99)) %>%
             distinct(hh_id, hhm_id1, hhm_id2, .keep_all = TRUE) %>%
             add_x() %>%
@@ -505,11 +511,22 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         mutate(
           male2 = case_when(
             is.na(hhm_id2)                     ~ NA_integer_,
+            # Added partner: opposite of respondent -- not child's parent,
+            # so MOMSCH, household mother/father counts say nothing of them
+            partner_added & !is.na(male1)      ~ 1L - male1,
             has_mom %in% 0L                    ~ 1L,
             has_mom %in% 1L & male1 == 1L      ~ 0L,
             male1 == 1L                        ~ if_else(n_mothers %in% 0, 1L, 0L),
             TRUE                               ~ if_else(n_fathers %in% 0, 0L, 1L)
-          )
+          ),
+          # Same-sex pair only where household counts can hold it: count of
+          # that sex = 1 (NUMMOTHER / NUMFATHER, any child in household) ->
+          # second parent other sex. Count >= 2 kept -- household-wide counts
+          # can't confirm a pair in blended households, only rule one out.
+          # Fallback above made 1.8% of 2024 two-parent children under 5
+          # same-sex vs 0.8% in ACS (Harris, 2026-12-18)
+          male2 = if_else(!is.na(male2) & male2 == male1 & if_else(male1 == 1L, n_fathers, n_mothers) %in% 1,
+                          1L - male1, male2)
         ) %>%
         {
           # Check vs MOMSCH: child w/ a mother in household should have a
@@ -725,15 +742,46 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           inner_join(hours_x, by = c('hh_id', 'hhm_id')) %>%
           filter(!is.na(w), w > 0)
 
-        # Recipients: zero calendar hours (record kept) and no record at all
+        # Recipients: zero calendar hours (record kept) and no record at all.
+        # No record + no D1a answer (worked NA; mostly added partners,
+        # add_resp_partner()): own adult calendar hours as reported (2024),
+        # as D1a-missing parents w/ a record keep calendar hours; else NA
+        # (Anna, 2026-12-18)
         no_record <- parent_traits %>%
           anti_join(parent_hours, by = c('hh_id', 'hhm_id')) %>%
-          inner_join(worked_last_week, by = c('hh_id', 'hhm_id'))
+          left_join(worked_last_week, by = c('hh_id', 'hhm_id'))
         if (nsece_year == 2024) {
           cal <- parent_calendar_hours(estimation_info$paths$NSECE, nsece_settings)
           no_record <- no_record %>% left_join(cal, by = c('hh_id', 'hhm_id'))
         } else {
           no_record <- no_record %>% mutate(cal_hours = NA_real_)
+        }
+
+        # Work status, no record + no D1a + no own calendar (mostly added
+        # partners): seeded draw from weighted logistic regression of D1a
+        # on non-respondent parents who answered it (fill test
+        # t_parent_worked.R, 2026-12-18: Brier 0.118 / 0.115 vs 0.831 / 0.844
+        # for hours left missing, read as 0 in 1b). Inputs only items these
+        # parents have (work_status_x()). Drawn workers -> forest hours below
+        ws_x  <- work_status_x(hours_x, pu, worked_last_week)
+        ws_tr <- ws_x %>%
+          filter(hhm_id != 1) %>%
+          inner_join(worked_last_week, by = c('hh_id', 'hhm_id')) %>%
+          filter(!is.na(w), w > 0)
+        no_record <- no_record %>%
+          mutate(worked_filled = is.na(worked) & is.na(cal_hours))
+        ws_new <- no_record %>% filter(worked_filled) %>% select(hh_id, hhm_id) %>% left_join(ws_x, by = c('hh_id', 'hhm_id'))
+        if (nrow(ws_new) > 0) {
+          p_work <- fill_logit_predict(ws_tr, as.numeric(ws_tr$worked == 1L), ws_tr$w, ws_new)
+          u      <- withr::with_seed(random_seed_base + 1214, runif(nrow(ws_new)))
+          ws_new$worked_draw <- if_else(u < p_work, 1L, 2L)
+          no_record <- no_record %>%
+            left_join(ws_new %>% select(hh_id, hhm_id, worked_draw), by = c('hh_id', 'hhm_id')) %>%
+            mutate(worked = coalesce(worked, worked_draw)) %>%
+            select(-worked_draw)
+          cat('  Work status filled (no record, D1a, calendar):', nrow(ws_new), 'parents | mean P(worked)',
+              round(mean(p_work), 3), '| drawn working', sum(ws_new$worked_draw == 1L), '| fit on', nrow(ws_tr),
+              'parents, weighted share working', round(weighted.mean(ws_tr$worked == 1L, ws_tr$w), 3), '\n')
         }
         use_cal <- no_record$worked %in% 1L & !is.na(no_record$cal_hours) & no_record$cal_hours > 0
         need <- bind_rows(
@@ -762,7 +810,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
             worked %in% 2L                    ~ 0,
             worked %in% 1L & cal_hours %in% 0 ~ fill_hours,
             worked %in% 1L & !is.na(cal_hours) ~ cal_hours,
-            worked %in% 1L                    ~ fill_hours
+            worked %in% 1L                    ~ fill_hours,
+            is.na(worked)                     ~ cal_hours
           ))
 
         cat('NSECE parents: worked last week but zero calendar hours (forest hours):',
@@ -772,6 +821,10 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         cat('  No hours record: worked last week', sum(no_record$worked %in% 1L), '(own calendar:', sum(use_cal),
             '| forest:', sum(no_record$worked %in% 1L & !use_cal), ') | did not work, zero hours:',
             sum(no_record$worked %in% 2L), '\n')
+        cat('  No hours record, no D1a answer:', sum(is.na(no_record$worked) | no_record$worked_filled), '| own calendar:',
+            sum(is.na(no_record$worked) & !is.na(no_record$cal_hours)), '(',
+            sum(is.na(no_record$worked) & no_record$cal_hours %in% 0), 'at zero hours) | work status filled:',
+            sum(no_record$worked_filled), '\n')
         cat('  Missing work hours, forest mean: filled', nrow(need), 'parents | mean filled',
             round(mean(need$fill_hours), 1), 'h (fit on', nrow(donors), 'parents, weighted mean',
             round(weighted.mean(donors$hours, donors$w), 1), 'h)\n')
@@ -1281,6 +1334,24 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
   }
   hb_hours <- fill_hb_hours(nsece_hb, hb_hours)
 
+  # 2019 centers answering "don't know" to whether families pay (FAMPAY = 3):
+  # NORC flags every age -8 ("no families pay"), which 1a reads as free. They
+  # look like paying centers (77% report tuition revenue, 26% for profit) and
+  # have no posted rate, so missing price, as 2024 already does (flag 3, as
+  # harmonize_nsece_2024_centers() sets). Crosswalk mismatch item 1. Runs
+  # before admin split -- admin centers w/ FAMPAY = 3 then stay out of every
+  # sector too (were Unpaid until Codex NSECE-03, 2026-12-18)
+  if (nsece_year == 2019) {
+    for (rate_age in c('INF', '2YR', '3YR', '4YR')) {
+      flag_col <- paste0('CB9_B1_3A_AGERATE_', rate_age, '_R')
+      dk_free  <- nsece_cb$CB9_B1_3_FAMPAY %in% 3 & nsece_cb[[flag_col]] %in% -8
+      nsece_cb[[flag_col]] <- if_else(dk_free, 3, nsece_cb[[flag_col]])
+    }
+    cat('  Centers w/ don\'t-know family pay, free flag -> missing price:',
+        sum(nsece_cb$CB9_B1_3_FAMPAY %in% 3), '| admin-data:',
+        sum(nsece_cb$CB9_B1_3_FAMPAY %in% 3 & nsece_cb$CB9_METH_DATA_SOURCE %in% 2), '\n')
+  }
+
   # Administrative-data centers (CB9_METH_DATA_SOURCE = 2: public-school
   # programs built from administrative records, 483 in 2019, 1,141 in 2024)
   # have no prices, classroom data, or workforce data -- their workforce
@@ -1295,21 +1366,6 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
   nsece_cb_admin <- nsece_cb %>% filter(CB9_METH_DATA_SOURCE %in% 2)
   nsece_cb       <- nsece_cb %>% filter(!(CB9_METH_DATA_SOURCE %in% 2))
   cat('  Administrative-data centers set aside (rejoin supply below):', nrow(nsece_cb_admin), '\n')
-
-  # 2019 centers answering "don't know" to whether families pay (FAMPAY = 3):
-  # NORC flags every age -8 ("no families pay"), which 1a reads as free. They
-  # look like paying centers (77% report tuition revenue, 26% for profit) and
-  # have no posted rate, so missing price, as 2024 already does (flag 3, as
-  # harmonize_nsece_2024_centers() sets). Crosswalk mismatch item 1.
-  if (nsece_year == 2019) {
-    for (rate_age in c('INF', '2YR', '3YR', '4YR')) {
-      flag_col <- paste0('CB9_B1_3A_AGERATE_', rate_age, '_R')
-      dk_free  <- nsece_cb$CB9_B1_3_FAMPAY %in% 3 & nsece_cb[[flag_col]] %in% -8
-      nsece_cb[[flag_col]] <- if_else(dk_free, 3, nsece_cb[[flag_col]])
-    }
-    cat('  Centers w/ don\'t-know family pay, free flag -> missing price:',
-        sum(nsece_cb$CB9_B1_3_FAMPAY %in% 3), '\n')
-  }
 
   # Weekly posted rates above $2,000 ($50/hr at 40 hours): unit errors --
   # monthly or yearly amounts entered as weekly (38 cells w/ enrollment in
@@ -3150,6 +3206,135 @@ nsece_center_cov <- function(cb) {
     fampay  = col('CB9_B1_3_FAMPAY'),
     pub     = col('CB9_METH_PUBSCHFLAG')
   )
+}
+
+
+
+add_resp_partner <- function(links, nsece_hh) {
+
+  #----------------------------------------------------------------------------
+  # Adds respondent's co-resident spouse/partner as child's second parent where
+  # respondent (member 1) is child's only flagged parent (HH9_PARCH) and the
+  # partner (HH9_RSPOUSEPARTNER_LOOP) is a roster adult not flagged for that
+  # child. NSECE flags only a child's own parents; ACS family links (IPUMS
+  # MOMLOC/POPLOC, 1b) attach a parent's spouse or partner, so unflagged
+  # partners left NSECE w/ more single-parent units than ACS (Harris,
+  # 2026-12-18). Added partner has no per-child calendar record (WST_PARCH) --
+  # missing-hours fill gives hours from D1a, own calendar, forest.
+  #
+  # Params:
+  #   - links (df): hh_id, child_id, hhm_id -- flagged parent-child links
+  #   - nsece_hh (df): NSECE household file
+  #
+  # Returns: (df) links + added rows; column `added` (lgl) marks added partners
+  #----------------------------------------------------------------------------
+
+  links <- links %>% mutate(added = FALSE)
+  if (!'HH9_RSPOUSEPARTNER_LOOP' %in% names(nsece_hh)) {
+    cat('  Respondent partner added as parent: skipped, no HH9_RSPOUSEPARTNER_LOOP\n')
+    return(links)
+  }
+
+  # Partner in roster: HH9_HHM_AGE_<partner> present, > -9 (household_members rule)
+  roster <- nsece_hh %>%
+    select(hh_id = HH9_METH_CASEID, matches('^HH9_HHM_AGE_[0-9]+$')) %>%
+    pivot_longer(-hh_id, names_to = 'hhm_id', names_prefix = 'HH9_HHM_AGE_',
+                 names_transform = as.integer, values_to = 'age') %>%
+    filter(suppressWarnings(as.numeric(age)) > -9) %>%
+    select(hh_id, hhm_id)
+  partner <- nsece_hh %>%
+    transmute(hh_id = HH9_METH_CASEID, hhm_id = as.integer(HH9_RSPOUSEPARTNER_LOOP)) %>%
+    filter(!is.na(hhm_id), hhm_id > 1) %>%
+    semi_join(roster, by = c('hh_id', 'hhm_id'))
+
+  # Children whose only flagged parent is respondent
+  resp_only <- links %>%
+    group_by(hh_id, child_id) %>%
+    filter(n() == 1, hhm_id == 1) %>%
+    ungroup() %>%
+    select(hh_id, child_id)
+  add <- resp_only %>%
+    inner_join(partner, by = 'hh_id') %>%
+    mutate(added = TRUE)
+
+  # Added partners' raw D1a codes (1 yes, 2 no, 3 DK/ref, negative = skip /
+  # not asked) -- missing D1a goes to own calendar, else stays missing
+  tb <- if (any(grepl('^HH9_D1A_WORK_[0-9]+$', names(nsece_hh)))) {
+    nsece_hh %>%
+      select(hh_id = HH9_METH_CASEID, matches('^HH9_D1A_WORK_[0-9]+$')) %>%
+      pivot_longer(-hh_id, names_to = 'hhm_id', names_prefix = 'HH9_D1A_WORK_', names_transform = as.integer,
+                   values_to = 'd1a') %>%
+      semi_join(distinct(add, hh_id, hhm_id), by = c('hh_id', 'hhm_id')) %>%
+      pull(d1a) %>%
+      table(useNA = 'ifany')
+  } else table(character(0))
+  cat('  Respondent partner added as parent:', nrow(add), 'children,', n_distinct(add$hh_id), 'households (of',
+      nrow(resp_only), 'children w/ respondent only flagged parent) | partners\' D1a codes:',
+      paste(names(tb), tb, sep = ':', collapse = ' '), '\n')
+  bind_rows(links, add) %>% arrange(hh_id, child_id, hhm_id)
+}
+
+
+
+work_status_x <- function(hours_x, pu, worked_last_week) {
+
+  #----------------------------------------------------------------------------
+  # Work-status fill inputs per parent: hours-forest inputs w/o section D
+  # (pay) or calendar (earner rank) items -- parents w/o D1a lack them -- plus
+  # other parent's D1a, added-partner flag. Same columns as fill test
+  # t_parent_worked.R.
+  #
+  # Params:
+  #   - hours_x (df): hours-forest inputs (hh_id, hhm_id, w, inputs)
+  #   - pu (df): parent units (hhm_id1, hhm_id2, partner_added)
+  #   - worked_last_week (df): hh_id, hhm_id, worked (1 yes, 2 no)
+  #
+  # Returns: (df) hh_id, hhm_id, w + WORK_STATUS_VARS
+  #----------------------------------------------------------------------------
+
+  pairs <- pu %>%
+    filter(!is.na(hhm_id2)) %>%
+    distinct(hh_id, hhm_id1, hhm_id2, .keep_all = TRUE) %>%
+    { bind_rows(transmute(., hh_id, hhm_id = hhm_id1, other = hhm_id2, added = 0),
+                transmute(., hh_id, hhm_id = hhm_id2, other = hhm_id1,
+                          added = as.numeric(coalesce(partner_added, FALSE)))) } %>%
+    distinct(hh_id, hhm_id, .keep_all = TRUE) %>%
+    left_join(worked_last_week %>% rename(other = hhm_id, o_wk = worked), by = c('hh_id', 'other')) %>%
+    transmute(hh_id, hhm_id, added, o_wk = coalesce(as.numeric(o_wk), -9))
+  hours_x %>%
+    left_join(pairs, by = c('hh_id', 'hhm_id')) %>%
+    mutate(o_wk = coalesce(o_wk, -9), added = coalesce(added, 0)) %>%
+    select(hh_id, hhm_id, w, all_of(WORK_STATUS_VARS))
+}
+WORK_STATUS_VARS <- c('care_n', 'incq_n', 'linc', 'p_age', 'age_months', 'male', 'n_parents', 'pov', 'region',
+                      'urban', 'o_wk', 'added')
+
+
+
+fill_logit_predict <- function(x_train, y_train, w_train, x_new) {
+
+  #----------------------------------------------------------------------------
+  # Weighted logistic regression (quasibinomial, weights scaled to mean 1) on
+  # WORK_STATUS_VARS -- region, urban, other parent's D1a as factors.
+  # Unpredictable row -> weighted training mean.
+  #
+  # Params:
+  #   - x_train, x_new (df): WORK_STATUS_VARS columns
+  #   - y_train (num): 0/1
+  #   - w_train (num): weights
+  #
+  # Returns: (num) P(y = 1) per row of x_new
+  #----------------------------------------------------------------------------
+
+  des <- function(x) x %>%
+    transmute(across(all_of(setdiff(WORK_STATUS_VARS, c('region', 'urban', 'o_wk')))),
+              region = factor(region, c(0, 1:4)), urban = factor(urban), o_wk = factor(o_wk, c(-9, 1, 2)))
+  dd  <- des(x_train) %>% mutate(y = y_train)
+  fit <- suppressWarnings(glm(y ~ ., data = dd, family = quasibinomial(), weights = w_train / mean(w_train)))
+  nd  <- des(x_new)
+  nd$urban <- factor(as.character(nd$urban), levels(dd$urban))
+  p <- suppressWarnings(as.numeric(predict(fit, nd, type = 'response')))
+  coalesce(p, weighted.mean(y_train, w_train))
 }
 
 

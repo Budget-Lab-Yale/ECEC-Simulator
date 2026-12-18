@@ -118,6 +118,7 @@
   \item About 4 percent of young children live with no parent, most of them with grandparents. The published model excluded those children.
   \item Each now receives a caregiver: a grandparent who reports being responsible for the child (the ACS variable GCRESPON) or, if there is none, the head of the household.
   \item The caregiver's employment is held at its observed value. Only the child's care responds to prices and policy.
+  \item The NSECE marks only a child's own parents. When the respondent is a child's only marked parent and the respondent's spouse or partner lives in the household, the partner is now the child's second parent. The ACS family links already attach a parent's spouse or partner, so the two surveys now define a parent unit the same way. The change covers 8.4 percent of children under age 5 in 2019 and 4.4 percent in 2024 (child-weighted). It lowers the share of these children with one parent from 29.4 percent to 21.1 percent in 2019 and from 25.7 percent to 21.3 percent in 2024.
 \end{itemize}
 
 \subsection{Unknown Costs}
@@ -161,6 +162,9 @@
 \begin{equation*}
   \w{home-based price} = \frac{\w{total paid for home-based care}}{\w{total hours of home-based care}}
 \end{equation*}
+\begin{itemize}
+  \item The price is what families pay, net of subsidies and payments by others, while the center prices are providers' posted rates before subsidies. Excluding arrangements with a subsidy or other payer raises the home-based price by about 4 percent. The public files do not record the amounts others pay, so the price is not adjusted.
+\end{itemize}
 
 \subsection{Administrative-Data Centers}
 
@@ -255,6 +259,8 @@
     \item If the child's mother does not live in the household, the parent is the father.
     \item If the child's mother lives in the household and the child has one parent, that parent is the mother.
     \item In two-parent couples in which neither parent answered the survey, a random forest predicts which parent is the mother.
+    \item A partner added as a second parent (see the family sample above) has the sex opposite the respondent's. The mother and father counts do not apply, because the partner is not the child's parent.
+    \item A same-sex couple stays only where the household counts allow it. When the household counts one mother (or one father), the second parent has the other sex.
   \end{itemize}
   \item The forest is estimated on couples whose sexes are known, with each couple entered in both orders. It uses the parents' ages and age gap, which parent works more hours, each parent's hours, whether each worked last week, each parent's wage, household income, and region.
   \item The more likely parent is assigned as the mother.
@@ -267,6 +273,8 @@
   \item In 2024, when either parent's weekly calendar is incomplete, the survey sets both parents' hours to missing. The published model treated those parents as not working.
   \item A parent who did no paid work in the previous week now receives 0 hours.
   \item A parent who worked and has a 2024 adult calendar receives the hours recorded on that calendar. Each gap in it is filled with the parent's usual work pattern at that time of day.
+  \item A parent with no hours record who did not answer whether they worked, mostly a partner added as a second parent, receives the hours on their own 2024 adult calendar where one exists.
+  \item Otherwise, a weighted logistic regression predicts whether that parent worked. It is estimated on parents other than the respondent who answered the question, and it uses the child's hours of care, household income and its quintile, the parent's age and sex, the child's age, the number of parents, poverty status, region, urban density, whether the other parent worked, and whether the parent is an added partner. Work is drawn from the predicted probability, and a parent drawn as working receives hours from the forest below.
   \item Any other parent who worked receives the hours predicted by a random forest estimated on parents who worked and reported hours. It uses earner rank (first or second earner), the child's hours of care, household income and its quintile, the parent's wage, age, and sex, the child's age, the number of parents, poverty status, region, and urban density.
   \item The forest has 500 trees. A group of fewer than 10 parents is not split further.
 \end{itemize}
