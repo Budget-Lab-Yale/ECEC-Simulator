@@ -10,7 +10,7 @@
 # stops growing. Test: refit with the family's own income when not working
 # and its income gain from full-time work added to Z, at several beta.
 #
-# Usage: Rscript tests/debug_calib_emp_income.R <calibration_inner_data.rds> <out_dir> [income | wage <acs_parent_units.csv>]
+# Usage: Rscript tests/debug_calib_emp_income.R <calibration_inner_data.rds> <out_dir> [income | wage <acs_parent_units.csv> | earnings <acs_parent_units.csv>]
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({library(tidyverse); library(data.table)})
@@ -32,6 +32,27 @@ add_wage <- function(data, pu_path) {
     cat(type, ': wage missing for', sum(is.na(w)), 'rows (', sum(is.na(w) & !d$caregiver), 'non-caregiver-unit)\n')
     w[is.na(w)] <- median(w, na.rm = TRUE)
     d$Z$log_wage_pc <- log(pmax(w, 1))
+    data[[type]] <- d
+  }
+  data
+}
+
+# Caregiver's potential pre-tax earnings in full-time and part-time work
+# (1b earnings1/2 by employment_choice: own wage x own past hours and weeks,
+# or the Heckman wage for parents without past-year earnings)
+add_earnings <- function(data, pu_path) {
+  pu <- fread(pu_path, select = c('hh_id', 'parent_unit_id', 'primary_caregiver',
+                                  'employment_choice', 'earnings1', 'earnings2'))
+  pu[, e_pc := fifelse(primary_caregiver == 1, earnings1, earnings2)]
+  wide <- dcast(pu, hh_id + parent_unit_id ~ employment_choice, value.var = 'e_pc', fun.aggregate = function(x) x[1])
+  for (type in names(data)) {
+    d <- data[[type]]
+    k <- match(paste(d$units$hh_id, d$units$parent_unit_id), paste(wide$hh_id, wide$parent_unit_id))
+    ft <- wide$ft[k]; pt <- wide$pt[k]
+    cat(type, ': earnings missing for', sum(is.na(ft)), 'rows\n')
+    ft[is.na(ft)] <- median(ft, na.rm = TRUE); pt[is.na(pt)] <- median(pt, na.rm = TRUE)
+    d$Z$earn_ft_k <- ft / 1000
+    d$Z$earn_pt_k <- pt / 1000
     data[[type]] <- d
   }
   data
@@ -66,7 +87,14 @@ spread <- function(fit, data) {
 
 # Third argument 'wage' (with fourth = parent units csv): potential-wage runs
 mode <- if (length(args) >= 3) args[3] else 'income'
-if (mode == 'wage') {
+if (mode == 'earnings') {
+  runs <- tribble(
+    ~label,                   ~income, ~beta,     ~rho,   ~lambda,
+    'earnings, old params',   TRUE,    2.232e-4,  0.0444, 1,
+    'earnings, beta 1e-3',    TRUE,    1e-3,      0.0444, 1
+  )
+  data_inc <- add_earnings(data, args[4])
+} else if (mode == 'wage') {
   runs <- tribble(
     ~label,               ~income, ~beta,     ~rho,   ~lambda,
     'wage, old params',   TRUE,    2.232e-4,  0.0444, 1,
