@@ -74,7 +74,7 @@ test_that('compiled pair-gradient kernel matches the R code', {
 
 
 
-test_that('employment CV in forked workers gives the serial results', {
+test_that('employment CV in worker processes gives the serial results', {
   ctl_w <- modifyList(ctl, list(max_rounds = 0))
   ctl_w$emp_grid <- ctl$emp_grid
   f1 <- fit_calibration_inner(sim$data, sim$beta, sim$rho, sim$lambda,

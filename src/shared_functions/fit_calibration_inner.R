@@ -99,7 +99,7 @@ calib_inner_control <- function(control = list()) {
     emp_folds             = 5,
     emp_max_rounds        = 2000,
     emp_early_stopping    = 50,
-    # Forked workers for the employment CV grid (one grid point each; same
+    # Worker processes for the employment CV grid (one grid point each; same
     # results as serial). Default: the SLURM allocation's CPUs
     emp_cv_workers        = calib_default_workers(),
     const_tol             = 1e-12,
