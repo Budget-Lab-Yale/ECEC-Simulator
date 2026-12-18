@@ -50,6 +50,45 @@ test_that('custom care objective: gradient and diagonal hessian match finite dif
 
 
 
+test_that('compiled pair-gradient kernel matches the R code', {
+  kernels <- calib_care_kernels()
+  skip_if(is.null(kernels), 'calibration kernels could not be compiled')
+  maps <- calib_cell_maps()
+  prep <- calib_prepare_inner_data(sim$data, calib_inner_control(ctl))
+  prep <- calib_care_gradient_cache(calib_set_V(prep, sim$beta, sim$rho, sim$lambda), maps)
+  set.seed(3)
+  A <- matrix(rnorm(nrow(prep$x_obs) * 13, sd = 0.5), ncol = 13)
+  A[, maps$po] <- 0
+  gh_r <- calib_care_gradients(prep, A, fit$constants, maps)
+  gh_c <- calib_care_gradients(prep, A, fit$constants, maps, kernels = kernels)
+  expect_lt(max(abs(gh_c$grad - gh_r$grad)), 1e-13)
+  expect_lt(max(abs(gh_c$hess - gh_r$hess)), 1e-13)
+  # Fits with either code agree to rounding
+  fit_r <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
+                                 control = list(care_kernel = 'r'))
+  fit_c <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
+                                 control = list(care_kernel = 'cpp'))
+  expect_lt(max(abs(fit_c$care$leafval - fit_r$care$leafval)), 1e-10)
+  expect_lt(max(abs(fit_c$delta_emp - fit_r$delta_emp)), 1e-9)
+})
+
+
+
+test_that('employment CV in forked workers gives the serial results', {
+  ctl_w <- modifyList(ctl, list(max_rounds = 0))
+  ctl_w$emp_grid <- ctl$emp_grid
+  f1 <- fit_calibration_inner(sim$data, sim$beta, sim$rho, sim$lambda,
+                              control = c(ctl_w[setdiff(names(ctl_w), 'emp_grid')],
+                                          list(emp_grid = ctl$emp_grid, emp_cv_workers = 1)))
+  f2 <- fit_calibration_inner(sim$data, sim$beta, sim$rho, sim$lambda,
+                              control = c(ctl_w[setdiff(names(ctl_w), 'emp_grid')],
+                                          list(emp_grid = ctl$emp_grid, emp_cv_workers = 2)))
+  expect_identical(f2$emp$cv, f1$emp$cv)
+  expect_identical(f2$emp$leafval, f1$emp$leafval)
+})
+
+
+
 test_that('Step 4 exactness: care, concordance, caregiver and employment shares match to 1e-6', {
   ex <- fit$exactness
   expect_lt(ex$care_share, 1e-6)

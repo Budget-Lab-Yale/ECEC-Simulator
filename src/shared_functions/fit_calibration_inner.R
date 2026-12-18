@@ -82,6 +82,10 @@ calib_inner_control <- function(control = list()) {
     care_colsample        = 0.8,
     care_reg_lambda       = 1,
     care_hess_factor      = 2,
+    # 'cpp': compiled pair-gradient kernel (calib_care_kernels(); falls back
+    # to R if it cannot be compiled); 'r': R code. Same results up to
+    # floating-point rounding
+    care_kernel           = 'cpp',
     tv_target             = 0.01,
     tv_plateau            = 5e-4,
     plateau_rounds        = 50,
@@ -95,6 +99,9 @@ calib_inner_control <- function(control = list()) {
     emp_folds             = 5,
     emp_max_rounds        = 2000,
     emp_early_stopping    = 50,
+    # Forked workers for the employment CV grid (one grid point each; same
+    # results as serial). Default: the SLURM allocation's CPUs
+    emp_cv_workers        = calib_default_workers(),
     const_tol             = 1e-12,
     const_max_iter        = 200,
     seed                  = 1,
@@ -109,6 +116,25 @@ calib_inner_control <- function(control = list()) {
   # Non-recursive merge (modifyList() would merge emp_grid column-wise)
   defaults[names(control)] <- control
   defaults
+}
+
+
+
+calib_default_workers <- function() {
+
+  #----------------------------------------------------------------------------
+  # Default number of parallel workers of the inner loop: option
+  # ecec_calib_workers, else the CPUs of the SLURM allocation, else 1.
+  #
+  # Params: none
+  #
+  # Returns: (int) workers
+  #----------------------------------------------------------------------------
+
+  w <- getOption('ecec_calib_workers', NA)
+  if (is.na(w)) w <- suppressWarnings(as.integer(Sys.getenv('SLURM_CPUS_PER_TASK', '1')))
+  if (is.na(w) || w < 1) w <- 1L
+  as.integer(w)
 }
 
 

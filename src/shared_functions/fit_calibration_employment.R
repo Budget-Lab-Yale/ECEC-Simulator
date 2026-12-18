@@ -80,7 +80,8 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
   #
   # New structure: household-grouped K-fold xgb.cv over control$emp_grid
   # (max_depth x min_child_weight), rounds by early stopping on the weighted
-  # held-out log-loss; refit on all rows with the best settings.
+  # held-out log-loss; refit on all rows with the best settings. The grid
+  # points run in control$emp_cv_workers forked workers (same results).
   # Frozen structure: replay the stored rounds, refitting leaf values by
   # xgboost's Newton step at the new offset.
   #
@@ -109,9 +110,10 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
     G <- tree_struct$n_class
     leafval <- matrix(0, nrow(tree_struct$feature), tree_struct$n_trees)
     F <- matrix(0, n, G)
+    x32 <- calib_float32(x_fam)
     for (r in seq_len(tree_struct$n_rounds)) {
       trees <- (r - 1L) * G + seq_len(G)
-      lf <- calib_tree_leaves(tree_struct, x_fam, trees)
+      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE)
       gh <- calib_softprob_gradients(F + offset, y, wn)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess,
                                      structure$params$eta, structure$params$reg_lambda)
@@ -142,8 +144,9 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
                       colsample_bytree = control$emp_colsample, lambda = control$emp_reg_lambda,
                       nthread = control$nthread)
   grid <- control$emp_grid
-  cv_res <- vector('list', nrow(grid))
-  for (g in seq_len(nrow(grid))) {
+  # One xgb.cv per grid point, each seeded on its own, so running them in
+  # forked workers gives the same results as running them in turn
+  cv_one <- function(g) {
     params <- c(base_params, list(max_depth = grid$max_depth[g],
                                   min_child_weight = grid$min_child_weight[g]))
     set.seed(control$seed + g)
@@ -151,10 +154,20 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
                           folds = cv_folds, early_stopping_rounds = control$emp_early_stopping,
                           verbose = 0)
     best <- max(1, cv$best_iteration)
-    cv_res[[g]] <- data.frame(max_depth = grid$max_depth[g],
-                              min_child_weight = grid$min_child_weight[g],
-                              n_rounds = best,
-                              cv_mlogloss = cv$evaluation_log$test_mlogloss_mean[best])
+    data.frame(max_depth = grid$max_depth[g], min_child_weight = grid$min_child_weight[g],
+               n_rounds = best, cv_mlogloss = cv$evaluation_log$test_mlogloss_mean[best])
+  }
+  workers <- max(1L, min(as.integer(control$emp_cv_workers), nrow(grid)))
+  if (workers > 1 && .Platform$OS.type == 'unix') {
+    cv_res <- parallel::mclapply(seq_len(nrow(grid)), cv_one, mc.cores = workers,
+                                 mc.preschedule = FALSE)
+    failed <- vapply(cv_res, function(r) inherits(r, 'try-error') || !is.data.frame(r), logical(1))
+    if (any(failed)) {
+      stop('calib_fit_employment: employment CV failed in a worker: ',
+           as.character(cv_res[[which(failed)[1]]]), ' Set control$emp_cv_workers = 1 to run serially.')
+    }
+  } else {
+    cv_res <- lapply(seq_len(nrow(grid)), cv_one)
   }
   cv_res <- do.call(rbind, cv_res)
   b <- which.min(cv_res$cv_mlogloss)

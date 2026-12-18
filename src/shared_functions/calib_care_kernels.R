@@ -1,0 +1,64 @@
+#------------------------------------------------------------------------------
+# calib_care_kernels.R
+#
+# Loader of the compiled kernels of the calibration inner loop
+# (src/shared_functions/cpp/calib_care_kernels.cpp). The kernels are compiled
+# with Rcpp::sourceCpp() the first time they are needed in an R session
+# (~10-20 s); if compilation fails (no compiler, Rcpp missing) the inner loop
+# falls back to its R code, which gives the same results up to
+# floating-point rounding but is several times slower.
+#
+# Called from: fit_calibration_care.R (calib_care_gradients())
+#------------------------------------------------------------------------------
+
+
+
+calib_kernel_cache <- new.env()
+
+
+
+calib_care_kernels <- function(cpp_file = getOption('ecec_calib_kernel_file', NULL)) {
+
+  #----------------------------------------------------------------------------
+  # Compiled kernels, compiled once per session.
+  #
+  # Params:
+  #   - cpp_file (chr): kernel source; NULL = option ecec_calib_kernel_file,
+  #       else src/shared_functions/cpp/calib_care_kernels.cpp found from the
+  #       working directory or up to three levels above it (tests run in
+  #       tests/testthat)
+  #
+  # Returns: (list) pair_gradients (function, calib_pair_gradients_cpp()),
+  #   or NULL when the kernels are unavailable (R fallback)
+  #----------------------------------------------------------------------------
+
+  if (exists('kernels', envir = calib_kernel_cache, inherits = FALSE)) {
+    return(get('kernels', envir = calib_kernel_cache))
+  }
+  kernels <- NULL
+  if (is.null(cpp_file)) {
+    rel <- file.path('src', 'shared_functions', 'cpp', 'calib_care_kernels.cpp')
+    cand <- file.path(c('.', '..', file.path('..', '..'), file.path('..', '..', '..')), rel)
+    cpp_file <- c(cand[file.exists(cand)], rel)[1]
+  }
+  if (!file.exists(cpp_file)) {
+    warning('calib_care_kernels: ', cpp_file, ' not found (run from the repo root); ',
+            'using the slower R code.')
+  } else if (!requireNamespace('Rcpp', quietly = TRUE)) {
+    warning('calib_care_kernels: package Rcpp not installed; using the slower R code.')
+  } else {
+    cat('  Compiling calibration kernels (', cpp_file, ')\n', sep = '')
+    env <- new.env()
+    ok <- tryCatch({
+      Rcpp::sourceCpp(cpp_file, env = env, rebuild = FALSE)
+      TRUE
+    }, error = function(e) {
+      warning('calib_care_kernels: compilation failed (', conditionMessage(e),
+              '); using the slower R code.')
+      FALSE
+    })
+    if (ok) kernels <- list(pair_gradients = env$calib_pair_gradients_cpp)
+  }
+  assign('kernels', kernels, envir = calib_kernel_cache)
+  kernels
+}

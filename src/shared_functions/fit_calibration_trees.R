@@ -113,7 +113,7 @@ calib_extract_trees <- function(booster, feature_names, n_class) {
 
 
 
-calib_tree_leaves <- function(structure, x, trees) {
+calib_tree_leaves <- function(structure, x, trees, x_float32 = FALSE) {
 
   #----------------------------------------------------------------------------
   # Leaf node of every row in the given trees (xgboost's rule: go to 'yes'
@@ -124,11 +124,13 @@ calib_tree_leaves <- function(structure, x, trees) {
   #   - structure (list): tree table from calib_extract_trees()
   #   - x (dbl matrix): design matrix with structure$feature_names columns
   #   - trees (int vec): 1-based tree indices
+  #   - x_float32 (lgl): x is already rounded by calib_float32() (callers
+  #     that traverse the same x many times round it once)
   #
   # Returns: (int matrix) n_rows x length(trees) leaf node ids (0-based)
   #----------------------------------------------------------------------------
 
-  x <- calib_float32(x)
+  if (!x_float32) x <- calib_float32(x)
   n <- nrow(x)
   nt <- length(trees)
   nn <- nrow(structure$feature)
@@ -197,10 +199,11 @@ calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6) {
   }
 
   chunk_rounds <- max(1L, as.integer(max_cells %/% (as.numeric(n) * G)))
+  x <- calib_float32(x)
   for (r0 in seq(1L, structure$n_rounds, by = chunk_rounds)) {
     r1 <- min(structure$n_rounds, r0 + chunk_rounds - 1L)
     trees <- ((r0 - 1L) * G + 1L):(r1 * G)
-    lf <- calib_tree_leaves(structure, x, trees)
+    lf <- calib_tree_leaves(structure, x, trees, x_float32 = TRUE)
     vals <- matrix(leafval[rep((trees - 1L) * nn, each = n) + as.vector(lf) + 1L], n, length(trees))
     cls <- (trees - 1L) %% G + 1L
     for (k in seq_len(G)) {

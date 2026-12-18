@@ -167,7 +167,7 @@ calib_care_obs_z <- function(tp, A, const, maps) {
 
 
 
-calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
+calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2, kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Custom multiclass objective of Step 1: gradient and diagonal hessian of
@@ -184,11 +184,15 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
   # the reference class: gradient and hessian 0.
   #
   # Params:
-  #   - prep (list): prepared data (calib_prepare_inner_data()) with V parts
+  #   - prep (list): prepared data (calib_prepare_inner_data()) with V parts;
+  #     the pair label marginals and transposed V of
+  #     calib_care_gradient_cache() are used when present
   #   - A (dbl matrix): n_booster_rows x 13 booster margins
   #   - const (list): constants layer
   #   - maps (list): calib_cell_maps()
   #   - hess_factor (dbl): hessian multiplier
+  #   - kernels (list): calib_care_kernels() for the compiled pair kernel
+  #     (needs calib_care_gradient_cache()), or NULL for the R code
   #
   # Returns: (list) grad, hess (n_booster_rows x 13)
   #----------------------------------------------------------------------------
@@ -197,6 +201,17 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
   hess <- grad
   for (tp in prep$types) {
     if (length(tp$nc) == 0) next
+    if (tp$pair && !is.null(kernels) && !is.null(tp$Vobs_nc_t)) {
+      kap <- calib_kappa_matrix(const$theta, const$phi, maps)
+      gk <- kernels$pair_gradients(A[tp$b1, , drop = FALSE], A[tp$b2, , drop = FALSE], const$delta,
+                                   kap, as.integer(tp$e_nc), tp$Vobs_nc_t, tp$wb_nc,
+                                   tp$lab_m1, tp$lab_m2, hess_factor)
+      grad[tp$b1, ] <- gk$g1
+      hess[tp$b1, ] <- gk$h1
+      grad[tp$b2, ] <- gk$g2
+      hess[tp$b2, ] <- gk$h2
+      next
+    }
     sm <- calib_softmax_rows(calib_care_obs_z(tp, A, const, maps))
     if (!tp$pair) {
       grad[tp$b1, ] <- tp$wb_nc * (sm$P - tp$lab_nc)
@@ -205,8 +220,9 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
       for (k in 1:2) {
         M <- if (k == 1) maps$M1 else maps$M2
         rows <- if (k == 1) tp$b1 else tp$b2
+        Lk <- (if (k == 1) tp$lab_m1 else tp$lab_m2) %||% (tp$lab_nc %*% M)
         Pk <- sm$P %*% M
-        grad[rows, ] <- tp$wb_nc * (Pk - tp$lab_nc %*% M)
+        grad[rows, ] <- tp$wb_nc * (Pk - Lk)
         hess[rows, ] <- hess_factor * tp$wb_nc * Pk * (1 - Pk)
       }
     }
@@ -214,6 +230,34 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
   grad[, maps$po] <- 0
   hess[, maps$po] <- 0
   list(grad = grad, hess = hess)
+}
+
+
+
+calib_care_gradient_cache <- function(prep, maps) {
+
+  #----------------------------------------------------------------------------
+  # Quantities of the care gradient that are fixed within one inner fit:
+  # the pair units' label marginals by child (lab_nc %*% M1, M2) and V /
+  # lambda at the observed nest transposed (rows contiguous, for the
+  # compiled kernel).
+  #
+  # Params:
+  #   - prep (list): prepared data with V parts (calib_set_V())
+  #   - maps (list): calib_cell_maps()
+  #
+  # Returns: (list) prep with lab_m1, lab_m2, Vobs_nc_t on every pair type
+  #----------------------------------------------------------------------------
+
+  for (nm in names(prep$types)) {
+    tp <- prep$types[[nm]]
+    if (!tp$pair || length(tp$nc) == 0 || is.null(tp$lab_nc)) next
+    tp$lab_m1 <- tp$lab_nc %*% maps$M1
+    tp$lab_m2 <- tp$lab_nc %*% maps$M2
+    tp$Vobs_nc_t <- t(tp$Vobs_nc)
+    prep$types[[nm]] <- tp
+  }
+  prep
 }
 
 
@@ -616,6 +660,8 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   nB <- nrow(prep$x_obs)
   A <- matrix(0, nB, maps$n_class)
   const <- calib_empty_constants(maps)
+  prep <- calib_care_gradient_cache(prep, maps)
+  kernels <- if (identical(control$care_kernel, 'cpp')) calib_care_kernels() else NULL
   solve_const <- function(A, const) {
     calib_solve_care_constants(prep, A, const, maps, control$const_tol, control$const_max_iter)
   }
@@ -647,7 +693,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     env$A <- A
     obj <- function(preds, dtrain) {
       Am <- matrix(preds, ncol = maps$n_class, byrow = TRUE)
-      gh <- calib_care_gradients(prep, Am, env$const, maps, control$care_hess_factor)
+      gh <- calib_care_gradients(prep, Am, env$const, maps, control$care_hess_factor, kernels)
       list(grad = as.vector(t(gh$grad)), hess = as.vector(t(gh$hess)))
     }
     block_cb <- function(env_xgb = parent.frame(), finalize = FALSE) {
@@ -703,10 +749,13 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     n_rounds <- tree_struct$n_rounds
     G <- tree_struct$n_class
     leafval <- matrix(0, nrow(tree_struct$feature), tree_struct$n_trees)
+    # Features rounded to float32 once (calib_tree_leaves() would round them
+    # in every round)
+    x32 <- calib_float32(prep$x_obs)
     for (r in seq_len(n_rounds)) {
       trees <- (r - 1L) * G + seq_len(G)
-      lf <- calib_tree_leaves(tree_struct, prep$x_obs, trees)
-      gh <- calib_care_gradients(prep, A, const, maps, control$care_hess_factor)
+      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE)
+      gh <- calib_care_gradients(prep, A, const, maps, control$care_hess_factor, kernels)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess, control$care_eta,
                                      control$care_reg_lambda)
       leafval[, trees] <- upd$leafval
