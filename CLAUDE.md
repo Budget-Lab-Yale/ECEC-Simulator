@@ -145,7 +145,7 @@ Policies are pluggable R functions. See existing files for full signatures:
 
 ## Testing
 
-- This branch has no unit test suite. The `tests/` folder exists only on the old `state-inputs` branch.
+- `tests/` holds one synthetic test, `tests/sampled_tax_shells.R` (since 8db1caa). It checks that a sampled ACS run reuses the full run's tax states. Run it locally with `Rscript tests/sampled_tax_shells.R` from the project root. It needs no real data.
 - Check a code change with the 1% test below. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
 - After the run, check the logs for errors, solver convergence, the tax-input check, and the tax-shell check.
 - A change to the tax-shell build or to the credit functions (`calc_ctc.R`, `calc_eitc.R`, `calc_cdctc.R`, `stack_credits.R`) also needs the parity checks in `src/tax_shells/README.md`.
@@ -174,7 +174,7 @@ Rscript src/main.R -r policy_bc_smoke -A 202601151200 --sim-sample 1
 ```
 This runs the full policy_bc_smoke runscript with 1% of the ACS sample for fast verification.
 
-`-a 1` does not work for this: the tax shells hold taxes for one 100% ACS interface, and a run on any other interface stops with an error. A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
+`-a 1` also works (since 8db1caa): the tax shells hold taxes for one 100% ACS interface, and a 1% ACS run reuses that interface's work choices and tax states for its sampled parent units. A run on any other 100% interface stops with an error. A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
 
 ### Debugging Equilibrium Issues
 - Check `models/equilibrium/` output for solver diagnostics

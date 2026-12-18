@@ -55,14 +55,13 @@
 \begin{itemize}
   \item A \emph{tax unit} is the group of people who file one tax return. \emph{Adjusted gross income} (AGI) is the income reported on that return before deductions.
   \item The published model obtained tax units and AGI from the Census Bureau and IPUMS, which have not released them for 2024.
-  \item Both years now use John Iselin's Affordability-Index files, which construct a tax return for every ACS household by matching it to returns in the Internal Revenue Service's Public Use File (PUF). We use the most recent version (as of 12/9, V10).
-  \item V10 adds two filing rules. A married couple who live together may file two separate returns. A married person whose spouse lives elsewhere may file a joint return with that spouse.
+  \item Both years now use John Iselin's Affordability-Index files, which construct a tax return for every ACS household by matching it to returns in the Internal Revenue Service's Public Use File (PUF). We use the most recent version (as of 12/12, R1). R1 is V10 with one change: a unit that reports retirement income draws only donors with a pension or an IRA distribution.
+  \item V10 added two filing rules. A married couple who live together may file two separate returns. A married person whose spouse lives elsewhere may file a joint return with that spouse.
   \item Each tax unit now takes the filing status of its return in these files (previously ACS marital status). A unit with no return keeps the rule based on marital status.
-  \item The model keeps a married couple who file separately in one tax unit and adds the AGI of their two returns. The couple takes tax rates from joint returns of similar AGI and cannot claim the child and dependent care tax credit (CDCTC), as under the law.
-  \item The files also let a married couple who live together file two unmarried returns, one as single and one as single or head of household (about 6 percent of these couples). The model keeps such a couple in one tax unit, adds the AGI of their two returns, and treats the unit as a joint filer. A single or head-of-household status would match the income of two people to tax returns of one.
-  \item The tax returns that give tax rates no longer include separate returns. No unit in the model is a separate filer, so these returns could only be matched to single parents, who would then lose the earned income tax credit in their tax rates.
+  \item The model keeps a married couple who file separately in one tax unit and adds the AGI of their two returns. Taxes are computed on each of the two returns, and the couple cannot claim the child and dependent care tax credit (CDCTC), as under the law.
+  \item The files also let a married couple who live together file two unmarried returns, one as single and one as single or head of household (about 6 percent of these couples). The model keeps such a couple in one tax unit, adds the AGI of their two returns, and records the unit as a joint filer. Taxes are computed on each of the two returns, with their own filing statuses.
   \item Each model run checks that the tax files still come from his most recent run. The run stops if any of his files has changed since the tax files were built.
-  \item The files contain five \emph{implicates}, five equally likely random draws of each household's return. We use the first, which keeps each family's AGI and tax rates on the same return.
+  \item The files contain five \emph{implicates}, five equally likely random draws of each household's return. We use the first, which keeps each family's AGI and taxes on the same return.
 \end{itemize}
 
 \section{Data Processing Updates}
@@ -322,7 +321,7 @@
     \item the moved children match, on average in each $z$, the 2024 children whom C17 reclassified.
   \end{itemize}
   \item A \emph{priority draw} then selects the children. Each child receives a random number $u$ between 0 and 1 (seed 76). Children are ordered by $-\ln(u)/p$, so a child with a higher probability tends to come earlier.
-  \item We take children in that order until center use rises by exactly the factor.
+  \item We take children in that order until the moved weight reaches the target. The child whose weight would cross the target is moved with a probability equal to the share of its weight still needed. The moved weight therefore equals the target on average and misses it by less than one child's weight. The draw keeps the match in each $z$ only approximately.
   \item The selected children's type 5 arrangements become type 4 and are priced like any other center arrangement.
 \end{itemize}
 
