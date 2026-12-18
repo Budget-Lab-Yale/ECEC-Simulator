@@ -65,9 +65,9 @@ test_that('compiled pair-gradient kernel matches the R code', {
   expect_lt(max(abs(gh_c$hess - gh_r$hess)), 1e-13)
   # Fits with either code agree to rounding
   fit_r <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
-                                 control = list(care_kernel = 'r'))
+                                 control = list(compiled_kernels = FALSE))
   fit_c <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
-                                 control = list(care_kernel = 'cpp'))
+                                 control = list(compiled_kernels = TRUE))
   expect_lt(max(abs(fit_c$care$leafval - fit_r$care$leafval)), 1e-10)
   expect_lt(max(abs(fit_c$delta_emp - fit_r$delta_emp)), 1e-9)
 })
@@ -213,4 +213,17 @@ test_that('tree tables reproduce xgboost leaf assignment and margins', {
   expect_equal(calib_tree_margin(st, fit$care$leafval, x), m_r, tolerance = 1e-12)
   expect_lt(max(abs(m_r - predict(bst, xgboost::xgb.DMatrix(x), outputmargin = TRUE, reshape = TRUE))),
             1e-5)
+  # Compiled traversal: same leaf ids, same margins as the predleaf path
+  kernels <- calib_care_kernels()
+  skip_if(is.null(kernels), 'calibration kernels could not be compiled')
+  x[sample(nrow(x), 20), 'pc_age'] <- NA
+  expect_identical(calib_tree_leaves(st, x, c(1, 5, 40), kernels = kernels),
+                   calib_tree_leaves(st, x, c(1, 5, 40)))
+  expect_lt(max(abs(calib_tree_margin(st, fit$care$leafval, x, kernels = kernels) -
+                      calib_tree_margin(st, fit$care$leafval, x))), 1e-13)
+  st_e <- fit$emp$structure
+  xe <- calib_build_design(do.call(rbind, lapply(sim$data, function(d) d$Z)), fit$emp$design$features,
+                           fit$emp$design)$x
+  expect_lt(max(abs(calib_tree_margin(st_e, fit$emp$leafval, xe, kernels = kernels) -
+                      calib_tree_margin(st_e, fit$emp$leafval, xe))), 1e-13)
 })

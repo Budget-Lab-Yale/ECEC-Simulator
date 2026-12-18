@@ -111,9 +111,11 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
     leafval <- matrix(0, nrow(tree_struct$feature), tree_struct$n_trees)
     F <- matrix(0, n, G)
     x32 <- calib_float32(x_fam)
+    kernels <- calib_kernels_for(control)
+    x32_t <- if (!is.null(kernels)) t(x32) else NULL
     for (r in seq_len(tree_struct$n_rounds)) {
       trees <- (r - 1L) * G + seq_len(G)
-      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE)
+      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE, kernels = kernels, x_t = x32_t)
       gh <- calib_softprob_gradients(F + offset, y, wn)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess,
                                      structure$params$eta, structure$params$reg_lambda)
@@ -176,7 +178,7 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
   set.seed(control$seed)
   bst <- xgboost::xgb.train(params = params, data = dall, nrounds = cv_res$n_rounds[b], verbose = 0)
   tr <- calib_extract_trees(bst, colnames(x_fam), 3)
-  F <- calib_tree_margin(tr$structure, tr$leafval, x_fam)
+  F <- calib_tree_margin(tr$structure, tr$leafval, x_fam, kernels = calib_kernels_for(control))
   gap <- max(abs(F + offset - predict(bst, dall, outputmargin = TRUE, reshape = TRUE)))
   if (gap > 1e-3) {
     warning('calib_fit_employment: tree-table margins differ from xgboost predictions by ',

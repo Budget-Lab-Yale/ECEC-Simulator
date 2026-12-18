@@ -661,7 +661,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   A <- matrix(0, nB, maps$n_class)
   const <- calib_empty_constants(maps)
   prep <- calib_care_gradient_cache(prep, maps)
-  kernels <- if (identical(control$care_kernel, 'cpp')) calib_care_kernels() else NULL
+  kernels <- calib_kernels_for(control)
   solve_const <- function(A, const) {
     calib_solve_care_constants(prep, A, const, maps, control$const_tol, control$const_max_iter)
   }
@@ -733,7 +733,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     tr <- calib_extract_trees(bst, colnames(prep$x_obs), maps$n_class)
     tree_struct <- tr$structure
     leafval <- tr$leafval
-    A_tab <- calib_tree_margin(tree_struct, leafval, prep$x_obs)
+    A_tab <- calib_tree_margin(tree_struct, leafval, prep$x_obs, kernels = kernels)
     gap <- max(abs(A_tab - A))
     if (gap > 1e-3) {
       warning('calib_fit_care: tree-table margins differ from xgboost predictions by ', signif(gap, 3),
@@ -752,9 +752,10 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     # Features rounded to float32 once (calib_tree_leaves() would round them
     # in every round)
     x32 <- calib_float32(prep$x_obs)
+    x32_t <- if (!is.null(kernels)) t(x32) else NULL
     for (r in seq_len(n_rounds)) {
       trees <- (r - 1L) * G + seq_len(G)
-      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE)
+      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE, kernels = kernels, x_t = x32_t)
       gh <- calib_care_gradients(prep, A, const, maps, control$care_hess_factor, kernels)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess, control$care_eta,
                                      control$care_reg_lambda)

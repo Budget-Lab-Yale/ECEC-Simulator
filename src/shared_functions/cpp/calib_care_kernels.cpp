@@ -78,3 +78,86 @@ List calib_pair_gradients_cpp(NumericMatrix A1, NumericMatrix A2, NumericMatrix 
   }
   return List::create(_["g1"] = g1, _["h1"] = h1, _["g2"] = g2, _["h2"] = h2);
 }
+
+
+// Leaf node of one row in one tree of a tree table (calib_extract_trees()):
+// xgboost's rule, 'yes' when x < split, 'missing' when x is NA, else 'no'.
+// x and split are float32-rounded doubles, so the comparison equals
+// xgboost's float32 comparison.
+static inline int calib_leaf_of(const int* feat, const double* split, const int* yes,
+                                const int* no, const int* miss, const double* xi) {
+  int node = 0;
+  while (feat[node] > 0) {
+    const double xv = xi[feat[node] - 1];
+    if (std::isnan(xv)) node = miss[node];
+    else if (xv < split[node]) node = yes[node];
+    else node = no[node];
+  }
+  return node;
+}
+
+
+// Leaf ids of every row in the given trees (calib_tree_leaves()).
+//
+// Params:
+//   feature, yes, no, missing (int, n_nodes x n_trees), split (dbl): tree
+//     table; xt (p x n): float32-rounded design, transposed; trees (int,
+//     1-based)
+//
+// Returns: (int matrix) n x length(trees) leaf node ids (0-based)
+// [[Rcpp::export]]
+IntegerMatrix calib_tree_leaves_cpp(IntegerMatrix feature, NumericMatrix split, IntegerMatrix yes,
+                                    IntegerMatrix no, IntegerMatrix missing, NumericMatrix xt,
+                                    IntegerVector trees) {
+  const int nn = feature.nrow();
+  const int n = xt.ncol();
+  const int p = xt.nrow();
+  const int nt = trees.size();
+  IntegerMatrix out(n, nt);
+  for (int k = 0; k < nt; k++) {
+    const long off = (long) (trees[k] - 1) * nn;
+    const int* f = &feature[off];
+    const double* s = &split[off];
+    const int* y = &yes[off];
+    const int* o = &no[off];
+    const int* m = &missing[off];
+    for (int i = 0; i < n; i++) {
+      out(i, k) = calib_leaf_of(f, s, y, o, m, &xt[(long) i * p]);
+    }
+  }
+  return out;
+}
+
+
+// Booster margin by class (calib_tree_margin()): the sum over the trees of
+// each class of the row's leaf value, accumulated in tree order in long
+// double (as R's rowSums()).
+//
+// Params:
+//   feature, yes, no, missing (int), split, leafval (dbl): n_nodes x
+//     n_trees tree table and leaf values; xt (p x n): float32-rounded
+//     design, transposed; n_class (int)
+//
+// Returns: (dbl matrix) n x n_class
+// [[Rcpp::export]]
+NumericMatrix calib_tree_margin_cpp(IntegerMatrix feature, NumericMatrix split, IntegerMatrix yes,
+                                    IntegerMatrix no, IntegerMatrix missing, NumericMatrix leafval,
+                                    NumericMatrix xt, int n_class) {
+  const int nn = feature.nrow();
+  const int T = feature.ncol();
+  const int n = xt.ncol();
+  const int p = xt.nrow();
+  NumericMatrix out(n, n_class);
+  std::vector<long double> acc(n_class);
+  for (int i = 0; i < n; i++) {
+    const double* xi = &xt[(long) i * p];
+    for (int k = 0; k < n_class; k++) acc[k] = 0;
+    for (int t = 0; t < T; t++) {
+      const long off = (long) t * nn;
+      const int leaf = calib_leaf_of(&feature[off], &split[off], &yes[off], &no[off], &missing[off], xi);
+      acc[t % n_class] += leafval[off + leaf];
+    }
+    for (int k = 0; k < n_class; k++) out(i, k) = (double) acc[k];
+  }
+  return out;
+}

@@ -82,10 +82,10 @@ calib_inner_control <- function(control = list()) {
     care_colsample        = 0.8,
     care_reg_lambda       = 1,
     care_hess_factor      = 2,
-    # 'cpp': compiled pair-gradient kernel (calib_care_kernels(); falls back
-    # to R if it cannot be compiled); 'r': R code. Same results up to
-    # floating-point rounding
-    care_kernel           = 'cpp',
+    # Compiled kernels for the pair care gradient and the tree traversals
+    # (calib_care_kernels(); R code if they cannot be compiled). Same results
+    # up to floating-point rounding
+    compiled_kernels      = TRUE,
     tv_target             = 0.01,
     tv_plateau            = 5e-4,
     plateau_rounds        = 50,
@@ -421,7 +421,7 @@ calib_set_V <- function(prep, beta, rho, lambda, NI = NULL) {
 
 
 
-calib_care_margins_all <- function(structure, leafval, prep) {
+calib_care_margins_all <- function(structure, leafval, prep, kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Booster margins a(X, e) of every child at every nest e (Step 2 input).
@@ -431,6 +431,7 @@ calib_care_margins_all <- function(structure, leafval, prep) {
   #   - structure (list): care tree table, or NULL (constants-only model)
   #   - leafval (dbl matrix): care leaf values
   #   - prep (list): prepared data
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
   #
   # Returns: (list) by type: A1, A2 (lists of three n x 13 matrices by nest;
   #   A2 NULL for c1)
@@ -443,7 +444,7 @@ calib_care_margins_all <- function(structure, leafval, prep) {
         if (!is.null(structure) && length(tp$nc) > 0) {
           x <- calib_build_design(calib_with_emp(as.data.frame(X)[tp$nc, , drop = FALSE], e),
                                   prep$care_features, prep$care_design)$x
-          A[tp$nc, ] <- calib_tree_margin(structure, leafval, x)
+          A[tp$nc, ] <- calib_tree_margin(structure, leafval, x, kernels = kernels)
         }
         A
       })
@@ -495,7 +496,7 @@ calib_care_utility <- function(tp, mg, const, lambda, maps) {
 
 
 
-calib_emp_alpha_rows <- function(emp, delta_emp, prep, emp_design) {
+calib_emp_alpha_rows <- function(emp, delta_emp, prep, emp_design, kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Employment preferences a_e = alpha^E_e(Z) + delta^E_{g,e} on every unit
@@ -506,6 +507,7 @@ calib_emp_alpha_rows <- function(emp, delta_emp, prep, emp_design) {
   #   - delta_emp (dbl matrix): group x 3 constants
   #   - prep (list): prepared data
   #   - emp_design (list): stored employment design
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
   #
   # Returns: (list) by type, n x 3 matrices (columns none, pt, ft)
   #----------------------------------------------------------------------------
@@ -516,7 +518,7 @@ calib_emp_alpha_rows <- function(emp, delta_emp, prep, emp_design) {
     if (length(nc) == 0) return(a)
     if (!is.null(emp$structure)) {
       x <- calib_build_design(tp$Z[nc, , drop = FALSE], prep$emp_features, emp_design)$x
-      F <- calib_tree_margin(emp$structure, emp$leafval, x)
+      F <- calib_tree_margin(emp$structure, emp$leafval, x, kernels = kernels)
       a[nc, ] <- F - F[, 1]
     }
     g <- tp$group[nc]
@@ -581,7 +583,7 @@ fit_calibration_inner <- function(data, beta, rho, lambda, structure = NULL, con
   t_care <- as.numeric(difftime(Sys.time(), t1, units = 'secs'))
 
   #--- Step 2: inclusive values at every nest
-  margins <- calib_care_margins_all(care$structure, care$leafval, prep)
+  margins <- calib_care_margins_all(care$structure, care$leafval, prep, calib_kernels_for(control))
   fam <- calib_family_rows(prep)
   offset <- list()
   for (nm in names(prep$types)) {
@@ -678,9 +680,11 @@ predict_calibration_inner <- function(fit, data, NI = NULL, margins = NULL) {
                                    build_care_design = FALSE)
   prep <- calib_set_V(prep, fit$beta, fit$rho, fit$lambda, NI)
   if (is.null(margins)) {
-    margins <- calib_care_margins_all(fit$care$structure, fit$care$leafval, prep)
+    margins <- calib_care_margins_all(fit$care$structure, fit$care$leafval, prep,
+                                      calib_kernels_for(fit$control))
   }
-  a_rows <- calib_emp_alpha_rows(fit$emp, fit$delta_emp, prep, fit$emp$design)
+  a_rows <- calib_emp_alpha_rows(fit$emp, fit$delta_emp, prep, fit$emp$design,
+                                 calib_kernels_for(fit$control))
 
   out <- list()
   for (nm in names(prep$types)) {

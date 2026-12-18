@@ -2,13 +2,15 @@
 # calib_care_kernels.R
 #
 # Loader of the compiled kernels of the calibration inner loop
-# (src/shared_functions/cpp/calib_care_kernels.cpp). The kernels are compiled
+# (src/shared_functions/cpp/calib_care_kernels.cpp): the pair-unit care
+# gradient, tree traversal (leaf ids) and tree margins. The kernels are compiled
 # with Rcpp::sourceCpp() the first time they are needed in an R session
 # (~10-20 s); if compilation fails (no compiler, Rcpp missing) the inner loop
 # falls back to its R code, which gives the same results up to
 # floating-point rounding but is several times slower.
 #
-# Called from: fit_calibration_care.R (calib_care_gradients())
+# Called from: fit_calibration_care.R, fit_calibration_employment.R,
+#   fit_calibration_inner.R, fit_calibration_trees.R
 #------------------------------------------------------------------------------
 
 
@@ -28,8 +30,10 @@ calib_care_kernels <- function(cpp_file = getOption('ecec_calib_kernel_file', NU
   #       working directory or up to three levels above it (tests run in
   #       tests/testthat)
   #
-  # Returns: (list) pair_gradients (function, calib_pair_gradients_cpp()),
-  #   or NULL when the kernels are unavailable (R fallback)
+  # Returns: (list) pair_gradients, tree_leaves, tree_margin (functions
+  #   calib_pair_gradients_cpp(), calib_tree_leaves_cpp(),
+  #   calib_tree_margin_cpp()), or NULL when the kernels are unavailable (R
+  #   fallback)
   #----------------------------------------------------------------------------
 
   if (exists('kernels', envir = calib_kernel_cache, inherits = FALSE)) {
@@ -57,8 +61,29 @@ calib_care_kernels <- function(cpp_file = getOption('ecec_calib_kernel_file', NU
               '); using the slower R code.')
       FALSE
     })
-    if (ok) kernels <- list(pair_gradients = env$calib_pair_gradients_cpp)
+    if (ok) {
+      kernels <- list(pair_gradients = env$calib_pair_gradients_cpp,
+                      tree_leaves = env$calib_tree_leaves_cpp,
+                      tree_margin = env$calib_tree_margin_cpp)
+    }
   }
   assign('kernels', kernels, envir = calib_kernel_cache)
   kernels
+}
+
+
+
+calib_kernels_for <- function(control) {
+
+  #----------------------------------------------------------------------------
+  # Compiled kernels if the inner-loop control asks for them.
+  #
+  # Params:
+  #   - control (list): inner-loop control (compiled_kernels)
+  #
+  # Returns: (list) calib_care_kernels(), or NULL (R code)
+  #----------------------------------------------------------------------------
+
+  if (isFALSE(control$compiled_kernels)) return(NULL)
+  calib_care_kernels()
 }

@@ -113,7 +113,7 @@ calib_extract_trees <- function(booster, feature_names, n_class) {
 
 
 
-calib_tree_leaves <- function(structure, x, trees, x_float32 = FALSE) {
+calib_tree_leaves <- function(structure, x, trees, x_float32 = FALSE, kernels = NULL, x_t = NULL) {
 
   #----------------------------------------------------------------------------
   # Leaf node of every row in the given trees (xgboost's rule: go to 'yes'
@@ -126,10 +126,19 @@ calib_tree_leaves <- function(structure, x, trees, x_float32 = FALSE) {
   #   - trees (int vec): 1-based tree indices
   #   - x_float32 (lgl): x is already rounded by calib_float32() (callers
   #     that traverse the same x many times round it once)
+  #   - kernels (list): calib_care_kernels() for the compiled traversal, or
+  #     NULL (R code; same leaf ids)
+  #   - x_t (dbl matrix): t(calib_float32(x)), optional, for the compiled
+  #     traversal (callers that traverse the same x many times)
   #
   # Returns: (int matrix) n_rows x length(trees) leaf node ids (0-based)
   #----------------------------------------------------------------------------
 
+  if (!is.null(kernels)) {
+    if (is.null(x_t)) x_t <- t(if (x_float32) x else calib_float32(x))
+    return(kernels$tree_leaves(structure$feature, structure$split, structure$yes, structure$no,
+                               structure$missing, x_t, as.integer(trees)))
+  }
   if (!x_float32) x <- calib_float32(x)
   n <- nrow(x)
   nt <- length(trees)
@@ -156,7 +165,7 @@ calib_tree_leaves <- function(structure, x, trees, x_float32 = FALSE) {
 
 
 
-calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6) {
+calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6, kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Sum of leaf values by class (the booster margin without base score or
@@ -170,6 +179,9 @@ calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6) {
   #   - leafval (dbl matrix): leaf values (n_nodes x n_trees)
   #   - x (dbl matrix): design matrix
   #   - max_cells (dbl): rows x trees traversed per chunk (memory bound)
+  #   - kernels (list): calib_care_kernels() for the compiled traversal
+  #     (same leaf ids; sums in the same order and precision as the
+  #     predleaf path), or NULL
   #
   # Returns: (dbl matrix) n_rows x n_class margins
   #----------------------------------------------------------------------------
@@ -178,6 +190,10 @@ calib_tree_margin <- function(structure, leafval, x, max_cells = 4e6) {
   G <- structure$n_class
   n <- nrow(x)
   nn <- nrow(structure$feature)
+  if (!is.null(kernels)) {
+    return(kernels$tree_margin(structure$feature, structure$split, structure$yes, structure$no,
+                               structure$missing, leafval, t(calib_float32(x)), as.integer(G)))
+  }
   out <- matrix(0, n, G)
   # Fast path: leaf ids of all trees from xgboost (C++), in row chunks
   if (!is.null(structure$booster_raw)) {
