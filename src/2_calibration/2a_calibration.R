@@ -1633,7 +1633,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       ),
       data_only             = exists('calib_data_only') && isTRUE(calib_data_only),
       max_evals             = if (exists('calib_max_evals') && !is.null(calib_max_evals)) calib_max_evals else 60,
-      fixed_lambda          = if (exists('calib_lambda')) calib_lambda else NULL
+      fixed_lambda          = if (exists('calib_lambda')) calib_lambda else NULL,
+      use_grid              = exists('calib_grid') && isTRUE(calib_grid)
     )
     cat('Calibration complete!\n')
     return(invisible(NULL))

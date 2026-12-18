@@ -114,7 +114,9 @@ calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
 
 
 calibrate_outer <- function(data, targets, start, control = list(), max_evals = 60,
-                            fixed_lambda = NULL) {
+                            fixed_lambda = NULL, stop_tol = CALIB_OUTER_STOP_TOL,
+                            stall_window = CALIB_OUTER_STALL_WINDOW,
+                            stall_rel = CALIB_OUTER_STALL_REL) {
 
   #----------------------------------------------------------------------------
   # Finds (beta, rho, lambda) whose inner-loop fit hits the three targets.
@@ -132,6 +134,11 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
   #       at the cap the best point so far is used
   #   - fixed_lambda (dbl): hold lambda at this value and search beta and rho
   #       only (NULL = search lambda too)
+  #   - stop_tol (dbl): stop once the squared relative target error is below
+  #       this (3e-4: every target within about 1%)
+  #   - stall_window (int), stall_rel (dbl): stop when the best error has
+  #       improved by less than stall_rel (relative) over the last
+  #       stall_window evaluations (targets not jointly reachable)
   #
   # Returns: (list) par (beta, rho, lambda), fit (re-selected at par),
   #   elasticities (at par), reference (fit at start), trace (df)
@@ -154,12 +161,16 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
 
   trace <- list()
   best <- list(err = Inf, x = from_par(start))
+  best_hist <- numeric(0)   # best error after each evaluation
+  stop_search <- function(reason) {
+    stop(structure(class = c('calib_outer_stop', 'error', 'condition'),
+                   list(message = reason, call = NULL)))
+  }
   objective <- function(x) {
     # Stop at the evaluation cap (optim's maxit counts Nelder-Mead
     # iterations, each of which can take several evaluations)
     if (length(trace) >= max_evals) {
-      stop(structure(class = c('calib_eval_cap', 'error', 'condition'),
-                     list(message = 'evaluation cap', call = NULL)))
+      stop_search(paste('cap of', max_evals, 'evaluations'))
     }
     p <- to_par(x)
     f <- fit_calibration_inner(data, p[['beta']], p[['rho']], p[['lambda']], structure = ref, control = control)
@@ -171,14 +182,27 @@ calibrate_outer <- function(data, targets, start, control = list(), max_evals = 
                 length(trace), p[['beta']], p[['rho']], p[['lambda']],
                 got[1], got[2], got[3], err))
     if (is.finite(err) && err < best$err) best <<- list(err = err, x = x)
+    best_hist <<- c(best_hist, best$err)
+
+    # Early stops: targets hit, or no real progress over the last window
+    n <- length(best_hist)
+    if (best$err < stop_tol) {
+      stop_search(sprintf('targets within tolerance (err %.2e < %.1e)', best$err, stop_tol))
+    }
+    if (n > stall_window && is.finite(best_hist[n - stall_window]) &&
+        (best_hist[n - stall_window] - best_hist[n]) < stall_rel * best_hist[n - stall_window]) {
+      stop_search(sprintf('stalled (best err improved < %.1f%% over %d evaluations)',
+                          100 * stall_rel, stall_window))
+    }
     if (!is.finite(err)) 1e6 else err
   }
   opt <- tryCatch(
     optim(from_par(start), objective, method = 'Nelder-Mead',
           control = list(maxit = 10 * max_evals, reltol = 1e-6)),
-    calib_eval_cap = function(e) {
-      cat('Outer loop: stopped at the cap of', max_evals, 'evaluations; using the best point\n')
-      list(par = best$x, value = best$err, convergence = 1L, message = 'evaluation cap')
+    calib_outer_stop = function(e) {
+      cat('Outer loop: stopped,', conditionMessage(e), '; using the best point (err',
+          signif(best$err, 3), ')\n')
+      list(par = best$x, value = best$err, convergence = 1L, message = conditionMessage(e))
     }
   )
   par <- to_par(opt$par)

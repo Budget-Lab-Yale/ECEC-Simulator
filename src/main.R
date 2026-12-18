@@ -61,7 +61,8 @@ if (interactive()) {
   calib_emp_target         <- NULL  # Redesign target (b) (NULL = default)
   calib_hours_target       <- NULL  # Redesign target (c) (NULL = default)
   calib_lambda             <- NULL  # Fix lambda (NULL = estimate)
-  calib_start              <- NULL  # Reference point c(beta = , rho = , lambda = ) (NULL = grid)
+  calib_start              <- NULL  # Reference point c(beta = , rho = , lambda = ) (NULL = CALIB_DEFAULT_START)
+  calib_grid               <- F     # Pick the reference point from a coarse grid instead
   calib_max_evals          <- NULL  # Outer-loop evaluations (NULL = 60)
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory

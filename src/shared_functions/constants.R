@@ -213,6 +213,22 @@ SHARE_FLOOR <- 1e-12
 # discussion). The Budget Lab literature review's median was -0.468
 DEFAULT_CARE_ELASTICITY_TARGET <- -1.3
 
+# Redesigned calibration, outer loop (calibrate_outer()). Stop once every
+# target is within about 1% (squared relative error summed over the three
+# targets below 3e-4), or when the best error improves by less than 0.5% over
+# 10 evaluations (targets not jointly reachable; Dec 17 trace: stops at
+# evaluation 43, err 0.463 vs 0.462 after 52). Speed audit option A
+CALIB_OUTER_STOP_TOL     <- 3e-4
+CALIB_OUTER_STALL_WINDOW <- 10L
+CALIB_OUTER_STALL_REL    <- 0.005
+
+# Default reference point (beta, rho, lambda) of the outer loop, used instead
+# of the coarse start grid (speed audit option C; --calib-grid restores the
+# grid, --calib-start overrides). Near where target (a) of about -1.0 to -1.3
+# sits at lambda near 1 (Dec 17-18 diagnostics); update to the last
+# production solution after each calibration
+CALIB_DEFAULT_START <- c(beta = 3e-4, rho = 0.06, lambda = 0.9)
+
 # Care cost employment elasticity target for demand calibration
 # Measures employment response to childcare cost changes
 # Alpha-based CRRA utility model: V = beta * u(NI) where NI = Y - C

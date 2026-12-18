@@ -17,7 +17,7 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
                                      supply_prices, other_paid_base_price, policies, calib_year,
                                      output_dir, data_dir, start = NULL, targets = NULL,
                                      control = list(), max_evals = 60, b_rounds = 1,
-                                     data_only = FALSE, fixed_lambda = NULL) {
+                                     data_only = FALSE, fixed_lambda = NULL, use_grid = FALSE) {
 
   #----------------------------------------------------------------------------
   # Runs the redesigned calibration and writes its outputs.
@@ -35,7 +35,7 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   #   - output_dir (chr): estimation output folder (demand params, model)
   #   - data_dir (chr): estimation data folder (diagnostics)
   #   - start (num vec): named beta, rho, lambda reference point; NULL =
-  #       pick from a coarse constants-only grid
+  #       CALIB_DEFAULT_START (or the coarse grid when use_grid)
   #   - targets (num vec): named center_participation (or center_hours, the
   #       hours option of target (a)), employment_cost, hours_income, in
   #       that order; NULL = defaults from constants.R
@@ -45,6 +45,8 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
   #   - data_only (logical): save the inner-loop data and stop (diagnostics,
   #       e.g. tests/debug_calib_target_b.R)
   #   - fixed_lambda (dbl): hold lambda fixed (NULL = estimate it)
+  #   - use_grid (logical): with start NULL, pick the reference point from a
+  #       coarse constants-only grid instead of CALIB_DEFAULT_START
   #
   # Returns: (list) outer-loop result (invisible)
   #----------------------------------------------------------------------------
@@ -114,7 +116,12 @@ run_calibration_redesign <- function(processed_acs, tax_shells, tax_shell_id, pr
     return(invisible(NULL))
   }
 
-  # Reference point: coarse constants-only grid when none is given
+  # Reference point: given, the default, or a coarse constants-only grid
+  if (is.null(start) && !use_grid) {
+    start <- CALIB_DEFAULT_START
+    if (!is.null(fixed_lambda)) start[['lambda']] <- fixed_lambda
+    cat('Calibration redesign: default reference point (CALIB_DEFAULT_START)\n')
+  }
   if (is.null(start)) {
     cat('Calibration redesign: choosing a reference point (constants-only fits)\n')
     grid <- expand.grid(beta = c(1e-4, 1e-3, 1e-2, 1e-1), rho = c(0.05, 0.1),

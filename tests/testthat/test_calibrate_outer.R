@@ -85,3 +85,25 @@ test_that('redesign targets: defaults and validation', {
   expect_error(build_redesign_targets(care_measure = 'slots'), 'participation or hours')
   expect_error(build_redesign_targets(emp_target = 0), 'nonzero')
 })
+
+
+
+test_that('outer loop stops early on tolerance and on stall', {
+  sim <- sim_calibration_population(seed = 23, n1 = 200, n_m2 = 60, n_m3 = 6, n_m4 = 2)
+  data <- add_outer_extras(sim$data)
+  ctl <- list(max_rounds = 10, care_subsample = 1, care_colsample = 1, emp_max_rounds = 30,
+              emp_early_stopping = 10, verbose = FALSE)
+  tg <- build_redesign_targets()
+  st <- c(beta = sim$beta, rho = sim$rho, lambda = sim$lambda)
+  # Any error is below this tolerance: stops after the first evaluation
+  out_tol <- calibrate_outer(data, tg, st, control = ctl, max_evals = 20, stop_tol = 1e9)
+  expect_equal(nrow(out_tol$trace), 1)
+  expect_match(out_tol$optim$message, 'tolerance')
+  # Window of 2 and a 100% improvement requirement: stops at evaluation 3
+  out_stall <- calibrate_outer(data, tg, st, control = ctl, max_evals = 20, stop_tol = 0,
+                               stall_window = 2, stall_rel = 1)
+  expect_equal(nrow(out_stall$trace), 3)
+  expect_match(out_stall$optim$message, 'stalled')
+  expect_equal(unname(out_stall$par[['beta']]),
+               unname(out_stall$trace$beta[which.min(out_stall$trace$err)]))
+})

@@ -39,7 +39,8 @@ parse_args <- function() {
   calib_emp_target        <- NULL  # Redesign target (b) value (NULL = DEFAULT_CARE_COST_ELASTICITY_TARGET)
   calib_hours_target      <- NULL  # Redesign target (c) value (NULL = DEFAULT_INCOME_ELASTICITY_TARGET)
   calib_lambda            <- NULL  # Redesign: fix lambda (NULL = estimate)
-  calib_start             <- NULL  # Redesign: reference point c(beta, rho, lambda) (NULL = grid)
+  calib_start             <- NULL  # Redesign: reference point c(beta, rho, lambda) (NULL = CALIB_DEFAULT_START)
+  calib_grid              <- FALSE # Redesign: pick the reference point from a coarse grid
   calib_max_evals         <- NULL  # Redesign: outer-loop evaluations (NULL = 60)
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
@@ -134,6 +135,9 @@ parse_args <- function() {
       calib_start <- as.numeric(strsplit(consume_arg('--calib-start'), ',')[[1]])
       if (length(calib_start) != 3 || anyNA(calib_start)) stop('Error: --calib-start must be beta,rho,lambda')
       names(calib_start) <- c('beta', 'rho', 'lambda')
+    } else if (arg == '--calib-grid') {
+      calib_grid <- TRUE
+      i <- i + 1
     } else if (arg == '--calib-max-evals') {
       calib_max_evals <- as.integer(consume_arg('--calib-max-evals'))
       if (is.na(calib_max_evals) || calib_max_evals < 1) stop('Error: --calib-max-evals must be a positive integer')
@@ -259,6 +263,7 @@ parse_args <- function() {
     calib_hours_target      = calib_hours_target,
     calib_lambda            = calib_lambda,
     calib_start             = calib_start,
+    calib_grid              = calib_grid,
     calib_max_evals         = calib_max_evals,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
@@ -325,7 +330,8 @@ print_usage <- function() {
   cat('  --calib-emp-target <x>      Redesign target (b), employment w.r.t. care cost (default -0.15)\n')
   cat('  --calib-hours-target <x>    Redesign target (c), hours w.r.t. income (default -0.05)\n')
   cat('  --calib-lambda <x>          Redesign: fix the nest parameter lambda in (0, 1]\n')
-  cat('  --calib-start <b,r,l>       Redesign: reference point beta,rho,lambda (default: grid)\n')
+  cat('  --calib-start <b,r,l>       Redesign: reference point beta,rho,lambda (default: CALIB_DEFAULT_START)\n')
+  cat('  --calib-grid                Redesign: pick the reference point from a coarse grid instead\n')
   cat('  --calib-max-evals <n>       Redesign: outer-loop evaluations (default 60)\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
