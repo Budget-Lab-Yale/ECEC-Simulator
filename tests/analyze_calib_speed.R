@@ -10,6 +10,7 @@
 # Usage (compute node / sbatch):
 #   Rscript tests/analyze_calib_speed.R <calibration_inner_data_<year>.rds> <out_dir> \
 #     <mode: ref | frozen | both> <tag> [nthread] [ref_fit.rds]
+# (mode ref saves the reference fit as <out_dir>/ref_fit_<tag>.rds)
 # The reference point is beta 1.39e-4, rho 0.108, lambda 0.83; the frozen
 # evaluation is at beta 1.5e-4, rho 0.10, lambda 0.80.
 #------------------------------------------------------------------------------
@@ -76,10 +77,10 @@ if (mode %in% c('ref', 'both')) {
   })
   print(ref$timing)
   el_ref <- profile_block('ref_elasticities', function() calib_elasticities(ref, data, margins = ref$margins))
-  saveRDS(ref, file.path(out_dir, 'ref_fit.rds'))
+  saveRDS(ref, file.path(out_dir, paste0('ref_fit_', tag, '.rds')))
   saveRDS(el_ref[c('center_participation', 'center_hours', 'employment_cost', 'hours_income', 'levels')],
           file.path(out_dir, paste0('ref_elasticities_', tag, '.rds')))
-  ref_path <- file.path(out_dir, 'ref_fit.rds')
+  ref_path <- file.path(out_dir, paste0('ref_fit_', tag, '.rds'))
 }
 
 if (mode %in% c('frozen', 'both')) {
