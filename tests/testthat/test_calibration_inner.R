@@ -85,10 +85,12 @@ test_that('compiled pair-gradient kernel matches the R code', {
   sh <- drop(Sm %*% rnorm(ncol(Sm)))
   P <- calib_softmax_rows(Z + rep(sh, each = 50))$P
   for (ez in c(TRUE, FALSE)) {
-    km <- kernels$logit_block(t(Z), t(exp(Z - matrixStats::rowMaxs(Z))), sh, W, Sm, 2L, ez)
+    km <- kernels$logit_block(t(Z), t(exp(Z - matrixStats::rowMaxs(Z))), sh, W, Sm, 2L, ez, 1L)
     expect_lt(max(abs(km$WP - crossprod(P, W))), 1e-12)
     E <- P %*% Sm
     expect_lt(max(abs(km$EE - crossprod(E, W[, 2] * E))), 1e-12)
+    km3 <- kernels$logit_block(t(Z), t(exp(Z - matrixStats::rowMaxs(Z))), sh, W, Sm, 2L, ez, 3L)
+    expect_identical(km3, km)
   }
   # Fits with either code agree to rounding
   fit_r <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,

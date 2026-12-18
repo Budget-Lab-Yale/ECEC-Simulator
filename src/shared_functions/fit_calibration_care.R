@@ -406,7 +406,7 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
         q <- ncol(b$W)
         shift <- drop(b$S %*% par)
         use_ez <- is.finite(b$zspread) && b$zspread + diff(range(shift)) < 600
-        km <- kernels$logit_block(b$Zt, b$EZt, shift, b$W, b$S, q, use_ez)
+        km <- kernels$logit_block(b$Zt, b$EZt, shift, b$W, b$S, q, use_ez, kernels$threads %||% 1L)
         for (m in seq_along(b$moments)) {
           r <- r + drop(crossprod(b$moments[[m]]$S, b$WPhat[, m] - km$WP[, m]))
         }

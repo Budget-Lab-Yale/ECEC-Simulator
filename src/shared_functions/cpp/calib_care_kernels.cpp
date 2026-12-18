@@ -4,9 +4,10 @@
 // Loaded by calib_care_kernels() through Rcpp::sourceCpp(); every kernel has
 // an R twin that is used when compilation is unavailable, and the two agree
 // to floating-point rounding (tests/testthat/test_calibration_inner.R).
-// The row-wise kernels (pair gradients, tree traversal, tree margins) run
-// their rows in nthreads OpenMP threads; every row is computed on its own,
-// so the results do not depend on the thread count.
+// The row-wise kernels (care gradients, tree traversal, tree margins, block
+// moments of the constants solver) run in nthreads OpenMP threads; rows are
+// computed on their own and block sums are taken over a fixed set of row
+// chunks, so the results do not depend on the thread count.
 
 // [[Rcpp::plugins(openmp)]]
 #include <Rcpp.h>
@@ -206,20 +207,18 @@ NumericMatrix calib_tree_margin_cpp(IntegerMatrix feature, NumericMatrix split, 
 //     max); shift (J): S %*% par
 //   W (n x q): weight columns (moment weights, hessian weight)
 //   S (J x p): statistics; wh (int, 1-based column of W for the hessian)
-//   use_ez (lgl): use EZt (see above)
+//   use_ez (lgl): use EZt (see above); nthreads (int)
 //
 // Returns: list(WP = J x q, EE = p x p)
 // [[Rcpp::export]]
 List calib_logit_block_cpp(NumericMatrix Zt, NumericMatrix EZt, NumericVector shift,
-                           NumericMatrix W, NumericMatrix S, int wh, bool use_ez) {
+                           NumericMatrix W, NumericMatrix S, int wh, bool use_ez, int nthreads) {
   const int J = Zt.nrow();
   const int n = Zt.ncol();
   const int q = W.ncol();
   const int p = S.ncol();
   const int h = wh - 1;
-  std::vector<double> wp((size_t) J * q, 0.0);
-  std::vector<double> ee((size_t) p * p, 0.0);
-  std::vector<double> P(J), E(p), es(J);
+  std::vector<double> es(J);
   double smax = R_NegInf;
   for (int j = 0; j < J; j++) if (shift[j] > smax) smax = shift[j];
   for (int j = 0; j < J; j++) es[j] = std::exp(shift[j] - smax);
@@ -231,51 +230,72 @@ List calib_logit_block_cpp(NumericMatrix Zt, NumericMatrix EZt, NumericVector sh
       if (S(j, k) != 0) { nzj[j].push_back(k); nzv[j].push_back(S(j, k)); }
     }
   }
-  for (int i = 0; i < n; i++) {
-    double s = 0;
-    if (use_ez) {
-      const double* ezi = &EZt[(long) i * J];
-      for (int j = 0; j < J; j++) {
-        P[j] = ezi[j] * es[j];
-        s += P[j];
+  // Rows in a fixed number of chunks, each summed on its own and then added
+  // in chunk order: the result does not depend on the thread count
+  const int nchunk = std::max(1, std::min(64, n));
+  std::vector<double> wp_c((size_t) nchunk * J * q, 0.0);
+  std::vector<double> ee_c((size_t) nchunk * p * p, 0.0);
+  const double *pZ = Zt.begin(), *pEZ = EZt.begin(), *pW = W.begin(), *psh = shift.begin();
+#pragma omp parallel num_threads(nthreads)
+  {
+  std::vector<double> P(J), E(p);
+#pragma omp for schedule(dynamic)
+  for (int c = 0; c < nchunk; c++) {
+    const int i0 = (int) ((long) n * c / nchunk);
+    const int i1 = (int) ((long) n * (c + 1) / nchunk);
+    double* wp = &wp_c[(size_t) c * J * q];
+    double* ee = &ee_c[(size_t) c * p * p];
+    for (int i = i0; i < i1; i++) {
+      double s = 0;
+      if (use_ez) {
+        const double* ezi = pEZ + (long) i * J;
+        for (int j = 0; j < J; j++) {
+          P[j] = ezi[j] * es[j];
+          s += P[j];
+        }
       }
-    }
-    if (!use_ez || !(s > 0) || !std::isfinite(s)) {
-      const double* zi = &Zt[(long) i * J];
-      double zmax = R_NegInf;
-      for (int j = 0; j < J; j++) {
-        P[j] = zi[j] + shift[j];
-        if (P[j] > zmax) zmax = P[j];
+      if (!use_ez || !(s > 0) || !std::isfinite(s)) {
+        const double* zi = pZ + (long) i * J;
+        double zmax = R_NegInf;
+        for (int j = 0; j < J; j++) {
+          P[j] = zi[j] + psh[j];
+          if (P[j] > zmax) zmax = P[j];
+        }
+        s = 0;
+        for (int j = 0; j < J; j++) {
+          P[j] = std::exp(P[j] - zmax);
+          s += P[j];
+        }
       }
-      s = 0;
+      for (int k = 0; k < p; k++) E[k] = 0;
       for (int j = 0; j < J; j++) {
-        P[j] = std::exp(P[j] - zmax);
-        s += P[j];
+        P[j] /= s;
+        for (size_t t = 0; t < nzj[j].size(); t++) E[nzj[j][t]] += nzv[j][t] * P[j];
       }
-    }
-    for (int k = 0; k < p; k++) E[k] = 0;
-    for (int j = 0; j < J; j++) {
-      P[j] /= s;
-      for (size_t t = 0; t < nzj[j].size(); t++) E[nzj[j][t]] += nzv[j][t] * P[j];
-    }
-    for (int c = 0; c < q; c++) {
-      const double w = W(i, c);
-      if (w == 0) continue;
-      double* col = &wp[(size_t) c * J];
-      for (int j = 0; j < J; j++) col[j] += w * P[j];
-    }
-    const double wi = W(i, h);
-    if (wi != 0) {
-      for (int a = 0; a < p; a++) {
-        if (E[a] == 0) continue;
-        const double wa = wi * E[a];
-        for (int b = 0; b < p; b++) ee[(size_t) b * p + a] += wa * E[b];
+      for (int cc = 0; cc < q; cc++) {
+        const double w = pW[i + (long) cc * n];
+        if (w == 0) continue;
+        double* col = wp + (size_t) cc * J;
+        for (int j = 0; j < J; j++) col[j] += w * P[j];
+      }
+      const double wi = pW[i + (long) h * n];
+      if (wi != 0) {
+        for (int a2 = 0; a2 < p; a2++) {
+          if (E[a2] == 0) continue;
+          const double wa = wi * E[a2];
+          for (int b2 = 0; b2 < p; b2++) ee[(size_t) b2 * p + a2] += wa * E[b2];
+        }
       }
     }
   }
+  }
   NumericMatrix WP(J, q), EE(p, p);
-  std::copy(wp.begin(), wp.end(), WP.begin());
-  std::copy(ee.begin(), ee.end(), EE.begin());
+  for (int c = 0; c < nchunk; c++) {
+    const double* wp = &wp_c[(size_t) c * J * q];
+    const double* ee = &ee_c[(size_t) c * p * p];
+    for (long t = 0; t < (long) J * q; t++) WP[t] += wp[t];
+    for (long t = 0; t < (long) p * p; t++) EE[t] += ee[t];
+  }
   return List::create(_["WP"] = WP, _["EE"] = EE);
 }
 
