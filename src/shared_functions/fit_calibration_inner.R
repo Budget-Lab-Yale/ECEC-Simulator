@@ -234,7 +234,7 @@ calib_with_emp <- function(X, e) {
 
 
 calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_design = NULL,
-                                     require_labels = TRUE) {
+                                     require_labels = TRUE, build_care_design = TRUE) {
 
   #----------------------------------------------------------------------------
   # Validate the inner-loop input and build the index structures: per type,
@@ -249,9 +249,11 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
   #   - care_design, emp_design (list): stored designs (prediction and
   #     frozen refits) or NULL (training)
   #   - require_labels (lgl): labels and care weights required (fitting)
+  #   - build_care_design (lgl): build x_obs (fitting only; prediction
+  #     builds its designs per nest in calib_care_margins_all())
   #
   # Returns: (list) types (by type), x_obs (care design at the observed
-  #   nest), care_design, care_features, emp_features
+  #   nest; NULL when not built), care_design, care_features, emp_features
   #----------------------------------------------------------------------------
 
   states <- c('none', 'pt', 'ft')
@@ -290,8 +292,10 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
 
     # Family-level fields must be constant within a real family
     for (fld in list(list('e_obs', e_obs), list('caregiver', cg), list('group', group))) {
-      nd <- tapply(fld[[2]], fam, function(v) length(unique(v)))
-      if (any(nd > 1)) {
+      # A family with two distinct values appears twice among the distinct
+      # (family, value) pairs
+      fv <- !duplicated(paste(fam, fld[[2]], sep = '\r'))
+      if (anyDuplicated(fam[fv]) > 0) {
         stop('calib_prepare_inner_data: ', nm, '$', fld[[1]], ' varies within a real family.')
       }
     }
@@ -334,9 +338,11 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
     b1 <- offset + seq_len(n_nc)
     b2 <- if (pair) offset + n_nc + seq_len(n_nc) else NULL
     offset <- offset + n_nc * nch
-    frames[[length(frames) + 1]] <- calib_with_emp(as.data.frame(X1)[nc, , drop = FALSE], e_obs[nc])
-    if (pair) {
-      frames[[length(frames) + 1]] <- calib_with_emp(as.data.frame(X2)[nc, , drop = FALSE], e_obs[nc])
+    if (build_care_design) {
+      frames[[length(frames) + 1]] <- calib_with_emp(as.data.frame(X1)[nc, , drop = FALSE], e_obs[nc])
+      if (pair) {
+        frames[[length(frames) + 1]] <- calib_with_emp(as.data.frame(X2)[nc, , drop = FALSE], e_obs[nc])
+      }
     }
     wb_raw[[nm]] <- rep(w_care[nc], nch)
 
@@ -365,7 +371,7 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
   emp_features <- emp_design$features %||% control$emp_features %||% names(types[[1]]$Z)
 
   x_obs <- NULL
-  if (offset > 0) {
+  if (offset > 0 && build_care_design) {
     bd <- calib_build_design(do.call(rbind, frames), care_features, care_design)
     x_obs <- bd$x
     care_design <- bd$design
@@ -668,7 +674,8 @@ predict_calibration_inner <- function(fit, data, NI = NULL, margins = NULL) {
 
   maps <- calib_cell_maps()
   prep <- calib_prepare_inner_data(data, fit$control, care_design = fit$care$design,
-                                   emp_design = fit$emp$design, require_labels = FALSE)
+                                   emp_design = fit$emp$design, require_labels = FALSE,
+                                   build_care_design = FALSE)
   prep <- calib_set_V(prep, fit$beta, fit$rho, fit$lambda, NI)
   if (is.null(margins)) {
     margins <- calib_care_margins_all(fit$care$structure, fit$care$leafval, prep)
