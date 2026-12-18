@@ -10,13 +10,32 @@
 # stops growing. Test: refit with the family's own income when not working
 # and its income gain from full-time work added to Z, at several beta.
 #
-# Usage: Rscript tests/debug_calib_emp_income.R <calibration_inner_data.rds> <out_dir>
+# Usage: Rscript tests/debug_calib_emp_income.R <calibration_inner_data.rds> <out_dir> [income | wage <acs_parent_units.csv>]
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({library(tidyverse); library(data.table)})
 for (f in list.files('src/shared_functions', pattern = '\\.R$', full.names = TRUE)) source(f)
 args <- commandArgs(trailingOnly = TRUE)
 data <- readRDS(args[1]); out_dir <- args[2]
+
+# Caregiver's potential hourly wage (observed, or Heckman for parents without
+# past-year earnings; 1b hourly_earnings1/2), from the interface's parent units
+add_wage <- function(data, pu_path) {
+  pu <- fread(pu_path, select = c('hh_id', 'parent_unit_id', 'primary_caregiver',
+                                  'hourly_earnings1', 'hourly_earnings2'))
+  pu <- unique(pu, by = c('hh_id', 'parent_unit_id'))
+  pu[, wage_pc := fifelse(primary_caregiver == 1, hourly_earnings1, hourly_earnings2)]
+  for (type in names(data)) {
+    d <- data[[type]]
+    k <- match(paste(d$units$hh_id, d$units$parent_unit_id), paste(pu$hh_id, pu$parent_unit_id))
+    w <- pu$wage_pc[k]
+    cat(type, ': wage missing for', sum(is.na(w)), 'rows (', sum(is.na(w) & !d$caregiver), 'non-caregiver-unit)\n')
+    w[is.na(w)] <- median(w, na.rm = TRUE)
+    d$Z$log_wage_pc <- log(pmax(w, 1))
+    data[[type]] <- d
+  }
+  data
+}
 
 # Income features: Y = NI + C + B by employment nest (first column of each nest)
 add_income <- function(data) {
@@ -45,14 +64,25 @@ spread <- function(fit, data) {
   s / w
 }
 
-runs <- tribble(
-  ~label,                 ~income, ~beta,     ~rho,   ~lambda,
-  'income, old params',   TRUE,    2.232e-4,  0.0444, 1,
-  'income, beta 1e-3',    TRUE,    1e-3,      0.0444, 1,
-  'no income, beta 1e-3', FALSE,   1e-3,      0.0444, 1
-)
+# Third argument 'wage' (with fourth = parent units csv): potential-wage runs
+mode <- if (length(args) >= 3) args[3] else 'income'
+if (mode == 'wage') {
+  runs <- tribble(
+    ~label,               ~income, ~beta,     ~rho,   ~lambda,
+    'wage, old params',   TRUE,    2.232e-4,  0.0444, 1,
+    'wage, beta 1e-3',    TRUE,    1e-3,      0.0444, 1
+  )
+  data_inc <- add_wage(data, args[4])
+} else {
+  runs <- tribble(
+    ~label,                 ~income, ~beta,     ~rho,   ~lambda,
+    'income, old params',   TRUE,    2.232e-4,  0.0444, 1,
+    'income, beta 1e-3',    TRUE,    1e-3,      0.0444, 1,
+    'no income, beta 1e-3', FALSE,   1e-3,      0.0444, 1
+  )
+  data_inc <- add_income(data)
+}
 res <- list()
-data_inc <- add_income(data)
 for (i in seq_len(nrow(runs))) {
   r <- runs[i, ]
   dd <- if (r$income) data_inc else data
@@ -63,6 +93,6 @@ for (i in seq_len(nrow(runs))) {
                      a = el$center_participation, b = el$employment_cost, c = el$hours_income,
                      spread = spread(fit, dd))
   print(bind_rows(res), width = 200)
-  saveRDS(bind_rows(res), file.path(out_dir, 'debug_calib_emp_income.rds'))
+  saveRDS(bind_rows(res), file.path(out_dir, paste0('debug_calib_emp_', mode, '.rds')))
 }
 cat('\nReference (debug_calib_target_b): no income, old params -> (a) -1.002 (b) -0.060 (c) -0.013, spread 0.109\n')
