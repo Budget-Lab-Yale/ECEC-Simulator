@@ -145,7 +145,7 @@ Policies are pluggable R functions. See existing files for full signatures:
 
 ## Testing
 
-- `tests/` holds one synthetic test, `tests/sampled_tax_shells.R` (since 8db1caa). It checks that a sampled ACS run reuses the full run's tax states. Run it locally with `Rscript tests/sampled_tax_shells.R` from the project root. It needs no real data.
+- `tests/` holds synthetic R tests (no real data needed): `tests/sampled_tax_shells.R` (since 8db1caa; checks that a sampled ACS run reuses the full run's tax states) and `tests/two_return_box1.R` (checks per-return `premium_tier`, `n_returns`, and independent-return Box 1 wages for two-return couples). Run them locally with `Rscript tests/<file>.R` from the project root.
 - Check a code change with the 1% test below. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
 - After the run, check the logs for errors, solver convergence, the tax-input check, and the tax-shell check.
 - A change to the tax-shell build or to the credit functions (`calc_ctc.R`, `calc_eitc.R`, `calc_cdctc.R`, `stack_credits.R`) also needs the parity checks in `src/tax_shells/README.md`.
