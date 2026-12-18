@@ -400,7 +400,9 @@ grouped <- function(sheet, dir, title, subtitle, xcol, vprefix, xorder, prefix, 
   vcol <- grep(paste0('^', vprefix), names(d), value = TRUE)[1]
   sfx  <- if (in_thousands) 'K' else ''
   d <- d %>%
-    transmute(scenario = Scenario, group = .data[[xcol]], value = .data[[vcol]] / if (in_thousands) 1000 else 1,
+    # Pre-merge report data (runs before 2026-12-17) label Home-Based 'Paid Home-Based'
+    transmute(scenario = Scenario, group = sub('^Paid Home-Based$', 'Home-Based', .data[[xcol]]),
+              value = .data[[vcol]] / if (in_thousands) 1000 else 1,
               pct_change = `% Change from Baseline`)
   lab <- paste0(prefix, formatC(d$value, format = 'f', digits = label_decimals, big.mark = ','), sfx)
   p   <- d %>% filter(!is.na(pct_change))
@@ -441,7 +443,7 @@ grouped('F6', 'ecec-subsidies/fig06-worker-employment', sprintf('Figure 6. Care 
         c('BA+', 'No BA'), '', 0, 0, note = EDU_NOTE, in_thousands = TRUE)
 grouped('F7', 'ecec-subsidies/fig07-care-prices', sprintf('Figure 7. Annual price of full-time care, %d', SNAP_YEAR),
         sprintf('Equilibrium market price for 2,000 hours of care a year, %d dollars', DOLLAR_YEAR),
-        'Care Type', 'Annual Cost', c('High-Priced Center-Based', 'Low-Priced Center-Based', 'Paid Home-Based'),
+        'Care Type', 'Annual Cost', c('High-Priced Center-Based', 'Low-Priced Center-Based', 'Home-Based'),
         '$', 0, 1, note = PCT_NOTE, in_thousands = TRUE)
 
 # Figure 8 -- child earnings at 27 by parent quintile (needs child earnings run);

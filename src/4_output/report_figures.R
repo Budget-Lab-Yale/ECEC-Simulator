@@ -1287,7 +1287,8 @@ library(ggh4x)
 
 dist_panel_df <- dist_df %>%
   mutate(
-    pct_of_agi = avg_welfare_income_change / avg_baseline_agi * 100,
+    # 3d's percent: change and AGI in same year's dollars (3b deflates only the change)
+    pct_of_agi = pct_welfare_income_change,
     pct_of_agi = if_else(group == 'Q1', NA_real_, pct_of_agi)
   ) %>%
   pivot_longer(
@@ -1939,7 +1940,8 @@ if (exists('child_earn_df')) {
 f9 <- dist_df %>%
   transmute(Scenario = report_label(scenario_label), `Income Group` = as.character(group),
             `Avg Welfare Income Change ($)` = avg_welfare_income_change,
-            `% of AGI` = if_else(group == 'Q1', NA_real_, avg_welfare_income_change / avg_baseline_agi * 100)) %>%
+            # 3d's percent: change and AGI in same year's dollars (3b deflates only the change)
+            `% of AGI` = if_else(group == 'Q1', NA_real_, pct_welfare_income_change)) %>%
   arrange(match(Scenario, REPORT_SCENARIOS), match(`Income Group`, levels(dist_df$group)))
 write_sheet(f9, 'F9')
 
