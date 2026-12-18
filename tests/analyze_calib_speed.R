@@ -9,7 +9,7 @@
 #
 # Usage (compute node / sbatch):
 #   Rscript tests/analyze_calib_speed.R <calibration_inner_data_<year>.rds> <out_dir> \
-#     <mode: ref | frozen | both> <tag> [nthread] [ref_fit.rds]
+#     <mode: ref | frozen | both> <tag> [nthread] [ref_fit.rds | none] [workers]
 # (mode ref saves the reference fit as <out_dir>/ref_fit_<tag>.rds)
 # The reference point is beta 1.39e-4, rho 0.108, lambda 0.83; the frozen
 # evaluation is at beta 1.5e-4, rho 0.10, lambda 0.80.
@@ -27,7 +27,9 @@ out_dir <- args[2]
 mode <- args[3]
 tag <- args[4]
 nthread <- if (length(args) >= 5) as.integer(args[5]) else 1L
-ref_path <- if (length(args) >= 6) args[6] else file.path(out_dir, 'ref_fit.rds')
+ref_path <- if (length(args) >= 6 && args[6] != 'none') args[6] else file.path(out_dir, 'ref_fit.rds')
+# Optional: worker processes / kernel threads (default: SLURM CPUs)
+if (length(args) >= 7) options(ecec_calib_workers = as.integer(args[7]))
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 options(ecec_num_threads = nthread)
 
