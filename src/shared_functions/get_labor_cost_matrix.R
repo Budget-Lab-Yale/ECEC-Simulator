@@ -2,12 +2,12 @@ get_labor_cost_matrix <- function(supply_params) {
 
   #----------------------------------------------------------------------------
   # Employer labor cost per hour of care, by sector and staff type, in hours of
-  # pay: staffing ratio (L_req, worker hours) x labor cost multiplier (M,
-  # Stanford STANFORD_WAGE_MULTIPLIERS -- benefits, payroll tax, owner
-  # discount). Unit labor cost = this %*% w. Labor demand and payroll
-  # subsidies use L_req alone -- worker hours, as in Stanford white paper
-  # sec. 2.2 (multipliers enter price only). M absent (supply files before
-  # 2026-11-23, or --no-stanford-multipliers) -> all 1.
+  # pay: staffing ratio (L_req, worker hours) x labor cost multiplier (M, from
+  # LABOR_COST_MULTIPLIERS -- statutory payroll tax, benefits, and separate
+  # owner earnings discount; see src/misc/make_labor_cost_multipliers.R). Unit
+  # labor cost = this %*% w. Labor demand and payroll subsidies use L_req alone
+  # -- worker hours (multipliers enter price only). M absent (supply files
+  # before 2026-11-23, or --no-labor-cost-multipliers) -> all 1.
   #
   # Params:
   #   - supply_params (list): Supply parameters w/ L_req (4 x 2) and optional M (4 x 2)
