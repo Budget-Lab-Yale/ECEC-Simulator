@@ -9,7 +9,9 @@
 #
 # Usage (compute node / sbatch):
 #   Rscript tests/analyze_calib_speed.R <calibration_inner_data_<year>.rds> <out_dir> \
-#     <mode: ref | frozen | both> <tag> [nthread] [ref_fit.rds | none] [workers]
+#     <mode: ref | frozen | both | const> <tag> [nthread] [ref_fit.rds | none] [workers]
+# (const: one constants-only fit of the reference-point grid, beta 1e-3,
+# rho 0.05, lambda 0.5)
 # (mode ref saves the reference fit as <out_dir>/ref_fit_<tag>.rds)
 # The reference point is beta 1.39e-4, rho 0.108, lambda 0.83; the frozen
 # evaluation is at beta 1.5e-4, rho 0.10, lambda 0.80.
@@ -83,6 +85,16 @@ if (mode %in% c('ref', 'both')) {
   saveRDS(el_ref[c('center_participation', 'center_hours', 'employment_cost', 'hours_income', 'levels')],
           file.path(out_dir, paste0('ref_elasticities_', tag, '.rds')))
   ref_path <- file.path(out_dir, paste0('ref_fit_', tag, '.rds'))
+}
+
+if (mode == 'const') {
+  # Constants-only fit as in the reference-point grid of
+  # run_calibration_redesign() (care rounds 0, full employment CV)
+  cf <- profile_block('const_fit', function() {
+    fit_calibration_inner(data, 1e-3, 0.05, 0.5, control = list(max_rounds = 0))
+  })
+  print(cf$timing)
+  print(cf$emp$cv)
 }
 
 if (mode %in% c('frozen', 'both')) {
