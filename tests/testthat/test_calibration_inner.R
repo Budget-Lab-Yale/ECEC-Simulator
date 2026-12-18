@@ -50,6 +50,79 @@ test_that('custom care objective: gradient and diagonal hessian match finite dif
 
 
 
+test_that('compiled pair-gradient kernel matches the R code', {
+  kernels <- calib_care_kernels()
+  skip_if(is.null(kernels), 'calibration kernels could not be compiled')
+  maps <- calib_cell_maps()
+  prep <- calib_prepare_inner_data(sim$data, calib_inner_control(ctl))
+  prep <- calib_care_gradient_cache(calib_set_V(prep, sim$beta, sim$rho, sim$lambda), maps)
+  set.seed(3)
+  A <- matrix(rnorm(nrow(prep$x_obs) * 13, sd = 0.5), ncol = 13)
+  A[, maps$po] <- 0
+  gh_r <- calib_care_gradients(prep, A, fit$constants, maps)
+  gh_c <- calib_care_gradients(prep, A, fit$constants, maps, kernels = kernels)
+  expect_lt(max(abs(gh_c$grad - gh_r$grad)), 1e-13)
+  expect_lt(max(abs(gh_c$hess - gh_r$hess)), 1e-13)
+  # Thread count does not change the row-wise kernels
+  k4 <- kernels
+  k4$threads <- 4L
+  gh_4 <- calib_care_gradients(prep, A, fit$constants, maps, kernels = k4)
+  expect_identical(gh_4$grad, gh_c$grad)
+  expect_identical(calib_tree_margin(fit$care$structure, fit$care$leafval, prep$x_obs, kernels = k4),
+                   calib_tree_margin(fit$care$structure, fit$care$leafval, prep$x_obs, kernels = kernels))
+  # Leaf-value step: same sums in the same order
+  st <- fit$care$structure
+  lf <- calib_tree_leaves(st, prep$x_obs, 1:13)
+  u_r <- calib_round_leaf_values(st, lf, gh_r$grad, gh_r$hess, 0.05, 1)
+  u_c <- calib_round_leaf_values(st, lf, gh_r$grad, gh_r$hess, 0.05, 1, kernels)
+  expect_identical(u_c$leafval, u_r$leafval)
+  expect_identical(u_c$delta, u_r$delta)
+  # Constants-solver block moments: with and without the precomputed
+  # exponentials, against the R formulas
+  Z <- matrix(rnorm(50 * 169, sd = 2), 50)
+  Sm <- cbind(maps$M1 + maps$M2, maps$Tm, maps$Fv)
+  W <- matrix(runif(50 * 2), 50)
+  sh <- drop(Sm %*% rnorm(ncol(Sm)))
+  P <- calib_softmax_rows(Z + rep(sh, each = 50))$P
+  for (ez in c(TRUE, FALSE)) {
+    km <- kernels$logit_block(t(Z), t(exp(Z - matrixStats::rowMaxs(Z))), sh, W, Sm, 2L, ez, 1L)
+    expect_lt(max(abs(km$WP - crossprod(P, W))), 1e-12)
+    E <- P %*% Sm
+    expect_lt(max(abs(km$EE - crossprod(E, W[, 2] * E))), 1e-12)
+    km3 <- kernels$logit_block(t(Z), t(exp(Z - matrixStats::rowMaxs(Z))), sh, W, Sm, 2L, ez, 3L)
+    expect_identical(km3, km)
+  }
+  # Fits with either code agree to rounding
+  fit_r <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
+                                 control = list(compiled_kernels = FALSE))
+  fit_c <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
+                                 control = list(compiled_kernels = TRUE))
+  expect_lt(max(abs(fit_c$care$leafval - fit_r$care$leafval)), 1e-10)
+  expect_lt(max(abs(fit_c$delta_emp - fit_r$delta_emp)), 1e-9)
+  for (k in c('delta', 'theta', 'phi', 'delta_cg', 'phi_cg')) {
+    ok <- abs(fit_r$constants[[k]]) < 25
+    expect_lt(max(abs(fit_c$constants[[k]] - fit_r$constants[[k]])[ok]), 1e-9)
+  }
+  expect_lt(max(unlist(fit_c$exactness)), 1e-6)
+})
+
+
+
+test_that('employment CV in worker processes gives the serial results', {
+  ctl_w <- modifyList(ctl, list(max_rounds = 0))
+  ctl_w$emp_grid <- ctl$emp_grid
+  f1 <- fit_calibration_inner(sim$data, sim$beta, sim$rho, sim$lambda,
+                              control = c(ctl_w[setdiff(names(ctl_w), 'emp_grid')],
+                                          list(emp_grid = ctl$emp_grid, emp_cv_workers = 1)))
+  f2 <- fit_calibration_inner(sim$data, sim$beta, sim$rho, sim$lambda,
+                              control = c(ctl_w[setdiff(names(ctl_w), 'emp_grid')],
+                                          list(emp_grid = ctl$emp_grid, emp_cv_workers = 2)))
+  expect_identical(f2$emp$cv, f1$emp$cv)
+  expect_identical(f2$emp$leafval, f1$emp$leafval)
+})
+
+
+
 test_that('Step 4 exactness: care, concordance, caregiver and employment shares match to 1e-6', {
   ex <- fit$exactness
   expect_lt(ex$care_share, 1e-6)
@@ -174,4 +247,17 @@ test_that('tree tables reproduce xgboost leaf assignment and margins', {
   expect_equal(calib_tree_margin(st, fit$care$leafval, x), m_r, tolerance = 1e-12)
   expect_lt(max(abs(m_r - predict(bst, xgboost::xgb.DMatrix(x), outputmargin = TRUE, reshape = TRUE))),
             1e-5)
+  # Compiled traversal: same leaf ids, same margins as the predleaf path
+  kernels <- calib_care_kernels()
+  skip_if(is.null(kernels), 'calibration kernels could not be compiled')
+  x[sample(nrow(x), 20), 'pc_age'] <- NA
+  expect_identical(calib_tree_leaves(st, x, c(1, 5, 40), kernels = kernels),
+                   calib_tree_leaves(st, x, c(1, 5, 40)))
+  expect_lt(max(abs(calib_tree_margin(st, fit$care$leafval, x, kernels = kernels) -
+                      calib_tree_margin(st, fit$care$leafval, x))), 1e-13)
+  st_e <- fit$emp$structure
+  xe <- calib_build_design(do.call(rbind, lapply(sim$data, function(d) d$Z)), fit$emp$design$features,
+                           fit$emp$design)$x
+  expect_lt(max(abs(calib_tree_margin(st_e, fit$emp$leafval, xe, kernels = kernels) -
+                      calib_tree_margin(st_e, fit$emp$leafval, xe))), 1e-13)
 })

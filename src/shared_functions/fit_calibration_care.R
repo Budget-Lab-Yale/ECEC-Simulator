@@ -167,7 +167,7 @@ calib_care_obs_z <- function(tp, A, const, maps) {
 
 
 
-calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
+calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2, kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Custom multiclass objective of Step 1: gradient and diagonal hessian of
@@ -184,11 +184,16 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
   # the reference class: gradient and hessian 0.
   #
   # Params:
-  #   - prep (list): prepared data (calib_prepare_inner_data()) with V parts
+  #   - prep (list): prepared data (calib_prepare_inner_data()) with V parts;
+  #     the pair label marginals and transposed V of
+  #     calib_care_gradient_cache() are used when present
   #   - A (dbl matrix): n_booster_rows x 13 booster margins
   #   - const (list): constants layer
   #   - maps (list): calib_cell_maps()
   #   - hess_factor (dbl): hessian multiplier
+  #   - kernels (list): calib_care_kernels() for the compiled kernels (the
+  #     pair kernel needs calib_care_gradient_cache()), or NULL for the R
+  #     code
   #
   # Returns: (list) grad, hess (n_booster_rows x 13)
   #----------------------------------------------------------------------------
@@ -197,6 +202,25 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
   hess <- grad
   for (tp in prep$types) {
     if (length(tp$nc) == 0) next
+    if (!tp$pair && !is.null(kernels)) {
+      gk <- kernels$child_gradients(A[tp$b1, , drop = FALSE], const$delta, as.integer(tp$e_nc),
+                                    tp$Vobs_nc, tp$wb_nc, tp$lab_nc, hess_factor,
+                                    kernels$threads %||% 1L)
+      grad[tp$b1, ] <- gk$g
+      hess[tp$b1, ] <- gk$h
+      next
+    }
+    if (tp$pair && !is.null(kernels) && !is.null(tp$Vobs_nc_t)) {
+      kap <- calib_kappa_matrix(const$theta, const$phi, maps)
+      gk <- kernels$pair_gradients(A[tp$b1, , drop = FALSE], A[tp$b2, , drop = FALSE], const$delta,
+                                   kap, as.integer(tp$e_nc), tp$Vobs_nc_t, tp$wb_nc,
+                                   tp$lab_m1, tp$lab_m2, hess_factor, kernels$threads %||% 1L)
+      grad[tp$b1, ] <- gk$g1
+      hess[tp$b1, ] <- gk$h1
+      grad[tp$b2, ] <- gk$g2
+      hess[tp$b2, ] <- gk$h2
+      next
+    }
     sm <- calib_softmax_rows(calib_care_obs_z(tp, A, const, maps))
     if (!tp$pair) {
       grad[tp$b1, ] <- tp$wb_nc * (sm$P - tp$lab_nc)
@@ -205,8 +229,9 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
       for (k in 1:2) {
         M <- if (k == 1) maps$M1 else maps$M2
         rows <- if (k == 1) tp$b1 else tp$b2
+        Lk <- (if (k == 1) tp$lab_m1 else tp$lab_m2) %||% (tp$lab_nc %*% M)
         Pk <- sm$P %*% M
-        grad[rows, ] <- tp$wb_nc * (Pk - tp$lab_nc %*% M)
+        grad[rows, ] <- tp$wb_nc * (Pk - Lk)
         hess[rows, ] <- hess_factor * tp$wb_nc * Pk * (1 - Pk)
       }
     }
@@ -214,6 +239,34 @@ calib_care_gradients <- function(prep, A, const, maps, hess_factor = 2) {
   grad[, maps$po] <- 0
   hess[, maps$po] <- 0
   list(grad = grad, hess = hess)
+}
+
+
+
+calib_care_gradient_cache <- function(prep, maps) {
+
+  #----------------------------------------------------------------------------
+  # Quantities of the care gradient that are fixed within one inner fit:
+  # the pair units' label marginals by child (lab_nc %*% M1, M2) and V /
+  # lambda at the observed nest transposed (rows contiguous, for the
+  # compiled kernel).
+  #
+  # Params:
+  #   - prep (list): prepared data with V parts (calib_set_V())
+  #   - maps (list): calib_cell_maps()
+  #
+  # Returns: (list) prep with lab_m1, lab_m2, Vobs_nc_t on every pair type
+  #----------------------------------------------------------------------------
+
+  for (nm in names(prep$types)) {
+    tp <- prep$types[[nm]]
+    if (!tp$pair || length(tp$nc) == 0 || is.null(tp$lab_nc)) next
+    tp$lab_m1 <- tp$lab_nc %*% maps$M1
+    tp$lab_m2 <- tp$lab_nc %*% maps$M2
+    tp$Vobs_nc_t <- t(tp$Vobs_nc)
+    prep$types[[nm]] <- tp
+  }
+  prep
 }
 
 
@@ -291,7 +344,8 @@ calib_care_fit_stats <- function(prep, A, const, maps) {
 
 
 
-calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 200, max_step = 2) {
+calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 200, max_step = 2,
+                                  kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Exact solve of the score equations of a set of unpenalized constants in
@@ -314,6 +368,9 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   #   - tol (dbl): convergence tolerance on max |residual| / total weight
   #   - max_iter (int): Newton iterations
   #   - max_step (dbl): largest change of any constant in one iteration
+  #   - kernels (list): calib_care_kernels() for the compiled block moments
+  #     (calib_logit_block_cpp(); same residuals and Jacobian up to
+  #     rounding), or NULL (R code)
   #
   # Returns: (list) par, resid (residual vector at par), iter, converged
   #----------------------------------------------------------------------------
@@ -323,12 +380,39 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   wtot <- sum(vapply(blocks, function(b) sum(b$wh), numeric(1)))
   if (wtot <= 0) wtot <- 1
 
+  # Compiled path: per block, the transposed utilities and their
+  # exponentials, the weight columns (moment weights, then the hessian
+  # weight) and the label sums, fixed across iterations
+  if (!is.null(kernels)) {
+    blocks <- lapply(blocks, function(b) {
+      if (nrow(b$Zbase) == 0) return(b)
+      b$W <- do.call(cbind, c(lapply(b$moments, function(mm) mm$w), list(b$wh)))
+      b$WPhat <- crossprod(b$Phat, b$W)
+      b$Zt <- t(b$Zbase)
+      zmax <- matrixStats::rowMaxs(b$Zbase)
+      b$EZt <- t(exp(b$Zbase - zmax))
+      b$zspread <- max(zmax - matrixStats::rowMins(b$Zbase))
+      b
+    })
+  }
+
   evaluate <- function(par, need_hess = TRUE) {
     r <- numeric(p)
     H <- matrix(0, p, p)
     for (b in blocks) {
       n <- nrow(b$Zbase)
       if (n == 0) next
+      if (!is.null(kernels)) {
+        q <- ncol(b$W)
+        shift <- drop(b$S %*% par)
+        use_ez <- is.finite(b$zspread) && b$zspread + diff(range(shift)) < 600
+        km <- kernels$logit_block(b$Zt, b$EZt, shift, b$W, b$S, q, use_ez, kernels$threads %||% 1L)
+        for (m in seq_along(b$moments)) {
+          r <- r + drop(crossprod(b$moments[[m]]$S, b$WPhat[, m] - km$WP[, m]))
+        }
+        if (need_hess) H <- H + crossprod(b$S, km$WP[, q] * b$S) - km$EE
+        next
+      }
       P <- calib_softmax_rows(b$Zbase + rep(drop(b$S %*% par), each = n))$P
       D <- b$Phat - P
       for (mm in b$moments) {
@@ -411,7 +495,8 @@ calib_fixed_constants <- function(blocks, par, always_fixed, floor_value = -30) 
 
 
 
-calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_iter = 100) {
+calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_iter = 100,
+                                       kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Exact constants layer of the non-caregiver care model, nest by nest:
@@ -427,6 +512,7 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
   #   - const (list): constants layer (starting values; caregiver part kept)
   #   - maps (list): calib_cell_maps()
   #   - tol, max_iter: solver settings
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
   #
   # Returns: (list) const (updated), resid (list by nest: share residuals
   #   of delta and of theta/phi), info (data frame of iterations, floors)
@@ -476,7 +562,7 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
     }
     par0 <- c(const$delta[e, ], const$theta[e, ], const$phi[e])
     fx <- calib_fixed_constants(blocks, par0, always_fixed)
-    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter)
+    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter, kernels = kernels)
     const$delta[e, ] <- sol$par[1:nC]
     const$theta[e, ] <- sol$par[nC + 1:nT]
     const$phi[e] <- sol$par[p]
@@ -494,7 +580,8 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
 
 
 
-calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_iter = 100) {
+calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_iter = 100,
+                                            kernels = NULL) {
 
   #----------------------------------------------------------------------------
   # Constants-only care model of caregiver units (memo Part 2.8): delta^cg by
@@ -507,6 +594,7 @@ calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_
   #   - const (list): constants layer (caregiver part updated)
   #   - maps (list): calib_cell_maps()
   #   - tol, max_iter: solver settings
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
   #
   # Returns: (list) const, resid (list by w: share and tie residuals), info
   #----------------------------------------------------------------------------
@@ -548,7 +636,7 @@ calib_solve_caregiver_constants <- function(prep, const, maps, tol = 1e-12, max_
     }
     par0 <- c(const$delta_cg[g, ], const$phi_cg[g])
     fx <- calib_fixed_constants(blocks, par0, always_fixed)
-    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter)
+    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter, kernels = kernels)
     const$delta_cg[g, ] <- sol$par[1:nC]
     const$phi_cg[g] <- sol$par[p]
     resid[[g]] <- list(share = if (den_child > 0) sol$resid[1:nC] / den_child else rep(0, nC),
@@ -616,8 +704,11 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   nB <- nrow(prep$x_obs)
   A <- matrix(0, nB, maps$n_class)
   const <- calib_empty_constants(maps)
+  prep <- calib_care_gradient_cache(prep, maps)
+  kernels <- calib_kernels_for(control)
   solve_const <- function(A, const) {
-    calib_solve_care_constants(prep, A, const, maps, control$const_tol, control$const_max_iter)
+    calib_solve_care_constants(prep, A, const, maps, control$const_tol, control$const_max_iter,
+                               kernels)
   }
   sc <- solve_const(A, const)
   const <- sc$const
@@ -647,7 +738,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     env$A <- A
     obj <- function(preds, dtrain) {
       Am <- matrix(preds, ncol = maps$n_class, byrow = TRUE)
-      gh <- calib_care_gradients(prep, Am, env$const, maps, control$care_hess_factor)
+      gh <- calib_care_gradients(prep, Am, env$const, maps, control$care_hess_factor, kernels)
       list(grad = as.vector(t(gh$grad)), hess = as.vector(t(gh$hess)))
     }
     block_cb <- function(env_xgb = parent.frame(), finalize = FALSE) {
@@ -687,7 +778,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     tr <- calib_extract_trees(bst, colnames(prep$x_obs), maps$n_class)
     tree_struct <- tr$structure
     leafval <- tr$leafval
-    A_tab <- calib_tree_margin(tree_struct, leafval, prep$x_obs)
+    A_tab <- calib_tree_margin(tree_struct, leafval, prep$x_obs, kernels = kernels)
     gap <- max(abs(A_tab - A))
     if (gap > 1e-3) {
       warning('calib_fit_care: tree-table margins differ from xgboost predictions by ', signif(gap, 3),
@@ -703,12 +794,16 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     n_rounds <- tree_struct$n_rounds
     G <- tree_struct$n_class
     leafval <- matrix(0, nrow(tree_struct$feature), tree_struct$n_trees)
+    # Features rounded to float32 once (calib_tree_leaves() would round them
+    # in every round)
+    x32 <- calib_float32(prep$x_obs)
+    x32_t <- if (!is.null(kernels)) t(x32) else NULL
     for (r in seq_len(n_rounds)) {
       trees <- (r - 1L) * G + seq_len(G)
-      lf <- calib_tree_leaves(tree_struct, prep$x_obs, trees)
-      gh <- calib_care_gradients(prep, A, const, maps, control$care_hess_factor)
+      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE, kernels = kernels, x_t = x32_t)
+      gh <- calib_care_gradients(prep, A, const, maps, control$care_hess_factor, kernels)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess, control$care_eta,
-                                     control$care_reg_lambda)
+                                     control$care_reg_lambda, kernels)
       leafval[, trees] <- upd$leafval
       A <- A + upd$delta
       if (r %% block == 0 || r == n_rounds) {
@@ -723,7 +818,8 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   # Final exact constants (Step 4, care part) and caregiver-unit constants
   sc <- solve_const(A, const)
   const <- sc$const
-  cg <- calib_solve_caregiver_constants(prep, const, maps, control$const_tol, control$const_max_iter)
+  cg <- calib_solve_caregiver_constants(prep, const, maps, control$const_tol, control$const_max_iter,
+                                        kernels)
   const <- cg$const
   if (!all(sc$info$converged) || !all(cg$info$converged)) {
     warning('calib_fit_care: constants solver did not converge (see $care$solver and ',

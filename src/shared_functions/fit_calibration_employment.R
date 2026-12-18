@@ -72,6 +72,39 @@ calib_softprob_gradients <- function(margin, y, w) {
 
 
 
+calib_emp_cv_point <- function(g, a) {
+
+  #----------------------------------------------------------------------------
+  # Household-grouped xgb.cv of the employment booster at one grid point
+  # (self-contained, so it can run in a worker process).
+  #
+  # Params:
+  #   - g (int): grid row
+  #   - a (list): x (family design), y (1-based state), w (normalized
+  #       weights), offset (n_fam x 3), folds (list of row indices),
+  #       base_params (xgboost params), grid (df: max_depth,
+  #       min_child_weight), seed (int), rng_kind (chr, RNGkind() of the
+  #       calling session), max_rounds (int), early_stopping (int)
+  #
+  # Returns: (df) one row: max_depth, min_child_weight, n_rounds (best
+  #   iteration), cv_mlogloss
+  #----------------------------------------------------------------------------
+
+  dall <- xgboost::xgb.DMatrix(a$x, label = a$y - 1L, weight = a$w,
+                               base_margin = as.vector(t(a$offset)))
+  params <- c(a$base_params, list(max_depth = a$grid$max_depth[g],
+                                  min_child_weight = a$grid$min_child_weight[g]))
+  if (!is.null(a$rng_kind)) RNGkind(a$rng_kind[1], a$rng_kind[2], a$rng_kind[3])
+  set.seed(a$seed + g)
+  cv <- xgboost::xgb.cv(params = params, data = dall, nrounds = a$max_rounds, folds = a$folds,
+                        early_stopping_rounds = a$early_stopping, verbose = 0)
+  best <- max(1, cv$best_iteration)
+  data.frame(max_depth = a$grid$max_depth[g], min_child_weight = a$grid$min_child_weight[g],
+             n_rounds = best, cv_mlogloss = cv$evaluation_log$test_mlogloss_mean[best])
+}
+
+
+
 calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = NULL) {
 
   #----------------------------------------------------------------------------
@@ -80,7 +113,8 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
   #
   # New structure: household-grouped K-fold xgb.cv over control$emp_grid
   # (max_depth x min_child_weight), rounds by early stopping on the weighted
-  # held-out log-loss; refit on all rows with the best settings.
+  # held-out log-loss; refit on all rows with the best settings. The grid
+  # points run in control$emp_cv_workers R worker processes (same results).
   # Frozen structure: replay the stored rounds, refitting leaf values by
   # xgboost's Newton step at the new offset.
   #
@@ -109,12 +143,15 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
     G <- tree_struct$n_class
     leafval <- matrix(0, nrow(tree_struct$feature), tree_struct$n_trees)
     F <- matrix(0, n, G)
+    x32 <- calib_float32(x_fam)
+    kernels <- calib_kernels_for(control)
+    x32_t <- if (!is.null(kernels)) t(x32) else NULL
     for (r in seq_len(tree_struct$n_rounds)) {
       trees <- (r - 1L) * G + seq_len(G)
-      lf <- calib_tree_leaves(tree_struct, x_fam, trees)
+      lf <- calib_tree_leaves(tree_struct, x32, trees, x_float32 = TRUE, kernels = kernels, x_t = x32_t)
       gh <- calib_softprob_gradients(F + offset, y, wn)
       upd <- calib_round_leaf_values(tree_struct, lf, gh$grad, gh$hess,
-                                     structure$params$eta, structure$params$reg_lambda)
+                                     structure$params$eta, structure$params$reg_lambda, kernels)
       leafval[, trees] <- upd$leafval
       F <- F + upd$delta
     }
@@ -128,8 +165,6 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
                 cv = NULL, n_rounds = 0, margin = matrix(0, n, 3)))
   }
 
-  dall <- xgboost::xgb.DMatrix(x_fam, label = y - 1L, weight = wn,
-                               base_margin = as.vector(t(offset)))
   ug <- unique(hh)
   n_cv <- min(control$emp_folds, length(ug))
   set.seed(control$seed)
@@ -142,28 +177,30 @@ calib_fit_employment <- function(x_fam, offset, y, w, hh, control, structure = N
                       colsample_bytree = control$emp_colsample, lambda = control$emp_reg_lambda,
                       nthread = control$nthread)
   grid <- control$emp_grid
-  cv_res <- vector('list', nrow(grid))
-  for (g in seq_len(nrow(grid))) {
-    params <- c(base_params, list(max_depth = grid$max_depth[g],
-                                  min_child_weight = grid$min_child_weight[g]))
-    set.seed(control$seed + g)
-    cv <- xgboost::xgb.cv(params = params, data = dall, nrounds = control$emp_max_rounds,
-                          folds = cv_folds, early_stopping_rounds = control$emp_early_stopping,
-                          verbose = 0)
-    best <- max(1, cv$best_iteration)
-    cv_res[[g]] <- data.frame(max_depth = grid$max_depth[g],
-                              min_child_weight = grid$min_child_weight[g],
-                              n_rounds = best,
-                              cv_mlogloss = cv$evaluation_log$test_mlogloss_mean[best])
+  cv_args <- list(x = x_fam, y = y, w = wn, offset = offset, folds = cv_folds,
+                  base_params = base_params, grid = grid, seed = control$seed, rng_kind = RNGkind(),
+                  max_rounds = control$emp_max_rounds, early_stopping = control$emp_early_stopping)
+  # Grid points in separate R processes (each seeded on its own: same
+  # results as in turn). Not forked: xgboost's OpenMP runtime deadlocks in
+  # forked children
+  workers <- max(1L, min(as.integer(control$emp_cv_workers), nrow(grid)))
+  if (workers > 1) {
+    cl <- parallel::makePSOCKcluster(workers)
+    on.exit(parallel::stopCluster(cl), add = TRUE)
+    cv_res <- parallel::clusterApplyLB(cl, seq_len(nrow(grid)), calib_emp_cv_point, cv_args)
+  } else {
+    cv_res <- lapply(seq_len(nrow(grid)), calib_emp_cv_point, cv_args)
   }
   cv_res <- do.call(rbind, cv_res)
   b <- which.min(cv_res$cv_mlogloss)
   params <- c(base_params, list(max_depth = cv_res$max_depth[b],
                                 min_child_weight = cv_res$min_child_weight[b]))
+  dall <- xgboost::xgb.DMatrix(x_fam, label = y - 1L, weight = wn,
+                               base_margin = as.vector(t(offset)))
   set.seed(control$seed)
   bst <- xgboost::xgb.train(params = params, data = dall, nrounds = cv_res$n_rounds[b], verbose = 0)
   tr <- calib_extract_trees(bst, colnames(x_fam), 3)
-  F <- calib_tree_margin(tr$structure, tr$leafval, x_fam)
+  F <- calib_tree_margin(tr$structure, tr$leafval, x_fam, kernels = calib_kernels_for(control))
   gap <- max(abs(F + offset - predict(bst, dall, outputmargin = TRUE, reshape = TRUE)))
   if (gap > 1e-3) {
     warning('calib_fit_employment: tree-table margins differ from xgboost predictions by ',
