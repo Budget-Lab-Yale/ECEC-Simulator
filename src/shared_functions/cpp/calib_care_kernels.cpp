@@ -168,24 +168,35 @@ NumericMatrix calib_tree_margin_cpp(IntegerMatrix feature, NumericMatrix split, 
 // probabilities P_i = softmax. Returns the weighted probability sums
 // WP[j, q] = sum_i W[i, q] P_ij for every weight column q, and
 // EE = sum_i W[i, wh] E_i E_i' with E_i = S' P_i.
+// The exponentials of the base utilities are precomputed once per solve
+// (EZt = exp(Zt - column max)), so an evaluation needs only J exponentials
+// of the shift: P_ij is proportional to EZt[j, i] exp(shift_j - max shift).
+// The caller passes use_ez = false when exp(Zbase - max) could underflow
+// for a cell that the shift makes relevant (spread of Zt plus spread of the
+// shift above ~600); rows are then computed from Zt directly.
 //
 // Params:
-//   Zt (J x n): base utilities, transposed; shift (J): S %*% par
+//   Zt (J x n): base utilities, transposed; EZt (J x n): exp(Zt - column
+//     max); shift (J): S %*% par
 //   W (n x q): weight columns (moment weights, hessian weight)
 //   S (J x p): statistics; wh (int, 1-based column of W for the hessian)
+//   use_ez (lgl): use EZt (see above)
 //
 // Returns: list(WP = J x q, EE = p x p)
 // [[Rcpp::export]]
-List calib_logit_block_cpp(NumericMatrix Zt, NumericVector shift, NumericMatrix W,
-                           NumericMatrix S, int wh) {
+List calib_logit_block_cpp(NumericMatrix Zt, NumericMatrix EZt, NumericVector shift,
+                           NumericMatrix W, NumericMatrix S, int wh, bool use_ez) {
   const int J = Zt.nrow();
   const int n = Zt.ncol();
   const int q = W.ncol();
   const int p = S.ncol();
   const int h = wh - 1;
-  std::vector<long double> wp((size_t) J * q, 0.0L);
-  std::vector<long double> ee((size_t) p * p, 0.0L);
-  std::vector<double> P(J), E(p);
+  std::vector<double> wp((size_t) J * q, 0.0);
+  std::vector<double> ee((size_t) p * p, 0.0);
+  std::vector<double> P(J), E(p), es(J);
+  double smax = R_NegInf;
+  for (int j = 0; j < J; j++) if (shift[j] > smax) smax = shift[j];
+  for (int j = 0; j < J; j++) es[j] = std::exp(shift[j] - smax);
   // Nonzero pattern of S (statistics are sparse 0/1 indicators)
   std::vector<std::vector<int> > nzj(J);
   std::vector<std::vector<double> > nzv(J);
@@ -195,28 +206,36 @@ List calib_logit_block_cpp(NumericMatrix Zt, NumericVector shift, NumericMatrix 
     }
   }
   for (int i = 0; i < n; i++) {
-    const double* zi = &Zt[(long) i * J];
-    double zmax = R_NegInf;
-    for (int j = 0; j < J; j++) {
-      const double v = zi[j] + shift[j];
-      P[j] = v;
-      if (v > zmax) zmax = v;
+    double s = 0;
+    if (use_ez) {
+      const double* ezi = &EZt[(long) i * J];
+      for (int j = 0; j < J; j++) {
+        P[j] = ezi[j] * es[j];
+        s += P[j];
+      }
     }
-    long double s = 0;
-    for (int j = 0; j < J; j++) {
-      P[j] = std::exp(P[j] - zmax);
-      s += P[j];
+    if (!use_ez || !(s > 0) || !std::isfinite(s)) {
+      const double* zi = &Zt[(long) i * J];
+      double zmax = R_NegInf;
+      for (int j = 0; j < J; j++) {
+        P[j] = zi[j] + shift[j];
+        if (P[j] > zmax) zmax = P[j];
+      }
+      s = 0;
+      for (int j = 0; j < J; j++) {
+        P[j] = std::exp(P[j] - zmax);
+        s += P[j];
+      }
     }
-    const double sd = (double) s;
     for (int k = 0; k < p; k++) E[k] = 0;
     for (int j = 0; j < J; j++) {
-      P[j] /= sd;
+      P[j] /= s;
       for (size_t t = 0; t < nzj[j].size(); t++) E[nzj[j][t]] += nzv[j][t] * P[j];
     }
     for (int c = 0; c < q; c++) {
       const double w = W(i, c);
       if (w == 0) continue;
-      long double* col = &wp[(size_t) c * J];
+      double* col = &wp[(size_t) c * J];
       for (int j = 0; j < J; j++) col[j] += w * P[j];
     }
     const double wi = W(i, h);
@@ -229,8 +248,8 @@ List calib_logit_block_cpp(NumericMatrix Zt, NumericVector shift, NumericMatrix 
     }
   }
   NumericMatrix WP(J, q), EE(p, p);
-  for (size_t t = 0; t < wp.size(); t++) WP[t] = (double) wp[t];
-  for (size_t t = 0; t < ee.size(); t++) EE[t] = (double) ee[t];
+  std::copy(wp.begin(), wp.end(), WP.begin());
+  std::copy(ee.begin(), ee.end(), EE.begin());
   return List::create(_["WP"] = WP, _["EE"] = EE);
 }
 

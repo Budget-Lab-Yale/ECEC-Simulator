@@ -371,15 +371,18 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   wtot <- sum(vapply(blocks, function(b) sum(b$wh), numeric(1)))
   if (wtot <= 0) wtot <- 1
 
-  # Compiled path: per block, the transposed utilities, the weight columns
-  # (moment weights, then the hessian weight) and the label sums, fixed
-  # across iterations
+  # Compiled path: per block, the transposed utilities and their
+  # exponentials, the weight columns (moment weights, then the hessian
+  # weight) and the label sums, fixed across iterations
   if (!is.null(kernels)) {
     blocks <- lapply(blocks, function(b) {
       if (nrow(b$Zbase) == 0) return(b)
       b$W <- do.call(cbind, c(lapply(b$moments, function(mm) mm$w), list(b$wh)))
       b$WPhat <- crossprod(b$Phat, b$W)
       b$Zt <- t(b$Zbase)
+      zmax <- matrixStats::rowMaxs(b$Zbase)
+      b$EZt <- t(exp(b$Zbase - zmax))
+      b$zspread <- max(zmax - matrixStats::rowMins(b$Zbase))
       b
     })
   }
@@ -392,7 +395,9 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
       if (n == 0) next
       if (!is.null(kernels)) {
         q <- ncol(b$W)
-        km <- kernels$logit_block(b$Zt, drop(b$S %*% par), b$W, b$S, q)
+        shift <- drop(b$S %*% par)
+        use_ez <- is.finite(b$zspread) && b$zspread + diff(range(shift)) < 600
+        km <- kernels$logit_block(b$Zt, b$EZt, shift, b$W, b$S, q, use_ez)
         for (m in seq_along(b$moments)) {
           r <- r + drop(crossprod(b$moments[[m]]$S, b$WPhat[, m] - km$WP[, m]))
         }

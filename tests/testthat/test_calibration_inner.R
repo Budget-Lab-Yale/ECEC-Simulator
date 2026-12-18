@@ -70,6 +70,19 @@ test_that('compiled pair-gradient kernel matches the R code', {
   u_c <- calib_round_leaf_values(st, lf, gh_r$grad, gh_r$hess, 0.05, 1, kernels)
   expect_identical(u_c$leafval, u_r$leafval)
   expect_identical(u_c$delta, u_r$delta)
+  # Constants-solver block moments: with and without the precomputed
+  # exponentials, against the R formulas
+  Z <- matrix(rnorm(50 * 169, sd = 2), 50)
+  Sm <- cbind(maps$M1 + maps$M2, maps$Tm, maps$Fv)
+  W <- matrix(runif(50 * 2), 50)
+  sh <- drop(Sm %*% rnorm(ncol(Sm)))
+  P <- calib_softmax_rows(Z + rep(sh, each = 50))$P
+  for (ez in c(TRUE, FALSE)) {
+    km <- kernels$logit_block(t(Z), t(exp(Z - matrixStats::rowMaxs(Z))), sh, W, Sm, 2L, ez)
+    expect_lt(max(abs(km$WP - crossprod(P, W))), 1e-12)
+    E <- P %*% Sm
+    expect_lt(max(abs(km$EE - crossprod(E, W[, 2] * E))), 1e-12)
+  }
   # Fits with either code agree to rounding
   fit_r <- fit_calibration_inner(sim$data, sim$beta * 1.3, 0.15, 0.8, structure = fit,
                                  control = list(compiled_kernels = FALSE))
