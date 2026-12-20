@@ -34,6 +34,7 @@ parse_args <- function() {
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
   calib_data_only         <- FALSE # If TRUE, redesigned calibration saves its inner-loop data and stops
+  acs_crosswalk_dir       <- NULL  # Folder with tax_unit_crosswalk_r1_<year>.csv (NULL = beside ipums_usa.csv)
   calib_care_target       <- NULL  # Redesign target (a) value (NULL = DEFAULT_CARE_ELASTICITY_TARGET)
   calib_care_measure      <- 'participation'  # Redesign target (a) outcome: participation or hours
   calib_emp_target        <- NULL  # Redesign target (b) value (NULL = DEFAULT_CARE_COST_ELASTICITY_TARGET)
@@ -141,6 +142,8 @@ parse_args <- function() {
     } else if (arg == '--calib-max-evals') {
       calib_max_evals <- as.integer(consume_arg('--calib-max-evals'))
       if (is.na(calib_max_evals) || calib_max_evals < 1) stop('Error: --calib-max-evals must be a positive integer')
+    } else if (arg == '--crosswalk-dir') {
+      acs_crosswalk_dir <- consume_arg('--crosswalk-dir')
     } else if (arg == '--calib-data-only') {
       calib_data_only <- TRUE
       i <- i + 1
@@ -257,6 +260,7 @@ parse_args <- function() {
     setup_only              = setup_only,
     acs_only                = acs_only,
     calib_data_only         = calib_data_only,
+    acs_crosswalk_dir       = acs_crosswalk_dir,
     calib_care_target       = calib_care_target,
     calib_care_measure      = calib_care_measure,
     calib_emp_target        = calib_emp_target,
@@ -325,6 +329,7 @@ print_usage <- function() {
   cat('                              Useful for verifying setup before launching simulation jobs\n')
   cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
   cat('  --calib-data-only           Calibration saves its inner-loop data and stops (diagnostics)\n')
+  cat('  --crosswalk-dir <dir>       Read tax_unit_crosswalk_r1_<year>.csv from <dir> instead of beside ipums_usa.csv\n')
   cat('  --calib-care-target <x>     Redesign target (a), center own-price elasticity (default -1.0)\n')
   cat('  --calib-care-measure <m>    Target (a) outcome: participation (default) or hours\n')
   cat('  --calib-emp-target <x>      Redesign target (b), employment w.r.t. care cost (default -0.15)\n')

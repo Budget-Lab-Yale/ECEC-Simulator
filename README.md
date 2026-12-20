@@ -55,6 +55,7 @@ Rscript src/main.R --help
 | `--tax-shells-dir` | | Tax-shell folder (with `2019/` and `2024/` inside) to use instead of `Tax-Shells` in `config/default_paths.yaml` |
 | `--output-root` | | Folder for run output instead of the `output` root in `config/default_paths.yaml`. Interfaces (`-N`, `-A`, `-C`, `-b`) are read from it too |
 | `--acs-only` | | Stop after the NSECE and ACS processing. Produces the ACS data a tax-shell build reads |
+| `--crosswalk-dir` | | Read `tax_unit_crosswalk_r1_<year>.csv` from this folder instead of beside `ipums_usa.csv` (a rebuilt crosswalk not yet copied to the shared ACS folder) |
 | `--calib-data-only` | | With `--setup-only`: the redesigned calibration saves its inner-loop data (`estimation/data/calibration_inner_data_<year>.rds`, also saved on every full run) and stops before fitting. For diagnostics such as `tests/debug_calib_target_b.R` |
 | `--calib-care-target` | | Redesigned calibration, target (a): center own-price elasticity (default -1.0) |
 | `--calib-care-measure` | | Outcome of target (a): `participation` (children in center care, default) or `hours` (center child-hours) |

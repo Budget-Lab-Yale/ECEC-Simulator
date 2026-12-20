@@ -56,6 +56,7 @@ if (interactive()) {
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
   calib_data_only          <- F  # Set to TRUE to save the calibration inner-loop data and stop
+  acs_crosswalk_dir        <- NULL  # Folder with tax_unit_crosswalk_r1_<year>.csv (NULL = beside ipums_usa.csv)
   calib_care_target        <- NULL  # Redesign target (a) (NULL = default)
   calib_care_measure       <- 'participation'  # Target (a) outcome: participation or hours
   calib_emp_target         <- NULL  # Redesign target (b) (NULL = default)

@@ -315,7 +315,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # can use Affordability-Index units, AGI (Anna, 2026-11-16). 2019 ACS folder
   # w/ own crosswalk: dependency ACS-2019 in default_paths.yaml. One legacy
   # fragment per unit, so reconstruct_tax_unit_agi() returns unit AGI unchanged.
-  own_crosswalk_path <- file.path(acs_dir, paste0('tax_unit_crosswalk_r1_', acs_year, '.csv'))
+  # --crosswalk-dir reads the crosswalk from another folder (a rebuilt file
+  # not yet copied beside ipums_usa.csv)
+  crosswalk_dir      <- if (exists('acs_crosswalk_dir') && !is.null(acs_crosswalk_dir)) acs_crosswalk_dir else acs_dir
+  own_crosswalk_path <- file.path(crosswalk_dir, paste0('tax_unit_crosswalk_r1_', acs_year, '.csv'))
+  if (crosswalk_dir != acs_dir) cat('  Tax-unit crosswalk from --crosswalk-dir:', own_crosswalk_path, '\n')
   use_own_units      <- file.exists(own_crosswalk_path)
   # Both years run on Affordability-Index units, AGI (Anna, 2026-12-01) --
   # no silent fallback to Census corrected 2019 crosswalk
