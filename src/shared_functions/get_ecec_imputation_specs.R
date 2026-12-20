@@ -94,22 +94,28 @@ get_ecec_imputation_specs <- function() {
          '. Update stages C1/C2 before changing the hours choices.')
   }
 
-  # Stage A: child-level features (D1 + D2). Sibling ages (sib_age_min /
-  # sib_age_max) were dropped Nov 12, 2026: the harness found no gain
-  # (+0.0008, household SE 0.0008)
-  features_a <- c(
+  # Child-level features (D1 + D2), the base of every stage
+  features_core <- c(
     'age', 'male', 'income_pctile', 'n_members', 'region',
     'has_partner', 'p.age_pc', 'p.age_partner', 'single_father',
     'employment_choice_pc', 'partner_employment',
     'n_under5'
   )
 
-  # Stage C1: Stage A vector plus own type
-  features_c1 <- c(features_a, 'ecec_type')
+  # Stage A: core plus the other under-5 siblings' ages (sib_age_min /
+  # sib_age_max). Dropped Nov 12, 2026 on 2019 data (+0.0008, household SE
+  # 0.0008); restored Dec 19, 2026 after the 2024 harness challenger
+  # (+0.0040 log-likelihood, 2.03 household SE and 1.05 NB SE: meets the
+  # pre-committed rule). Tested for Stage A only, so the other stages keep
+  # the core vector
+  features_a <- c(features_core, 'sib_age_min', 'sib_age_max')
 
-  # Stage B: older child's Stage A vector, younger child's own features, and
+  # Stage C1: core plus own type
+  features_c1 <- c(features_core, 'ecec_type')
+
+  # Stage B: older child's core vector, younger child's own features, and
   # the older child's type and hours (D4)
-  features_b <- c(features_a, 'age_y', 'male_y', 'older_type', 'older_hours')
+  features_b <- c(features_core, 'age_y', 'male_y', 'older_type', 'older_hours')
 
   # Stage C2: Stage B vector plus the younger child's own type (D5)
   features_c2 <- c(features_b, 'ecec_type_y')
@@ -133,8 +139,8 @@ get_ecec_production_specs <- function() {
 
   #----------------------------------------------------------------------------
   # Production model specification for each imputation stage. Each spec is a
-  # list with 'family' ('baseline', 'ranger', 'glmnet', 'xgboost', or
-  # 'ensemble'), family hyperparameters, and 'lambda' (shrinkage weight
+  # list with 'family' ('baseline', 'ranger', 'glmnet', 'xgboost',
+  # 'xgboost_rf', 'rfsrc', 'grf' or 'ensemble'), family hyperparameters, and 'lambda' (shrinkage weight
   # toward the stage baseline: p = (1 - lambda) p_model + lambda p_baseline).
   # Values are the E5 winners from tests/analyze_ecec_imputation_cv.R.
   #
@@ -143,27 +149,29 @@ get_ecec_production_specs <- function() {
   # Returns: (list) Named list of specs (A, C1, B, C2, BR, C2R)
   #----------------------------------------------------------------------------
 
-  # E5 winners, tests/analyze_ecec_imputation_cv.R full run v4 of
-  # 2026-11-13 (NSECE tables identical to interface 202611122217; merged
-  # Home-Based type, 13 classes; 5 x 5 household-grouped folds; one-SE rule
-  # with the household-level paired SE; rfsrc excluded). Held-out share of the
-  # marginal's entropy explained: A 0.156, C1 0.175, B 0.503, C2 0.447,
-  # BR 0.408, C2R 0.396. Every pick is within about 1 household SE of the
-  # best candidate (B: best xgboost d3 w5, 0.96 SE; C2: best ranger n40
-  # m17, 0.61 SE). Under the Nadeau-Bengio SE the picks agree except C2
-  # (ranger n40 m17) and C2R (xgboost d4 w1); the household rule is the
-  # pre-committed default. glmnet B uses the harness's B interactions.
+  # E5 winners, tests/analyze_ecec_imputation_cv.R full run on the 2024
+  # NSECE (Dec 17, 2026; NSECE tables of interface 202612170226; 5 x 5
+  # household-grouped folds; one-SE rule with the household-level paired SE;
+  # rfsrc and xgboost-RF families included; hre2/v2dev_review/
+  # imputation_cv_2024/). Held-out share of the marginal's entropy explained:
+  # A 0.157, C1 0.072, B 0.504, C2 0.204, BR 0.394, C2R 0.162. Picks equal
+  # the best candidate (A, C1, BR, C2R) or are within 1 household SE of it
+  # (B: 0.01 SE; C2: 0.99 SE). Under the Nadeau-Bengio SE the picks agree;
+  # the naive SE prefers ranger/rfsrc for C2 and xgboost-RF for BR and C2R.
+  # Replaces the 2019 picks of Nov 13, 2026. glmnet C2 uses the harness's C2
+  # interactions.
   specs <- list(
     A   = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 20, lambda = 0),
-    C1  = list(family = 'xgboost', max_depth = 3, eta = 0.05, min_child_weight = 1,  lambda = 0.02),
-    B   = list(family = 'glmnet', alpha = 1, lambda = 0.2,
-               interactions = list(c('older_type', 'age_y'),
-                                   c('older_type', 'employment_choice_pc'),
-                                   c('older_type', 'older_hours'),
-                                   c('employment_choice_pc', 'age_y'))),
-    C2  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 1,  lambda = 0),
-    BR  = list(family = 'xgboost', max_depth = 2, eta = 0.05, min_child_weight = 5,  lambda = 0.3),
-    C2R = list(family = 'ranger',  num.trees = 1000, min.node.size = 20, mtry = 17, lambda = 0.05)
+    C1  = list(family = 'rfsrc', splitrule = 'gini', num.trees = 1000, min.node.size = 160, mtry = 4,
+               lambda = 0),
+    B   = list(family = 'xgboost_rf', num_parallel_tree = 500, max_depth = 6, min_child_weight = 1,
+               colsample_bynode = 0.5, subsample = 0.632, nrounds = 3, lambda = 0.05),
+    C2  = list(family = 'glmnet', alpha = 1, lambda = 0.1,
+               interactions = list(c('ecec_type_y', 'older_hours'),
+                                   c('ecec_type_y', 'older_type'),
+                                   c('ecec_type_y', 'employment_choice_pc'))),
+    BR  = list(family = 'xgboost', max_depth = 4, eta = 0.05, min_child_weight = 5,  lambda = 0.3),
+    C2R = list(family = 'xgboost', max_depth = 4, eta = 0.05, min_child_weight = 5,  lambda = 0.1)
   )
 
   # Every xgboost stage is a seed ensemble (see ECEC_XGB_N_SEEDS)

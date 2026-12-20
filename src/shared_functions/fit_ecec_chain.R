@@ -59,7 +59,7 @@ prepare_ecec_training_data <- function(child_features, pair_features) {
   c2 <- hours_rows(b)
 
   # Reversed pairs (sibling ages carried along for the harness challenger)
-  br <- reverse_ecec_pairs(b, child_features, c(specs$features$A, specs$sibling_age_features))
+  br <- reverse_ecec_pairs(b, child_features, unique(c(specs$features$A, specs$sibling_age_features)))
   c2r <- hours_rows(br)
 
   if (anyNA(c1$ecec_hours) || anyNA(c2$ecec_hours_y) || anyNA(c2r$ecec_hours_y)) {
