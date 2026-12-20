@@ -56,7 +56,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     # Params:
     #   - caregiver_base (df): one row per parent unit (hh_id,
     #     parent_unit_id), parent 1/2 attributes, primary_caregiver,
-    #     hours_pc, weeks_pc, hourly_earnings_pc, per_weight_pc,
+    #     hours_pc, weeks_pc, earnings_pc, per_weight_pc,
     #     employment_choice_observed, caregiver_unit
     #   - households (df): hh_id, region, income, n_members
     #   - children (df): hh_id, parent_unit_id, age (children 12 and under)
@@ -66,9 +66,15 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     #   cf_weeks_ft added
     #--------------------------------------------------------------------------
 
-    xs    <- c('age', 'male', 'educ', 'married', 'race', 'hispanic', 'lwage', 'has_partner',
+    # No own wage, own earnings among inputs: for workers (training rows)
+    # hourly earnings = annual earnings / (hours x weeks), and household
+    # income contains own earnings, so either lets the forest rebuild
+    # hours x weeks from its inputs (leak; Harris, 2026-12-19). Household
+    # income enters net of the caregiver's own earnings (other_income);
+    # partner's earnings, hours stay separate inputs
+    xs    <- c('age', 'male', 'educ', 'married', 'race', 'hispanic', 'has_partner',
                'partner_hours', 'partner_earn', 'n_children', 'k02', 'k35', 'k612', 'kmin',
-               'region', 'income', 'n_members')
+               'region', 'other_income', 'n_members')
     cat_x <- c('male', 'educ', 'married', 'race', 'hispanic', 'has_partner', 'region')
 
     wmedian <- function(x, w) { o <- order(x); x[o][which(cumsum(w[o]) >= sum(w) / 2)[1]] }
@@ -96,7 +102,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         married       = if_else(pc1, married1, married2),
         race          = if_else(pc1, race1, race2),
         hispanic      = if_else(pc1, hispanic1, hispanic2),
-        lwage         = log(pmax(hourly_earnings_pc, 0.01)),
+        earnings_pc   = coalesce(earnings_pc, 0),
         has_partner   = as.integer(n_parents == 2),
         partner_hours = if_else(n_parents == 2, coalesce(if_else(pc1, hours2, hours1), 0), 0),
         partner_earn  = if_else(n_parents == 2, coalesce(if_else(pc1, baseline_earnings2, baseline_earnings1), 0), 0),
@@ -109,6 +115,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       left_join(households %>% select(hh_id, region, income, n_members), by = 'hh_id') %>%
       left_join(kids, by = c('hh_id', 'parent_unit_id')) %>%
       mutate(
+        # Household income less caregiver's own annual earnings (wages +
+        # self-employment, earnings_pc)
+        other_income = income - earnings_pc,
         k02  = coalesce(k02, 0L),
         k35  = coalesce(k35, 0L),
         k612 = coalesce(k612, 0L),
