@@ -41,17 +41,21 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # Local helpers (used multiple times below)
   #---------------------------------------------------------------------------
 
-  fill_cf_hours_weeks <- function(caregiver_base, households, children, seed) {
+  fill_cf_hours_weeks <- function(caregiver_base, households, children) {
 
     #--------------------------------------------------------------------------
     # Primary caregiver's weekly hours, annual weeks under work choices not
-    # made: regression forests, one per work state (pt, ft) and target
-    # (hours_pc, weeks_pc), trained on non-caregiver units observed in that
-    # state, case weights per_weight_pc. Replaces per-state weighted means
-    # (won fill1208 out-of-sample test, Anna, 2026-12-08). Predicts for every
-    # unit -- caller uses prediction only for choice not made. NA predictor
-    # at prediction -> training weighted median (numeric), weighted mode
-    # (categorical). Hours clamped >= 0, weeks to [0, 52].
+    # made: weighted least squares (1a fill_reg_x(), fill_reg_predict()), one
+    # per work state (pt, ft) and target (hours_pc, weeks_pc), trained on
+    # non-caregiver units observed in that state, weights per_weight_pc.
+    # Replaced regression forests (2026-12-08) once their leaking inputs
+    # (own wage, household income w/ own earnings) were dropped: on fixed
+    # inputs the regression wins all eight fill tests (2019, 2024 x pt, ft x
+    # hours, weeks), mostly by the bias route -- the forests were biased
+    # (Harris, 2026-12-19; docs/nsece_2019_to_2024_crosswalk.md). Predicts
+    # for every unit -- caller uses prediction only for choice not made. NA
+    # predictor at prediction -> training weighted median (numeric),
+    # weighted mode (categorical). Hours clamped >= 0, weeks to [0, 52].
     #
     # Params:
     #   - caregiver_base (df): one row per parent unit (hh_id,
@@ -60,7 +64,6 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     #     employment_choice_observed, caregiver_unit
     #   - households (df): hh_id, region, income, n_members
     #   - children (df): hh_id, parent_unit_id, age (children 12 and under)
-    #   - seed (int): ranger seed
     #
     # Returns: (df) caregiver_base w/ cf_hours_pt, cf_weeks_pt, cf_hours_ft,
     #   cf_weeks_ft added
@@ -68,7 +71,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
     # No own wage, own earnings among inputs: for workers (training rows)
     # hourly earnings = annual earnings / (hours x weeks), and household
-    # income contains own earnings, so either lets the forest rebuild
+    # income contains own earnings, so either lets a fill rebuild
     # hours x weeks from its inputs (leak; Harris, 2026-12-19). Household
     # income enters net of the caregiver's own earnings (other_income);
     # partner's earnings, hours stay separate inputs
@@ -149,27 +152,24 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       old <- X %>% filter(train_ok, state == s)
       fill <- X$state != s & !is.na(X$w)
 
+      # Design on training + prediction rows together (same dummy columns),
+      # fill_reg_x(): categories -> dummies, negative values (other income,
+      # partner earnings below 0) -> 0 plus a flag
+      x_all <- fill_reg_x(bind_rows(as.data.frame(tr[, xs]), as.data.frame(Xp)), xs, cat_x)
+      i_tr  <- seq_len(nrow(tr))
+
       for (v in c('hours_pc', 'weeks_pc')) {
-        rf <- ranger(
-          x             = as.data.frame(tr[, xs]),
-          y             = tr[[v]],
-          num.trees     = CF_HOURS_RF_NUM_TREES,
-          min.node.size = CF_HOURS_RF_MIN_NODE_SIZE,
-          mtry          = length(xs),  # all 18 -- earnings dominant, sqrt (4) misses it
-          case.weights  = tr$w,
-          seed          = seed
-        )
-        pred <- predict(rf, data = as.data.frame(Xp))$predictions
+        pred <- fill_reg_predict(x_all[i_tr, , drop = FALSE], tr[[v]], tr$w, x_all[-i_tr, , drop = FALSE])
         pred <- if (v == 'hours_pc') pmax(pred, 0) else pmin(pmax(pred, 0), 52)
         out_col <- paste0(if (v == 'hours_pc') 'cf_hours_' else 'cf_weeks_', s)
         caregiver_base[[out_col]] <- pred
 
-        cat('  Forest', s, v, ':', nrow(tr), 'training records;',
+        cat('  Regression', s, v, ':', nrow(tr), 'training records;',
             'weighted mean prediction for units not observed in', s, '=',
             round(weighted.mean(pred[fill], X$w[fill], na.rm = TRUE), 2),
             '| old state mean =', round(weighted.mean(old[[v]], old$w, na.rm = TRUE), 2), '\n')
       }
-      cat('  Forest', s, ': NA predictor values replaced at prediction (all units):', n_replaced, '\n')
+      cat('  Regression', s, ': NA predictor values replaced at prediction (all units):', n_replaced, '\n')
     }
 
     caregiver_base
@@ -1626,9 +1626,10 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         ),
         # Caregiver not at work now w/ past-year hours, weeks: own past
         # hours, weeks fill work choice they match (pt < 35 h, else ft);
-        # other work choice keeps forest. CPS ASEC linked-year test (acc1210,
-        # 2026-12-10): next-year earnings MAE $23.7k vs forest $31.7k, bias
-        # +$3.4k vs +$12.6k
+        # other work choice keeps the regression fill. CPS ASEC linked-year
+        # test (acc1210, 2026-12-10): next-year earnings MAE $23.7k vs the
+        # then forest $31.7k, bias +$3.4k vs +$12.6k (forest w/ own-wage
+        # inputs, before 2026-12-19 fix; regression not tested here)
         past_hours_pc = if_else(primary_caregiver == 1, past_hours1, past_hours2),
         past_weeks_pc = if_else(primary_caregiver == 1, past_weeks1, past_weeks2),
         own_past_cls  = case_when(
@@ -1643,7 +1644,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         sum(caregiver_base$own_past_cls %in% 'pt'), '| ft', sum(caregiver_base$own_past_cls %in% 'ft'), ')\n')
 
     # Mean hours, weeks by observed employment status -- used for 'none'
-    # counterfactual only; pt, ft counterfactuals take per-unit forest
+    # counterfactual only; pt, ft counterfactuals take per-unit regression
     # predictions (fill_cf_hours_weeks(), cf_* columns)
     mean_hours_weeks <- caregiver_base %>%
       filter(!(caregiver_unit %in% 1L)) %>%
@@ -1655,12 +1656,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       ) %>%
       complete(employment_choice = c('none', 'pt', 'ft'), fill = list(mean_hours = 0, mean_weeks = 0))
 
-    # Per-unit hours, weeks under pt, ft -- forests (seed offset 1213 -- 1a uses 1208-1212)
+    # Per-unit hours, weeks under pt, ft -- weighted regressions
     caregiver_base <- fill_cf_hours_weeks(
       caregiver_base,
       households = processed_acs_2019$households,
-      children   = processed_acs_2019$children,
-      seed       = random_seed_base + 1213
+      children   = processed_acs_2019$children
     )
 
     # John's reference-period scalars for ACS base year (1 if none)
@@ -1697,7 +1697,7 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
         # Observed choice keeps own hours, weeks; pt, ft not made -> own past
         # hours, weeks if choice matches them (own_past_cls), else unit's
-        # forest prediction; 'none' not made -> state mean (as before)
+        # regression prediction; 'none' not made -> state mean (as before)
         cf_hours        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_hours_pc,
                                     employment_choice == 'pt' ~ cf_hours_pt,
                                     employment_choice == 'ft' ~ cf_hours_ft,

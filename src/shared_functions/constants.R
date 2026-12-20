@@ -330,16 +330,6 @@ SIMULATION_VARIABLE_COLS <- c(
 
 
 #------------------------------------------------------------------------------
-# Hours, weeks under work choices not made (1b fill_cf_hours_weeks()) --
-# regression forests per work state (pt, ft), target (hours, weeks)
-#------------------------------------------------------------------------------
-
-CF_HOURS_RF_NUM_TREES     <- 1000L  # Trees per forest -- 2026-12-08 settings test: 1000 trees, mtry all, min node 5 cut annual-hours MAE 17-27% (seeds 77-80 confirmed)
-CF_HOURS_RF_MIN_NODE_SIZE <- 5L     # ranger min.node.size
-
-
-
-#------------------------------------------------------------------------------
 # NSECE fills (1a) -- forests for parent sex, parent work hours, unpriced
 # center cells, admin center full-time share
 #------------------------------------------------------------------------------
