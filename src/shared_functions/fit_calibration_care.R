@@ -345,7 +345,7 @@ calib_care_fit_stats <- function(prep, A, const, maps) {
 
 
 calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 200, max_step = 2,
-                                  kernels = NULL) {
+                                  kernels = NULL, r_offset = NULL) {
 
   #----------------------------------------------------------------------------
   # Exact solve of the score equations of a set of unpenalized constants in
@@ -362,7 +362,11 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   #
   # Params:
   #   - blocks (list): each with Zbase (n x J), Phat (n x J), S (J x p),
-  #     wh (n), moments (list of list(w = n vec, S = J x p))
+  #     wh (n), moments (list of list(w = n vec, S = J x p)). A block may
+  #     carry idx (int vec): the positions in par of the parameters its S
+  #     columns refer to (S is then J x length(idx)); default all of par.
+  #     Used by the cell-intercept solvers, where each block touches only a
+  #     few of many constants
   #   - par (dbl vec): starting values (length p); fixed entries kept
   #   - fixed (lgl vec): parameters held at their starting values
   #   - tol (dbl): convergence tolerance on max |residual| / total weight
@@ -371,6 +375,9 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   #   - kernels (list): calib_care_kernels() for the compiled block moments
   #     (calib_logit_block_cpp(); same residuals and Jacobian up to
   #     rounding), or NULL (R code)
+  #   - r_offset (dbl vec): constant added to the residual (length p), or
+  #     NULL. Moves the targets of the score equations (pseudo-count
+  #     shrinkage of thin cells: target share times weight, minus the data's)
   #
   # Returns: (list) par, resid (residual vector at par), iter, converged
   #----------------------------------------------------------------------------
@@ -397,30 +404,32 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
   }
 
   evaluate <- function(par, need_hess = TRUE) {
-    r <- numeric(p)
+    r <- if (is.null(r_offset)) numeric(p) else r_offset
     H <- matrix(0, p, p)
     for (b in blocks) {
       n <- nrow(b$Zbase)
       if (n == 0) next
+      # Parameters this block's S refers to (all of them unless idx is given)
+      idx <- b$idx %||% seq_len(p)
       if (!is.null(kernels)) {
         q <- ncol(b$W)
-        shift <- drop(b$S %*% par)
+        shift <- drop(b$S %*% par[idx])
         use_ez <- is.finite(b$zspread) && b$zspread + diff(range(shift)) < 600
         km <- kernels$logit_block(b$Zt, b$EZt, shift, b$W, b$S, q, use_ez, kernels$threads %||% 1L)
         for (m in seq_along(b$moments)) {
-          r <- r + drop(crossprod(b$moments[[m]]$S, b$WPhat[, m] - km$WP[, m]))
+          r[idx] <- r[idx] + drop(crossprod(b$moments[[m]]$S, b$WPhat[, m] - km$WP[, m]))
         }
-        if (need_hess) H <- H + crossprod(b$S, km$WP[, q] * b$S) - km$EE
+        if (need_hess) H[idx, idx] <- H[idx, idx] + crossprod(b$S, km$WP[, q] * b$S) - km$EE
         next
       }
-      P <- calib_softmax_rows(b$Zbase + rep(drop(b$S %*% par), each = n))$P
+      P <- calib_softmax_rows(b$Zbase + rep(drop(b$S %*% par[idx]), each = n))$P
       D <- b$Phat - P
       for (mm in b$moments) {
-        r <- r + drop(crossprod(mm$S, colSums(mm$w * D)))
+        r[idx] <- r[idx] + drop(crossprod(mm$S, colSums(mm$w * D)))
       }
       if (need_hess) {
         E <- P %*% b$S
-        H <- H + crossprod(b$S, colSums(b$wh * P) * b$S) - crossprod(E, b$wh * E)
+        H[idx, idx] <- H[idx, idx] + crossprod(b$S, colSums(b$wh * P) * b$S) - crossprod(E, b$wh * E)
       }
     }
     list(r = r, H = H)
@@ -458,7 +467,8 @@ calib_solve_constants <- function(blocks, par, fixed, tol = 1e-12, max_iter = 20
 
 
 
-calib_fixed_constants <- function(blocks, par, always_fixed, floor_value = -30) {
+calib_fixed_constants <- function(blocks, par, always_fixed, floor_value = -30,
+                                  target_offset = NULL) {
 
   #----------------------------------------------------------------------------
   # Decide which constants are free. A constant is unidentified (held at 0)
@@ -471,18 +481,23 @@ calib_fixed_constants <- function(blocks, par, always_fixed, floor_value = -30) 
   #   - par (dbl vec): starting values
   #   - always_fixed (lgl vec): normalizations (e.g. Parent Only)
   #   - floor_value (dbl): value for constants with zero label mass
+  #   - target_offset (dbl vec): added to the label mass of every constant
+  #     (calib_solve_constants()'s r_offset), or NULL
   #
   # Returns: (list) par (adjusted start), fixed (lgl vec), n_floor (int),
-  #   n_unidentified (int)
+  #   n_unidentified (int), unident, floored (lgl vecs)
   #----------------------------------------------------------------------------
 
   p <- length(par)
   support <- numeric(p)
-  target <- numeric(p)
+  target <- if (is.null(target_offset)) numeric(p) else target_offset
   for (b in blocks) {
     if (nrow(b$Zbase) == 0) next
-    support <- support + colSums(abs(b$S)) * nrow(b$Zbase)
-    for (mm in b$moments) target <- target + drop(crossprod(mm$S, colSums(mm$w * b$Phat)))
+    idx <- b$idx %||% seq_len(p)
+    support[idx] <- support[idx] + colSums(abs(b$S)) * nrow(b$Zbase)
+    for (mm in b$moments) {
+      target[idx] <- target[idx] + drop(crossprod(mm$S, colSums(mm$w * b$Phat)))
+    }
   }
   wtot <- sum(vapply(blocks, function(b) sum(b$wh), numeric(1)))
   unident <- support == 0 & !always_fixed
@@ -490,7 +505,8 @@ calib_fixed_constants <- function(blocks, par, always_fixed, floor_value = -30) 
   par[unident] <- 0
   par[floored] <- floor_value
   list(par = par, fixed = always_fixed | unident | floored,
-       n_floor = sum(floored), n_unidentified = sum(unident))
+       n_floor = sum(floored), n_unidentified = sum(unident),
+       unident = unident, floored = floored)
 }
 
 
@@ -576,6 +592,197 @@ calib_solve_care_constants <- function(prep, A, const, maps, tol = 1e-12, max_it
   }
   names(resid) <- c('none', 'pt', 'ft')
   list(const = const, resid = resid, info = do.call(rbind, info))
+}
+
+
+
+calib_cell_shrink_offset <- function(target, weight, n_fam, pooled, min_n, pseudo_n) {
+
+  #----------------------------------------------------------------------------
+  # Pseudo-count shrinkage of thin cells, as a shift of the score-equation
+  # targets. A cell with 0 < n_fam < min_n families (unweighted) is fit to
+  # the blended shares
+  #   s* = (n_fam s_cell + pseudo_n s_pooled) / (n_fam + pseudo_n)
+  # instead of its own shares s_cell: as if pseudo_n families with the pooled
+  # shares had been added to it. The blend is strictly positive wherever the
+  # pooled share is, so a thin cell's intercepts stay finite.
+  #
+  # Params:
+  #   - target (dbl matrix): cells x statistics weighted label mass
+  #       (weight x share) of every cell
+  #   - weight (dbl vec): total weight of every cell
+  #   - n_fam (int vec): unweighted families in every cell
+  #   - pooled (dbl vec): pooled shares of the statistics
+  #   - min_n (int): cells with fewer families are shrunk
+  #   - pseudo_n (dbl): pseudo-count, in families
+  #
+  # Returns: (list) offset (cells x statistics change of the target mass; 0
+  #   for cells that are not thin), thin (lgl vec)
+  #----------------------------------------------------------------------------
+
+  thin <- n_fam > 0 & n_fam < min_n
+  offset <- matrix(0, nrow(target), ncol(target))
+  for (g in which(thin)) {
+    share <- target[g, ] / weight[g]
+    blend <- (n_fam[g] * share + pseudo_n * pooled) / (n_fam[g] + pseudo_n)
+    offset[g, ] <- weight[g] * (blend - share)
+  }
+  list(offset = offset, thin = thin)
+}
+
+
+
+calib_solve_care_cell_constants <- function(prep, const, maps, n_cells, min_n = 30, pseudo_n = 10,
+                                            tol = 1e-12, max_iter = 100, kernels = NULL) {
+
+  #----------------------------------------------------------------------------
+  # Care intercepts by cell (maximum likelihood without trees): within each
+  # nest, delta_{e,g,c} for every cell g of the CHILD (Parent Only = 0)
+  # matches the child-level care shares of the children in that cell whose
+  # caregiver is observed in e (child weights); the concordance constants
+  # theta_{e,t} and phi_e stay pooled over cells and match the pairs'
+  # same-type and same-cell shares in e (care weights). These are the score
+  # equations of the weighted soft-label likelihood of an intercept-only
+  # model, so the solution is its maximum likelihood estimate. The two
+  # children of a pair row each use their own cell.
+  #
+  # Thin cells (fewer than min_n unweighted families with a child in the
+  # cell and nest): targets blended with the nest's pooled shares
+  # (calib_cell_shrink_offset()). Cells with no child in a nest keep the
+  # nest's pooled intercepts (const$delta, the starting values).
+  #
+  # Params:
+  #   - prep (list): prepared data with V parts and the children's cells
+  #       (cc1, cc2 per type)
+  #   - const (list): constants layer with the pooled solution (delta,
+  #       theta, phi: starting values and fallback for empty cells)
+  #   - maps (list): calib_cell_maps()
+  #   - n_cells (int): number of cells
+  #   - min_n (int), pseudo_n (dbl): shrinkage rule
+  #   - tol, max_iter: solver settings
+  #   - kernels (list): calib_care_kernels() or NULL (R code)
+  #
+  # Returns: (list) delta_cell (3 x n_cells x 13 array), theta, phi, info
+  #   (df by nest and cell: n_fam, weight, thin, empty, n_floor), solver (df
+  #   by nest: iter, converged), max_resid (largest share residual of the
+  #   solved equations, relative to the cell's or the nest's weight)
+  #----------------------------------------------------------------------------
+
+  nC <- maps$n_class; nT <- length(maps$types); nK <- nT + 1
+  G <- n_cells
+  p <- nC * G + nK
+  cols_of <- function(g) (g - 1L) * nC + seq_len(nC)
+  kcols <- nC * G + seq_len(nK)
+  zK1 <- matrix(0, nC, nK); zK2 <- matrix(0, nC^2, nK); zC2 <- matrix(0, nC^2, nC)
+  KP <- cbind(maps$Tm, maps$Fv)
+  always_fixed <- rep(FALSE, p)
+  always_fixed[(seq_len(G) - 1L) * nC + maps$po] <- TRUE
+
+  delta_cell <- array(0, c(3, G, nC), dimnames = list(c('none', 'pt', 'ft'), NULL, NULL))
+  theta <- const$theta; phi <- const$phi
+  info <- list(); solver <- list(); max_resid <- 0
+
+  for (e in 1:3) {
+    blocks <- list()
+    target <- matrix(0, G, nC); weight <- numeric(G); fams <- vector('list', G)
+    w_pair <- 0
+    for (nm in names(prep$types)) {
+      tp <- prep$types[[nm]]
+      if (length(tp$nc) == 0) next
+      sel_e <- which(tp$e_nc == e)
+      if (length(sel_e) == 0) next
+      g1 <- tp$cc1[tp$nc[sel_e]]
+      g2 <- if (tp$pair) tp$cc2[tp$nc[sel_e]] else NULL
+      key <- if (tp$pair) (g1 - 1L) * G + g2 else g1
+      for (k in sort(unique(key))) {
+        sel <- sel_e[key == k]
+        rows <- tp$nc[sel]
+        Phat <- tp$lab_nc[sel, , drop = FALSE]
+        Zb <- tp$Vobs_nc[sel, , drop = FALSE]
+        if (!tp$pair) {
+          g <- k
+          w <- tp$w_child[rows, 1]
+          S <- cbind(diag(nC), zK1)
+          blocks[[length(blocks) + 1]] <- list(Zbase = Zb, Phat = Phat, S = S, wh = w,
+                                               idx = c(cols_of(g), kcols),
+                                               moments = list(list(w = w, S = S)))
+          target[g, ] <- target[g, ] + colSums(w * Phat)
+          weight[g] <- weight[g] + sum(w)
+          fams[[g]] <- c(fams[[g]], tp$fam[rows])
+        } else {
+          ga <- (k - 1L) %/% G + 1L; gb <- (k - 1L) %% G + 1L
+          wc1 <- tp$w_child[rows, 1]; wc2 <- tp$w_child[rows, 2]; wp <- tp$w_care[rows]
+          if (ga == gb) {
+            blk <- list(S = cbind(maps$M1 + maps$M2, KP), idx = c(cols_of(ga), kcols),
+                        moments = list(list(w = wc1, S = cbind(maps$M1, zK2)),
+                                       list(w = wc2, S = cbind(maps$M2, zK2)),
+                                       list(w = wp, S = cbind(zC2, KP))))
+          } else {
+            blk <- list(S = cbind(maps$M1, maps$M2, KP), idx = c(cols_of(ga), cols_of(gb), kcols),
+                        moments = list(list(w = wc1, S = cbind(maps$M1, zC2, zK2)),
+                                       list(w = wc2, S = cbind(zC2, maps$M2, zK2)),
+                                       list(w = wp, S = cbind(zC2, zC2, KP))))
+          }
+          blocks[[length(blocks) + 1]] <- c(list(Zbase = Zb, Phat = Phat, wh = (wc1 + wc2) / 2), blk)
+          target[ga, ] <- target[ga, ] + colSums(wc1 * (Phat %*% maps$M1))
+          target[gb, ] <- target[gb, ] + colSums(wc2 * (Phat %*% maps$M2))
+          weight[ga] <- weight[ga] + sum(wc1); weight[gb] <- weight[gb] + sum(wc2)
+          fams[[ga]] <- c(fams[[ga]], tp$fam[rows]); fams[[gb]] <- c(fams[[gb]], tp$fam[rows])
+          w_pair <- w_pair + sum(wp)
+        }
+      }
+    }
+    n_fam <- vapply(fams, function(f) length(unique(f)), integer(1))
+    pooled <- if (sum(weight) > 0) colSums(target) / sum(weight) else rep(0, nC)
+    sh <- calib_cell_shrink_offset(target, weight, n_fam, pooled, min_n, pseudo_n)
+    r_off <- c(as.vector(t(sh$offset)), rep(0, nK))
+
+    # Start (and value of cells without children in this nest): pooled
+    par0 <- c(rep(const$delta[e, ], G), const$theta[e, ], const$phi[e])
+    fx <- calib_fixed_constants(blocks, par0, always_fixed, target_offset = r_off)
+    fx$par[fx$unident] <- par0[fx$unident]
+    sol <- calib_solve_constants(blocks, fx$par, fx$fixed, tol, max_iter, kernels = kernels,
+                                 r_offset = r_off)
+    delta_cell[e, , ] <- matrix(sol$par[seq_len(nC * G)], G, nC, byrow = TRUE)
+    theta[e, ] <- sol$par[kcols[seq_len(nT)]]
+    phi[e] <- sol$par[p]
+
+    free <- !fx$fixed
+    den <- c(rep(pmax(weight, 1e-300), each = nC), rep(max(w_pair, 1e-300), nK))
+    if (any(free)) max_resid <- max(max_resid, abs(sol$resid[free] / den[free]))
+    floor_m <- matrix(fx$floored[seq_len(nC * G)], G, nC, byrow = TRUE)
+    info[[e]] <- data.frame(nest = c('none', 'pt', 'ft')[e], cell = seq_len(G), n_fam = n_fam,
+                            weight = weight, thin = sh$thin, empty = n_fam == 0,
+                            n_floor = rowSums(floor_m))
+    solver[[e]] <- data.frame(nest = c('none', 'pt', 'ft')[e], iter = sol$iter,
+                              converged = sol$converged, n_floor = fx$n_floor,
+                              n_unidentified = fx$n_unidentified)
+  }
+  list(delta_cell = delta_cell, theta = theta, phi = phi, info = do.call(rbind, info),
+       solver = do.call(rbind, solver), max_resid = max_resid)
+}
+
+
+
+calib_care_cell_margin <- function(delta_cell, e, cell) {
+
+  #----------------------------------------------------------------------------
+  # Cell intercepts delta_{e,g,.} of a set of children.
+  #
+  # Params:
+  #   - delta_cell (dbl array): 3 x n_cells x 13
+  #   - e (int vec or int): nest of each child (1 none, 2 pt, 3 ft)
+  #   - cell (int vec): cell of each child
+  #
+  # Returns: (dbl matrix) length(cell) x 13
+  #----------------------------------------------------------------------------
+
+  d <- dim(delta_cell)
+  if (anyNA(cell) || any(cell < 1 | cell > d[2])) {
+    stop('calib_care_cell_margin: child cells must be in 1..', d[2], ' (the cells of the fit).')
+  }
+  flat <- matrix(delta_cell, d[1] * d[2], d[3])
+  flat[(cell - 1L) * d[1] + rep_len(e, length(cell)), , drop = FALSE]
 }
 
 
@@ -687,7 +894,12 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   # Frozen structure (structure = care part of a previous fit): replay the
   # same number of rounds on the stored splits, recomputing every tree's leaf
   # values by xgboost's Newton step on the current objective (current V,
-  # lambda), with the constants re-solved at the same block points.
+  # lambda), with the constants re-solved at the same block points. A
+  # constants-only reference (no trees) is refit as constants only.
+  #
+  # Cell intercepts (control$care_cells): no booster; intercepts by nest,
+  # care option and the child's cell (calib_solve_care_cell_constants()),
+  # returned as the margin A, with pooled concordance constants.
   #
   # Params:
   #   - prep (list): prepared data with V parts
@@ -698,7 +910,8 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   #
   # Returns: (list) structure (tree table or NULL), leafval, A (booster
   #   margins at the observed nest), const, n_rounds, stop_reason, history
-  #   (data frame: rounds, tv, ll), resid, info
+  #   (data frame: rounds, tv, ll), resid, info, cells (NULL, or the cell
+  #   table and largest residual of the cell solve)
   #----------------------------------------------------------------------------
 
   nB <- nrow(prep$x_obs)
@@ -724,7 +937,33 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   stop_reason <- 'constants only'
   block <- control$block_rounds
 
-  if (is.null(structure) && control$max_rounds > 0) {
+  cells <- NULL
+  if (isTRUE(control$care_cells)) {
+
+    #--- Intercepts by the child's cell instead of the booster (maximum
+    # likelihood without trees). The cell intercepts are carried as the
+    # per-child margin A (the booster's place in the utility); the pooled
+    # delta is then 0 and theta / phi stay pooled
+    if (!is.null(structure$structure)) {
+      stop('calib_fit_care: care_cells = TRUE cannot be combined with a tree structure; ',
+           'use a constants-only reference fit.')
+    }
+    cells <- calib_solve_care_cell_constants(prep, const, maps, prep$n_care_cells,
+                                             control$cell_min_n, control$cell_pseudo_n,
+                                             control$const_tol, control$const_max_iter, kernels)
+    const$delta_pooled <- const$delta
+    const$delta[] <- 0
+    const$delta_cell <- cells$delta_cell
+    const$theta <- cells$theta
+    const$phi <- cells$phi
+    for (tp in prep$types) {
+      if (length(tp$nc) == 0) next
+      A[tp$b1, ] <- calib_care_cell_margin(cells$delta_cell, tp$e_nc, tp$cc1[tp$nc])
+      if (tp$pair) A[tp$b2, ] <- calib_care_cell_margin(cells$delta_cell, tp$e_nc, tp$cc2[tp$nc])
+    }
+    stop_reason <- 'cell intercepts'
+
+  } else if (is.null(structure) && control$max_rounds > 0) {
 
     #--- Grow a new booster (custom objective). One xgb.train() call; a
     # post-iteration callback re-solves the constants every block_rounds
@@ -786,7 +1025,7 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     }
     A <- A_tab
 
-  } else if (!is.null(structure)) {
+  } else if (!is.null(structure$structure)) {
 
     #--- Frozen structure: replay the rounds, refitting leaf values
     tree_struct <- structure$structure
@@ -815,9 +1054,15 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
     stop_reason <- 'frozen structure'
   }
 
-  # Final exact constants (Step 4, care part) and caregiver-unit constants
-  sc <- solve_const(A, const)
-  const <- sc$const
+  # Final exact constants (Step 4, care part) and caregiver-unit constants.
+  # With cell intercepts the cell solve above is final (a pooled re-solve
+  # would undo the shrinkage of thin cells)
+  if (is.null(cells)) {
+    sc <- solve_const(A, const)
+    const <- sc$const
+  } else {
+    sc$info <- cells$solver
+  }
   cg <- calib_solve_caregiver_constants(prep, const, maps, control$const_tol, control$const_max_iter,
                                         kernels)
   const <- cg$const
@@ -834,5 +1079,6 @@ calib_fit_care <- function(prep, maps, control, structure = NULL) {
   list(structure = tree_struct, leafval = leafval, block_rounds = block, A = A, const = const,
        n_rounds = n_rounds, stop_reason = stop_reason, history = history, tv = st$tv, ll = st$ll,
        tv_by_type = st$tv_by_type, resid = sc$resid, resid_cg = cg$resid,
-       info = sc$info, info_cg = cg$info)
+       info = sc$info, info_cg = cg$info,
+       cells = if (is.null(cells)) NULL else list(info = cells$info, max_resid = cells$max_resid))
 }
