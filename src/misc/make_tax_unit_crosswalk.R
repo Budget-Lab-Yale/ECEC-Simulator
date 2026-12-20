@@ -4,7 +4,7 @@
 # Converts Affordability-Index ACS tax units, AGI (Budget-Lab-Yale/
 # Affordability-Index, full income chain) to 1b tax-unit crosswalk
 # (serialno, sporder, tax_unit, agi, magi, agi_wages,
-# acs_wages_box1, premium_tier, filer, mars). 1b reads it as
+# acs_wages_box1, premium_tier, filer, mars, n_returns). 1b reads it as
 # tax_unit_crosswalk_r1_<year>.csv beside ipums_usa.csv for ACS years where
 # IPUMS lacks TAXID, ADJGINC (2024).
 #
@@ -20,10 +20,12 @@
 # returns the tax shells run (src/tax_shells/; Anna, 2026-12-07, was mean over 5
 # implicates). Unit w/o return -> 0.
 # Also per unit: agi_wages (donor Box 1 wages in that AGI),
-# acs_wages_box1 (unit's ACS wages, Box 1 concept), premium_tier (section 125
-# premium tier); per person: filer (1 = primary or spouse). 1b passes the last
-# two to the tax shells, which move taxable, not gross, wages in unchosen work
-# choices.
+# acs_wages_box1 (unit's ACS wages, Box 1 concept), n_returns (number of
+# primary returns in the unit, 0 if none); per person: premium_tier (section
+# 125 premium tier of that person's own return; 0 for dependents on a
+# two-return unit), filer (1 = primary or spouse). 1b passes the caregiver's
+# return premium and computes Box 1 changes on the caregiver's own return,
+# holding the partner's return fixed when a couple files two returns.
 # Source: John Iselin's newest production income run -- R1_census (2026-12-12, D192)
 # in his data/interim/weights_census/income/<year>, already in this layout --
 # snapshot it (his folders get overwritten on promote). Earlier: V10_census
@@ -80,7 +82,7 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
   #   - ai_income_dir (chr): Affordability-Index data/interim/income
   #
   # Returns: (tibble) serialno, sporder, tax_unit, agi, magi, agi_wages,
-  #   acs_wages_box1, premium_tier, filer, mars -- one row per person
+  #   acs_wages_box1, premium_tier, filer, mars, n_returns -- one row per person
   #----------------------------------------------------------------------------
 
   year_dir <- file.path(ai_income_dir, year)
@@ -100,7 +102,7 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
   # + nontaxable pensions (gross minus taxable) + nontaxable Social Security
   # (donor gross benefit y_social_security, AI D77, minus calculator txbl_ss).
   # Federal file lacks exempt_int, pension split -- from AI donor pool by donor_id
-  fed_cols <- c('tu_id', 'mars', 'is_dependent_return', 'donor_id', 'agi', 'txbl_ss', 'y_wages', 'y_wages_box1',
+  fed_cols <- c('tu_id', 'part', 'mars', 'is_dependent_return', 'donor_id', 'agi', 'txbl_ss', 'y_wages', 'y_wages_box1',
                 'y_social_security', 'acs_wages_box1', 'wage_premium_tier')
   miss <- setdiff(fed_cols, names(open_dataset(fed_files[1])$schema))
   if (length(miss) > 0) {
@@ -149,27 +151,56 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
       stop(sum(is.na(unit_agi$magi_exempt)), ' return(s) with donor in neither donor pool nor Tax-Data: ', td_file)
     }
   }
+  # For two-return couples (part 1 = primary, part 2 = spouse), keep each
+  # return's own premium tier so 1b does not pool or reassign premiums across
+  # separate returns.
+  two_ids <- unique(unit_agi$tu_id[duplicated(unit_agi$tu_id)])
+  split_ret_prem <- unit_agi %>%
+    filter(tu_id %in% two_ids)
+  stopifnot(all(split_ret_prem$part %in% c(1L, 2L)))
+  split_ret_prem <- split_ret_prem %>%
+    transmute(
+      tu_id,
+      person_role        = if_else(part == 1L, 'primary', 'spouse'),
+      split_premium_tier = wage_premium_tier
+    )
+  stopifnot(!anyDuplicated(split_ret_prem[c('tu_id', 'person_role')]))
+
   unit_agi <- unit_agi %>%
-    mutate(magi =agi + (y_wages - y_wages_box1) + magi_exempt + (y_social_security - txbl_ss)) %>%
-    group_by(tu_id) %>%
-    summarise(agi = sum(agi), magi = sum(magi), agi_wages = sum(y_wages_box1), acs_wages_box1 = sum(acs_wages_box1),
-              premium_tier = sum(wage_premium_tier),
-              # Filing status of unit's return (1 single, 2 joint, 3 separate, 4 HoH) --
-              # separate filers' two rows -> 3. Couple's two unmarried returns -> 2:
-              # 1b keeps the couple one unit w/ summed AGI (Anna, 2026-12-09); tax
-              # shells keep the two returns apart
-              mars = if (any(mars == 3L)) 3L else if (n() > 1) 2L else as.integer(first(mars)),
-              n_returns = n(), .groups = 'drop')
-  cat('  Units w/ two returns: separate', sum(unit_agi$mars == 3L & unit_agi$n_returns > 1),
-      '| unmarried split -> joint', sum(unit_agi$mars == 2L & unit_agi$n_returns > 1), '\n')
-  unit_agi <- unit_agi %>% select(-n_returns)
+    mutate(magi = agi + (y_wages - y_wages_box1) + magi_exempt + (y_social_security - txbl_ss)) %>%
+    as.data.table()
+  unit_agi <- unit_agi[, .(
+    agi               = sum(agi),
+    magi              = sum(magi),
+    agi_wages         = sum(y_wages_box1),
+    acs_wages_box1    = sum(acs_wages_box1),
+    unit_premium_tier = sum(wage_premium_tier),
+    has_mfs           = any(mars == 3L),
+    first_mars        = as.integer(mars[1L]),
+    n_returns         = .N
+  ), by = tu_id] %>%
+    as_tibble() %>%
+    mutate(
+      # Filing status of unit's return (1 single, 2 joint, 3 separate, 4 HoH) --
+      # separate filers' two rows -> 3. Couple's two unmarried returns -> 2:
+      # 1b keeps the couple one unit w/ summed AGI (Anna, 2026-12-09); tax
+      # shells keep the two returns apart
+      mars = if_else(has_mfs, 3L, if_else(n_returns > 1L, 2L, first_mars))
+    ) %>%
+    select(-has_mfs, -first_mars)
+  stopifnot(all(unit_agi$n_returns %in% c(1L, 2L)))
+  cat('  Units w/ two returns: separate', sum(unit_agi$mars == 3L & unit_agi$n_returns > 1L),
+      '| unmarried split -> joint', sum(unit_agi$mars == 2L & unit_agi$n_returns > 1L), '\n')
   cat('  Persons', nrow(units), '| units', n_distinct(units$tu_id), '| federal file', basename(fed_files),
       '| units w/o AGI', n_distinct(setdiff(units$tu_id, unit_agi$tu_id)), '\n')
 
   # hh_id, tu_id end in household serial, primary filer PERNUM
   out <- units %>%
     left_join(unit_agi, by = 'tu_id') %>%
+    left_join(split_ret_prem, by = c('tu_id', 'person_role')) %>%
     mutate(
+      n_returns    = coalesce(n_returns, 0L),
+      premium_tier = if_else(n_returns > 1L, coalesce(split_premium_tier, 0), coalesce(unit_premium_tier, 0)),
       across(c(agi, magi, agi_wages, acs_wages_box1, premium_tier), ~ coalesce(.x, 0)),
       mars     = coalesce(mars, 0L),  # 0 = unit w/o return
       tax_unit = as.numeric(sub('^.*-', '', hh_id)) * 100 + as.numeric(sub('^.*-', '', tu_id)),
@@ -177,11 +208,17 @@ build_tax_unit_crosswalk <- function(year, ai_income_dir) {
       is_primary_or_spouse = as.integer(person_role %in% c('primary', 'spouse'))
     )
   stopifnot(n_distinct(out$tax_unit) == n_distinct(out$tu_id))
+  # Each two-return couple's per-return premiums must sum to the unit total
+  split_check <- out %>%
+    filter(n_returns > 1L) %>%
+    group_by(tu_id) %>%
+    summarise(sum_prem = sum(premium_tier), unit_prem = first(unit_premium_tier), .groups = 'drop')
+  stopifnot(all(abs(split_check$sum_prem - split_check$unit_prem) < 1e-6))
 
   # Retain the crosswalk CSV header. The federal return's filer flag is a separate field.
   out <- out %>%
     transmute(serialno, sporder = PERNUM, tax_unit, agi, magi, agi_wages, acs_wages_box1, premium_tier,
-              filer = is_primary_or_spouse, mars)
+              filer = is_primary_or_spouse, mars, n_returns)
   stopifnot(!anyNA(out))
   out
 }

@@ -119,7 +119,7 @@ Report: `prices.md`.
 
 ## Decision 6: home-based and "other paid" prices
 
-Status: open. Options tested, none in the code.
+Status: decided (Anna, 18 December). The home-based price is total paid divided by total hours, from paying families, in both years (in the code since 19 November). The price stays on the household side after Harris Eppsteiner's review of 18 December. It is net of subsidies and third-party payments, unlike the gross posted center rates. Dropping subsidized arrangements raises it about 4% ($6.14 to $6.40), and the public files cannot gross it up: the third-party amount was not collected, and who pays (J13, J14) is restricted-use only. Posted rates were not adopted. Divided by 40, they rise 48% to 51% from 2019 to 2024, and divided by hours open they no longer match the centers' basis. Most paying families also use unlisted providers, about half of whom report a rate.
 
 Home-based posted prices are hourly in 2019 and weekly in 2024. Tested on current code on 17 November (cluster `nsece_evidence/price1117`, job 33683742; children under 5, child weights, standard errors from 200 bootstrap resamples of households). Benchmarks 2019 to 2024: CPI-U +22.7%, average wage index +29.1% (Macro-Projections v3 `2026071916`).
 - Paid home-based, household side (208 and 125 arrangements, unweighted): the current mean of hourly prices rises 38.0% ($5.51 to $7.60, standard error 25.1 points), driven by high hourly prices on short part-time arrangements. The median rises from $4.50 to $5.00 (the review had $4.56). Total paid divided by total hours rises 18.2% ($4.86 to $5.74, standard error 15.6). Trimming arrangements under 5 hours or capping at the 99th percentile barely changes the mean.

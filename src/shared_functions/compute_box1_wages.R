@@ -11,8 +11,8 @@
 compute_box1_wages <- function(gross_cg, gross_partner, premium_tier, acs_year) {
 
   #----------------------------------------------------------------------------
-  # Box 1 wages of a caregiver plus co-filing partner (same tax unit). Each
-  # worker: gross / (1 + deferral rate of own gross-wage band). Unit's health
+  # Box 1 wages of a caregiver plus co-filing partner (same return). Each
+  # worker: gross / (1 + deferral rate of own gross-wage band). Return's health
   # premium tier, if any, charged once to higher-gross filer w/ wages,
   # capped at WAGE_BOX1_PREMIUM_CAP_SHARE of that filer's post-deferral wages
   # (AI wage_box1()). Coverage held as observed: tier fixed across work
@@ -21,11 +21,11 @@ compute_box1_wages <- function(gross_cg, gross_partner, premium_tier, acs_year) 
   # Params:
   #   - gross_cg (num vec): caregiver's gross wages (>= 0)
   #   - gross_partner (num vec): co-filing partner's gross wages; 0 when no
-  #       partner in caregiver's tax unit
-  #   - premium_tier (num vec): unit's annual premium tier (0 = no premium)
+  #       partner shares the caregiver's return
+  #   - premium_tier (num vec): return's annual premium tier (0 = no premium)
   #   - acs_year (int): ACS base year, selects WAGE_BOX1_RATES table
   #
-  # Returns: (num vec) unit's Box 1 wages from these two workers
+  # Returns: (num vec) return's Box 1 wages from these worker(s)
   #----------------------------------------------------------------------------
 
   rates <- WAGE_BOX1_RATES[[as.character(acs_year)]]

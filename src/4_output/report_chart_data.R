@@ -40,13 +40,15 @@ if (!is.na(ENGINE) && !file.exists(ENGINE)) {
   stop('Chart engine not found: ', ENGINE, '\n  Pass --engine=<engine>/dist/cli/index.js, or omit it.')
 }
 
-SCENARIOS <- c('Baseline', 'Universal Subsidy', 'Income-Limited Subsidy', 'Expanded Care Credit',
-               'Provider Tax Credit', 'Child Allowance')
-POLICIES  <- SCENARIOS[-1]
-SRC       <- 'The Budget Lab analysis.'
+# Report's scenarios, in report order. Run's own set (SCENARIOS, POLICIES) set
+# below from report data -- missing ones dropped, new ones appended
+SCENARIO_ORDER <- c('Baseline', 'Universal Subsidy', 'Income-Limited Subsidy', 'Expanded Care Credit',
+                    'Provider Tax Credit', 'Child Allowance')
+SRC            <- 'The Budget Lab analysis.'
 
 # Scenario colors -- chart engine palette hues in palette order, baseline grey;
-# fixed across figures, each policy keeps one color
+# fixed across figures, each policy keeps one color. New scenarios take spare
+# hues in order (engine palette: rose, russet, then light tiers)
 SCENARIO_COLORS <- c(
   'Baseline'               = 'grey',
   'Universal Subsidy'      = 'blue',
@@ -55,6 +57,7 @@ SCENARIO_COLORS <- c(
   'Provider Tax Credit'    = 'green',
   'Child Allowance'        = 'red'
 )
+SPARE_COLORS <- c('rose', 'russet', 'blue-light', 'amber-light', 'violet-light', 'green-light', 'red-light')
 
 
 
@@ -131,6 +134,24 @@ order_yaml <- function(field, keys, indent = '') {
   #----------------------------------------------------------------------------
 
   sprintf('%s%s: [%s]', indent, field, paste0('"', keys, '"', collapse = ', '))
+}
+
+
+
+in_data <- function(keys, x) {
+
+  #----------------------------------------------------------------------------
+  # Keys found in one sheet's values, key order kept -- specs name only
+  # series, rows present (engine rejects order/color keys w/o data).
+  #
+  # Params:
+  #   - keys (chr): ordered keys, e.g. SCENARIOS
+  #   - x (chr): values in sheet
+  #
+  # Returns: (chr) keys present
+  #----------------------------------------------------------------------------
+
+  keys[keys %in% x]
 }
 
 
@@ -243,7 +264,28 @@ DOLLAR_YEAR <- meta$dollar_year
 SNAP_YEAR   <- meta$snapshot_year
 BW0         <- meta$budget_window_start
 
+# Run's scenarios -- every scenario in F3 (has baseline) or T3 (policies).
+# Report order first, then new ones in data order w/ spare colors. Warns on
+# both -- fixed text (notes, Table 2, Table A1) covers only report's scenarios
+present  <- unique(c(read_sheet('F3')$Scenario, read_sheet('T3')$Scenario))
+if (!'Baseline' %in% present) stop('No Baseline scenario in F3.csv -- figures 3-7 compare against it.')
+new_sc   <- setdiff(present, SCENARIO_ORDER)
+gone_sc  <- setdiff(SCENARIO_ORDER, present)
+if (length(gone_sc) > 0) warning('Scenarios not in this run, left out of every chart: ',
+                                 paste(gone_sc, collapse = '; '), call. = FALSE)
+if (length(new_sc) > 0) {
+  if (length(new_sc) > length(SPARE_COLORS)) {
+    stop(length(new_sc), ' new scenarios, only ', length(SPARE_COLORS), ' spare colors -- add to SPARE_COLORS.')
+  }
+  warning('Scenarios new to report (spare colors, no Table 2 text): ', paste(new_sc, collapse = '; '),
+          '\n  Add to SCENARIO_ORDER, SCENARIO_COLORS, Table 2 to place them for good.', call. = FALSE)
+  SCENARIO_COLORS <- c(SCENARIO_COLORS, setNames(SPARE_COLORS[seq_along(new_sc)], new_sc))
+}
+SCENARIOS <- c(in_data(SCENARIO_ORDER, present), new_sc)
+POLICIES  <- SCENARIOS[-1]
+
 cat('Writing chart specs and data to', OUT_DIR, '\n')
+cat('  Scenarios:', paste(SCENARIOS, collapse = ', '), '\n')
 
 
 # ---- Publication 1476: figures ----------------------------------------------
@@ -257,8 +299,11 @@ cat('Writing chart specs and data to', OUT_DIR, '\n')
 f1 <- read_sheet('F1') %>%
   pivot_longer(-`Adjusted Gross Income`, names_to = 'policy', values_to = 'subsidy') %>%
   transmute(agi_thousands = `Adjusted Gross Income` / 1000, policy, subsidy = subsidy / 1000)
-f1_policies <- POLICIES[POLICIES != 'Provider Tax Credit']
-F1_DASH     <- 'series_styles: { "Income-Limited Subsidy": { dashed: true } }'
+f1_policies <- in_data(POLICIES[POLICIES != 'Provider Tax Credit'], f1$policy)
+F1_DASH     <- if ('Income-Limited Subsidy' %in% f1_policies) 'series_styles: { "Income-Limited Subsidy": { dashed: true } }'
+F1_NOTE     <- if ('Provider Tax Credit' %in% POLICIES) {
+  'note: "The figure does not show the Provider Tax Credit, which reaches families only through market prices."'
+}
 write_fig('ecec-subsidies/fig01-subsidy-by-agi', c(
   'chartType: line',
   'title: "Figure 1. Subsidy by household adjusted gross income (AGI)"',
@@ -277,7 +322,7 @@ write_fig('ecec-subsidies/fig01-subsidy-by-agi', c(
   'xAxisPolicy: { anchorAtZero: true }',
   'yAxisPolicy: { includeZero: true, tickCount: 9 }',
   'x_axis_title: "Adjusted gross income"',
-  'note: "The figure does not show the Provider Tax Credit, which reaches families only through market prices."',
+  F1_NOTE,
   sprintf('source: "%s"', SRC),
   'data: data.csv'
 ), f1)
@@ -309,7 +354,7 @@ write_fig('ecec-subsidies/fig02-subsidy-by-cost', c(
   '  mode: shared',
   order_yaml('pane_order', c('agi_50k', 'agi_100k', 'agi_200k'), '  '),
   '  pane_titles: { agi_50k: "AGI of $50K", agi_100k: "AGI of $100K", agi_200k: "AGI of $200K" }',
-  'note: "The figure does not show the Provider Tax Credit, which reaches families only through market prices."',
+  F1_NOTE,
   sprintf('source: "%s"', SRC),
   'data: data.csv'
 ), f2)
@@ -342,7 +387,7 @@ write_fig('ecec-subsidies/fig03-enrollment', c(
   'subtitle: "Percentage of children ages 0 to 4, by primary care arrangement"',
   'xAxisType: categorical',
   'columns: { x: scenario, value: share, series: care_type }',
-  order_yaml('x_order', SCENARIOS),
+  order_yaml('x_order', in_data(SCENARIOS, f3$scenario)),
   order_yaml('series_order', care_order),
   'series_colors: { "Center-Based": blue, "Home-Based": amber, "Other": violet, "Parent Only": grey-300 }',
   'barStack:',
@@ -371,7 +416,7 @@ write_fig('ecec-subsidies/fig04-maternal-employment', c(
   'subtitle: "Percentage of mothers of children ages 0 to 4 who work, by hours"',
   'xAxisType: categorical',
   'columns: { x: scenario, value: rate, series: hours }',
-  order_yaml('x_order', SCENARIOS),
+  order_yaml('x_order', in_data(SCENARIOS, f4$scenario)),
   order_yaml('series_order', c('Part-Time', 'Full-Time')),
   'series_colors: { "Full-Time": blue, "Part-Time": blue-light }',
   'barStack:',
@@ -415,8 +460,8 @@ grouped <- function(sheet, dir, title, subtitle, xcol, vprefix, xorder, prefix, 
     'xAxisType: categorical',
     'columns: { x: group, value: value, series: scenario }',
     order_yaml('x_order', xorder),
-    order_yaml('series_order', SCENARIOS),
-    colors_yaml(SCENARIOS),
+    order_yaml('series_order', in_data(SCENARIOS, d$scenario)),
+    colors_yaml(in_data(SCENARIOS, d$scenario)),
     if (prefix != '') sprintf('value_prefix: "%s"', prefix),
     if (in_thousands) 'value_suffix: "K"',
     'thousands_separator: true',
@@ -461,8 +506,8 @@ if (file.exists(file.path(DATA_DIR, 'F8.csv'))) {
     'columns: { x: quintile, value: earnings_change, series: scenario }',
     order_yaml('x_order', unname(q_labels)),
     'x_axis_title: "Parent income quintile"',
-    order_yaml('series_order', POLICIES),
-    colors_yaml(POLICIES),
+    order_yaml('series_order', in_data(POLICIES, f8$scenario)),
+    colors_yaml(in_data(POLICIES, f8$scenario)),
     'value_prefix: "$"',
     'thousands_separator: true',
     'tooltip_decimals: 0',
@@ -499,8 +544,9 @@ f9 <- read_sheet('F9') %>%
   mutate(pct = if_else(group == 'Q1', NA_real_, pct)) %>%
   pivot_longer(c(dollars, pct), names_to = 'measure', values_to = 'value') %>%
   mutate(pane = paste(scenario, measure, sep = '_'))
+pol9 <- in_data(POLICIES, f9$scenario)
 f9 <- bind_rows(f9, f9 %>% distinct(scenario, measure, pane) %>% mutate(group = SPACER, value = NA_real_)) %>%
-  mutate(o1 = match(scenario, POLICIES), o2 = match(group, x9)) %>%
+  mutate(o1 = match(scenario, pol9), o2 = match(group, x9)) %>%
   arrange(o1, measure, o2) %>%
   select(group, scenario, measure, pane, value)
 fmt9 <- function(v, measure) {
@@ -521,8 +567,8 @@ rng9  <- f9 %>% filter(!is.na(value)) %>% group_by(measure) %>%
             hi = max(pretty(c(min(value) - 0.15 * diff(range(value)), max(value)))), .groups = 'drop')
 ylines9 <- f9 %>% distinct(pane, measure) %>% left_join(rng9, by = 'measure') %>%
   pivot_longer(c(lo, hi), values_to = 'y')
-panes   <- as.vector(t(outer(POLICIES, names(MEAS9), paste, sep = '_')))
-titles  <- sprintf('"%s": "%s, %s"', panes, rep(POLICIES, each = 2), MEAS9[sub('.*_', '', panes)])
+panes   <- as.vector(t(outer(pol9, names(MEAS9), paste, sep = '_')))
+titles  <- sprintf('"%s": "%s, %s"', panes, rep(pol9, each = 2), MEAS9[sub('.*_', '', panes)])
 write_fig('ecec-subsidies/fig09-economic-value', c(
   'chartType: bar',
   'title: "Figure 9. Economic value of each policy, by parent income group"',
@@ -530,7 +576,7 @@ write_fig('ecec-subsidies/fig09-economic-value', c(
   'xAxisType: categorical',
   'columns: { x: group, value: value, series: scenario, facet: pane }',
   order_yaml('x_order', x9),
-  colors_yaml(POLICIES),
+  colors_yaml(pol9),
   'legend: false',
   'thousands_separator: true',
   'chrome: { tooltip: false }',
@@ -588,8 +634,15 @@ t1 <- read_sheet('T1') %>%
                           Metric),
          value  = trimws(sub('\\((No BA|BA\\+)\\)', '', value)),
          value  = if_else(Metric == 'Change in Federal Deficit', sub('B$', '', value), value))
+# New metric (report_figures.R row w/o TBL label) keeps its own name, warns --
+# table still builds, row needs a label before publication
 miss <- setdiff(unique(t1$Metric), names(t1_labels))
-if (length(miss) > 0) stop('Table 1 rows without TBL label: ', paste(miss, collapse = '; '))
+if (length(miss) > 0) {
+  warning('Table 1 rows without TBL label, shown as written: ', paste(miss, collapse = '; '),
+          '\n  Add them to t1_labels in report_chart_data.R.', call. = FALSE)
+  t1_labels <- c(t1_labels, setNames(miss, miss))
+}
+pol1 <- in_data(POLICIES, t1$policy)
 t1 <- t1 %>%
   mutate(Metric = factor(t1_labels[Metric], unique(t1_labels[Metric]))) %>%
   arrange(Metric) %>%
@@ -601,32 +654,36 @@ write_fig('ecec-subsidies/tab01-summary', c(
   'header: [policy]',
   'value: value',
   'stub_header: "Measure"',
-  order_yaml('column_order', POLICIES),
+  order_yaml('column_order', pol1),
   'column_align: center',
   'stub_nowrap: true',
   # Numeric change rows: one decimal, '+' on gains
   'format:',
   '  rows:',
   sprintf('    %s: { decimals: 1, showPlus: true }',
-          sq(break2(t1_labels[c('Change in Home- and Center-Based Enrollment (pp)', 'Change in Maternal Employment (pp)')]))),
-  sprintf('column_labels: { %s }', paste(sprintf('"%s": \'%s\'', POLICIES, break2(POLICIES, min_chars = 1)), collapse = ', ')),
+          sq(in_data(break2(t1_labels[c('Change in Home- and Center-Based Enrollment (pp)', 'Change in Maternal Employment (pp)')]),
+                     t1$Metric))),
+  sprintf('column_labels: { %s }', paste(sprintf('"%s": \'%s\'', pol1, break2(pol1, min_chars = 1)), collapse = ', ')),
   'header_max_lines: 2',
-  'column_width: { "Universal Subsidy": 88, "Income-Limited Subsidy": 108, "Expanded Care Credit": 88, "Provider Tax Credit": 88, "Child Allowance": 88 }',
+  # 88 px a column, Income-Limited 108 ('Income-Limited' one header line)
+  sprintf('column_width: { %s }', paste(sprintf('"%s": %d', pol1, if_else(pol1 == 'Income-Limited Subsidy', 108L, 88L)),
+                                        collapse = ', ')),
   paste('notes:', sq(paste(
     sprintf('All values are for %d, in %d dollars, unless the row says otherwise.', SNAP_YEAR, DOLLAR_YEAR),
     'A negative budget effect increases the deficit.',
     "BA+ means a bachelor's degree or more. No BA means less than a bachelor's degree."))),
   # Recovery ratio defined in footnote a on its row, as published
+  if (any(t1$Metric == break2(t1_labels[['Federal Tax Revenue Recovery Ratio']]))) c(
   sprintf('row_footnotes: { %s: a }', sq(break2(t1_labels[['Federal Tax Revenue Recovery Ratio']]))),
   paste('footnotes: { a:', sq(paste(
     'The federal tax revenue recovery ratio is the share of upfront federal costs (program costs net of the change in tax revenue from changes in maternal employment) that higher federal tax revenue from children\'s future earnings recovers.',
     'It does not include other possible federal savings, such as lower use of public assistance programs (for example, Medicaid and SNAP) or less involvement with the criminal justice system.',
-    'It also does not include productivity gains beyond the children the policy directly affects, or effects on state and local spending and revenue.')), '}'),
+    'It also does not include productivity gains beyond the children the policy directly affects, or effects on state and local spending and revenue.')), '}')),
   sprintf('source: "%s"', SRC)
 ), t1, 'table')
 
 # Table 2 -- policy designs (text, from publication, TBL edit)
-t2 <- tribble(
+t2_all <- tribble(
   ~policy, ~dimension, ~value,
   'Universal Subsidy', 'Income targeting', 'More generous at low incomes, but all families qualify for some help',
   'Universal Subsidy', 'Cost control', 'None: subsidies grow with the cost of providing care',
@@ -649,6 +706,12 @@ t2 <- tribble(
   'Child Allowance', 'Eligible care', 'Not conditioned on use of care',
   'Child Allowance', 'Delivery', 'Cash transfer'
 )
+# Run's policies only; one w/o design text gets 'Not described' cells + warning
+no_t2 <- setdiff(POLICIES, t2_all$policy)
+if (length(no_t2) > 0) warning('Table 2 has no design text for: ', paste(no_t2, collapse = '; '),
+                               ' -- cells read "Not described". Add rows to t2_all.', call. = FALSE)
+t2 <- bind_rows(t2_all %>% filter(policy %in% POLICIES),
+                expand_grid(policy = no_t2, dimension = unique(t2_all$dimension), value = 'Not described'))
 write_fig('ecec-subsidies/tab02-policy-designs', c(
   'title: "Table 2. Comparison of policy designs"',
   'data: data.csv',
@@ -730,7 +793,7 @@ write_fig('ecec-subsidies/tab04-fiscal-npv', c(
   'header: [measure]',
   'value: value',
   'stub_header: "Policy"',
-  order_yaml('row_order', POLICIES),
+  order_yaml('row_order', in_data(POLICIES, t4$Scenario)),
   'column_labels: { "Upfront Net Cost ($B)": "Upfront net cost", "Long-Run Returns ($B)": "Long-run returns", "Fiscal Recovery Ratio": "Federal tax revenue recovery ratio" }',
   'column_align: center',
   'column_width: 170',
@@ -763,7 +826,28 @@ ta1 <- tribble(
   'Inflation indexing', 'Current law (post-OBBBA)', 'No',
   'Inflation indexing', 'Expanded Care Credit', 'Yes'
 )
-write_fig('ecec-subsidies/tabA1-care-credit', c(
+# Fixed text vs scenario configs -- warns where a policy file no longer holds
+# value text states (whitespace ignored). Report runscript: arpa_cdctc ->
+# config/cdctc/arpa.R, child_ubi_1k -> config/policy_tax/child_ubi_1k.R
+check_config_text <- function(path, patterns, what) {
+  if (!file.exists(path)) {
+    warning(what, ': ', path, ' not found -- text not checked.', call. = FALSE)
+    return(invisible())
+  }
+  src  <- gsub('\\s+', '', paste(readLines(path, warn = FALSE), collapse = ''))
+  miss <- patterns[!vapply(gsub('\\s+', '', patterns), grepl, logical(1), x = src, fixed = TRUE)]
+  if (length(miss) > 0) warning(what, ' may not match ', path, ' -- not found: ',
+                                paste(miss, collapse = '; '), call. = FALSE)
+}
+check_config_text('config/cdctc/arpa.R',
+                  c('round(8000 *', 'round(125000 *', 'round(400000 *', 'young_rate1 <- set(0.20)',
+                    'young_rate2 <- set(0.30)', 'refundable <- set(1)', 'params$inflation_2026'),
+                  'Table 2 / Table A1 Expanded Care Credit text')
+check_config_text('config/policy_tax/child_ubi_1k.R', 'credit_per_child_2026 <- 1000',
+                  'Table 2 Child Allowance text ($1,000)')
+if (!'Expanded Care Credit' %in% POLICIES) {
+  cat('   tabA1-care-credit skipped: no Expanded Care Credit in run\n')
+} else write_fig('ecec-subsidies/tabA1-care-credit', c(
   'title: "Table A1. Expanded Care Credit compared with current law"',
   order_yaml('column_order', c('Current law (post-OBBBA)', 'Expanded Care Credit')),
   'data: data.csv',
