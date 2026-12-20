@@ -108,7 +108,7 @@ Parent units are split 2 ways by number of children:
 
 ### Policy Functions
 Policies are pluggable R functions. See existing files for full signatures:
-- Demand: `config/policy_demand/*.R` — `do_demand_policy()` returns subsidy matrix (n_units x n_choices)
+- Demand: `config/policy_demand/*.R` — `do_demand_policy()` returns the subsidy by child, `list(child1 = , child2 = )` (n_units x n_choices each, `child2` NULL for one child); their sum is the pair total `subsidy_matrix`. A bare matrix (pair total) is still accepted and split by gross-cost share
 - Supply: `config/policy_supply/*.R` — `do_supply_policy(P)` returns supplier-received prices
 - CDCTC: `config/cdctc/*.R` — `do_cdctc_policy()` returns nonrefundable and refundable credit by choice for one return and work choice
 - CTC: `config/policy_ctc/*.R` — `do_ctc_policy()` returns the credit before the cap at income tax, and the cap on the refundable part
