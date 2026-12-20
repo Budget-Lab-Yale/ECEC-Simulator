@@ -86,8 +86,8 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} --calib-target2-value $2"; shift 2 ;;
     --no-price-wedge)
       R_FLAGS="${R_FLAGS} --no-price-wedge"; shift ;;
-    --no-stanford-multipliers)
-      R_FLAGS="${R_FLAGS} --no-stanford-multipliers"; shift ;;
+    --no-labor-cost-multipliers|--no-stanford-multipliers)
+      R_FLAGS="${R_FLAGS} --no-labor-cost-multipliers"; shift ;;
     --nsece-year)
       R_FLAGS="${R_FLAGS} --nsece-year $2"; shift 2 ;;
     --no-employment-targeting)

@@ -47,7 +47,7 @@ parse_args <- function() {
   slurm_year_index        <- NULL  # 1-based index into years vector
   fiscal_npv              <- FALSE # Requires Tax-Simulator-Full-MTR data
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
-  disable_stanford_multipliers <- FALSE # If TRUE, no Stanford labor-cost multipliers (STANFORD_WAGE_MULTIPLIERS)
+  disable_labor_cost_multipliers <- FALSE # If TRUE, drop employer labor-cost multipliers (LABOR_COST_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
   allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
   reference_interface     <- NULL  # If set, produce regression delta CSVs vs this prior run
@@ -212,8 +212,8 @@ parse_args <- function() {
     } else if (arg == '--no-price-wedge') {
       disable_price_wedge <- TRUE
       i <- i + 1
-    } else if (arg == '--no-stanford-multipliers') {
-      disable_stanford_multipliers <- TRUE
+    } else if (arg %in% c('--no-labor-cost-multipliers', '--no-stanford-multipliers')) {
+      disable_labor_cost_multipliers <- TRUE
       i <- i + 1
     } else if (arg == '--allow-old-tax-inputs') {
       allow_old_tax_inputs <- TRUE
@@ -270,7 +270,7 @@ parse_args <- function() {
     slurm_year_index        = slurm_year_index,
     fiscal_npv              = fiscal_npv,
     disable_price_wedge     = disable_price_wedge,
-    disable_stanford_multipliers = disable_stanford_multipliers,
+    disable_labor_cost_multipliers = disable_labor_cost_multipliers,
     disable_employment_targeting = disable_employment_targeting,
     allow_old_tax_inputs    = allow_old_tax_inputs,
     reference_interface     = reference_interface,
@@ -361,8 +361,9 @@ print_usage <- function() {
   cat('                              Produces regression.csv per common scenario in totals/\n')
   cat('  --no-price-wedge            Disable price wedge heterogeneity (set all wedges to 1.0)\n')
   cat('                              Useful for testing or isolating price heterogeneity effects\n')
-  cat('  --no-stanford-multipliers   Drop Stanford labor-cost multipliers (on by default: wage x1.25\n')
-  cat('                              at centers, x1.1 home-based helpers, x0.8 home-based owners)\n')
+  cat('  --no-labor-cost-multipliers Drop employer labor-cost multipliers (alias: --no-stanford-multipliers;\n')
+  cat('                              on by default: 1.183 private centers, 1.471 public-school centers,\n')
+  cat('                              1.096 home-based helpers, 0.80 home-based owner earnings discount)\n')
   cat('  --no-employment-targeting   Disable employment targeting in equilibrium solver\n')
   cat('                              Skips solving for employment-shift deltas\n')
   cat('  --allow-old-tax-inputs      Run with tax shells and crosswalks older than John Iselin\'s\n')
@@ -674,7 +675,7 @@ save_run_metadata <- function() {
     slurm_year_index         = null_or_val(slurm_year_index),
     fiscal_npv               = fiscal_npv,
     disable_price_wedge      = exist_or_default('disable_price_wedge', FALSE),
-    disable_stanford_multipliers  = exist_or_default('disable_stanford_multipliers', FALSE),
+    disable_labor_cost_multipliers = exist_or_default('disable_labor_cost_multipliers', FALSE),
     allow_old_tax_inputs     = exist_or_default('allow_old_tax_inputs', FALSE),
     calib_target1_name       = exist_or_default('calib_target1_name', 'part_cost'),
     calib_target1_value      = if (exists('calib_target1_value') && !is.null(calib_target1_value)) calib_target1_value else 'default',

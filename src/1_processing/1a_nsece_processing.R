@@ -4,7 +4,7 @@
 # and price heterogeneity model training. Called from main.R.
 
 
-run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE) {
+run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers = TRUE) {
 
   #----------------------------------------------------------------------------
   # Processes NSECE data: household demand data, supply parameters,
@@ -17,8 +17,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
   #
   # Params:
   #   - nsece_year (int): Survey year to process, 2019 (default) or 2024
-  #   - stanford_multipliers (lgl): apply STANFORD_WAGE_MULTIPLIERS to staff
-  #       ratios, both survey years. Default TRUE.
+  #   - use_labor_cost_multipliers (lgl): apply LABOR_COST_MULTIPLIERS to unit
+  #       labor costs, both survey years. Default TRUE.
   #
   # Returns: nothing (side effects only)
   #----------------------------------------------------------------------------
@@ -1698,6 +1698,11 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           # each worker joins both, cell_share weights sum to 1
           relationship = 'many-to-many'
         ) %>%
+        left_join(
+          nsece_cb %>%
+            select(id = CB9_METH_CASEID, pubsch = CB9_METH_PUBSCHFLAG),
+          by = 'id'
+        ) %>%
         filter(
           role %in% 1:2,
           !is.na(age_bin),
@@ -1705,11 +1710,14 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
           !is.na(college),
           !is.na(ft)
         ) %>%
+        mutate(is_pubsch = as.numeric(pubsch %in% 1)) %>%
         group_by(ecec_choice, age_bin) %>%
         # cell_share -- split unpriced cells' workers go Low / High w/ children
         summarise(
-          ba       = sum(college        * ft * worker_weight * cell_share),
-          no_ba    = sum((college == 0) * ft * worker_weight * cell_share),
+          ba           = sum(college        * ft * worker_weight * cell_share),
+          no_ba        = sum((college == 0) * ft * worker_weight * cell_share),
+          ba_pubsch    = sum(is_pubsch * college        * ft * worker_weight * cell_share),
+          no_ba_pubsch = sum(is_pubsch * (college == 0) * ft * worker_weight * cell_share),
           .groups = 'drop'
         )
 
@@ -1736,7 +1744,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         summarise(
           price    = weighted.mean(price, enrollment_fte),
           across(
-            .cols = c(enrollment_fte, ba, no_ba),
+            .cols = c(enrollment_fte, ba, no_ba, ba_pubsch, no_ba_pubsch),
             .fns  = sum
           )
         ) %>%
@@ -1867,11 +1875,13 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       }
 
       # Totals for one payment group: FTE children, BA / no-BA staff FTE
+      pubsch_admin <- col('CB9_METH_PUBSCHFLAG') %in% 1
       group_totals <- function(in_group, fampay, label) {
         keep  <- in_group & fte > 0
         valid <- keep & !is.na(staff) & staff >= 0
         staff_per_fte <- sum((staff * w)[valid]) / sum((fte * w)[valid])
         fte_total     <- sum((fte * w)[keep])
+        pubsch_share  <- if (fte_total > 0) sum((fte * w)[keep & pubsch_admin]) / fte_total else 0
         pub_workers <- processed_wf %>%
           filter(
             id %in% nsece_cb$CB9_METH_CASEID[nsece_cb$CB9_METH_PUBSCHFLAG %in% 1 & nsece_cb$CB9_B1_3_FAMPAY %in% fampay],
@@ -1885,8 +1895,14 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         cat('  Administrative-data centers,', label, ':', sum(keep), 'of', n, '(staff count valid for', sum(valid), ')\n')
         cat('    FTE children:', round(fte_total), '| staff per FTE child:', round(staff_per_fte * ft_factor, 4),
             '(headcount', round(staff_per_fte, 4), 'x FTE factor', round(ft_factor, 3), ') | BA share:',
-            round(ba_share, 3), '\n')
-        c(enrollment_fte = fte_total, ba = staff_fte * ba_share, no_ba = staff_fte * (1 - ba_share))
+            round(ba_share, 3), '| public-school share:', round(pubsch_share, 3), '\n')
+        c(
+          enrollment_fte = fte_total,
+          ba             = staff_fte * ba_share,
+          no_ba          = staff_fte * (1 - ba_share),
+          ba_pubsch      = staff_fte * ba_share * pubsch_share,
+          no_ba_pubsch   = staff_fte * (1 - ba_share) * pubsch_share
+        )
       }
 
       # Low share of paying admin programs: FTE share of interviewed paying
@@ -1901,7 +1917,7 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
 
       free_tot <- group_totals(free,   2, 'free -> Unpaid Center-Based')
       pay_tot  <- if (any(paying & fte > 0)) group_totals(paying, 1, 'families pay -> Low/High') else
-        c(enrollment_fte = 0, ba = 0, no_ba = 0)
+        c(enrollment_fte = 0, ba = 0, no_ba = 0, ba_pubsch = 0, no_ba_pubsch = 0)
       cat('    Paying admin programs split', sprintf('%.1f%% Low / %.1f%% High', 100 * low_share, 100 * (1 - low_share)),
           '(interviewed paying public-school FTE)\n')
 
@@ -1923,15 +1939,19 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         add_fte        = add(ecec_choice, 'enrollment_fte'),
         add_ba         = add(ecec_choice, 'ba'),
         add_no_ba      = add(ecec_choice, 'no_ba'),
+        add_ba_pub     = add(ecec_choice, 'ba_pubsch'),
+        add_no_ba_pub  = add(ecec_choice, 'no_ba_pubsch'),
         ba_ratio       = (ba_ratio * enrollment_fte + add_ba) / (enrollment_fte + add_fte),
         no_ba_ratio    = (no_ba_ratio * enrollment_fte + add_no_ba) / (enrollment_fte + add_fte),
         ba             = ba + add_ba,
         no_ba          = no_ba + add_no_ba,
+        ba_pubsch      = ba_pubsch + add_ba_pub,
+        no_ba_pubsch   = no_ba_pubsch + add_no_ba_pub,
         enrollment_fte = enrollment_fte + add_fte,
         labor_cost     = wage_rates['ba'] * ba_ratio + wage_rates['no_ba'] * no_ba_ratio,
         residual       = if_else(price > 0, price - labor_cost, NA)
       ) %>%
-      select(-add_fte, -add_ba, -add_no_ba)
+      select(-add_fte, -add_ba, -add_no_ba, -add_ba_pub, -add_no_ba_pub)
 
     home_inputs <- {
       # Get price from household side (we lack sufficient info to do an enrollment-
@@ -2026,14 +2046,21 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
         )
     }
 
-    # Stanford labor-cost multipliers (STANFORD_WAGE_MULTIPLIERS, on by
-    # default). Unit labor cost = multiplier x payroll; staff ratios, L_0 stay
-    # in worker hours. Base-year prices unchanged -- residual absorbs change.
-    # Home-based multiplier per
-    # education group = owner/helper mix of listed providers (provider
-    # weights, same filters as home_inputs).
-    if (stanford_multipliers) {
-      m <- STANFORD_WAGE_MULTIPLIERS
+    # Employer labor-cost multipliers (LABOR_COST_MULTIPLIERS, derived in
+    # src/misc/make_labor_cost_multipliers.R; on by default). Unit labor cost =
+    # multiplier x payroll; staff ratios, L_0 stay in worker hours. Base-year
+    # prices unchanged -- residual absorbs change. Center multipliers blend
+    # private vs public-school staff shares per sector x education group;
+    # home-based multipliers blend owner vs helper hours of listed providers.
+    if (use_labor_cost_multipliers) {
+      m <- LABOR_COST_MULTIPLIERS
+      m_center <- blend_center_labor_multipliers(
+        no_ba_total  = center_inputs$no_ba,
+        ba_total     = center_inputs$ba,
+        no_ba_pubsch = center_inputs$no_ba_pubsch,
+        ba_pubsch    = center_inputs$ba_pubsch,
+        m            = m
+      )
       hb_mix <- nsece_hb %>%
         filter(HB9_METH_SAMPLE_SOURCE == 2, HB9_ENRL_TOTAL >= 0, HB9_CAREER_EDUC > 0, HB9_H2_NUMHELP > -4,
                HB9_STAFF_EDUC_PRCNT_4YR != -1, HB9_STAFF_EDUC_PRCNT_4YR != -3) %>%
@@ -2049,27 +2076,35 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
                   owner_ba     = sum(w * own_ba * own_hrs),
                   helper_no_ba = sum(w * n_helpers * (1 - pct_ba) * helper_hrs),
                   helper_ba    = sum(w * n_helpers * pct_ba * helper_hrs))
-      # [[ ]] drops names -- m['x'] inside c(no_ba = ...) renames to 'no_ba.x'
-      m_hb <- with(hb_mix, c(
-        no_ba = (m[['hb_owner']] * owner_no_ba + m[['hb_helper']] * helper_no_ba) / (owner_no_ba + helper_no_ba),
-        ba    = (m[['hb_owner']] * owner_ba    + m[['hb_helper']] * helper_ba)    / (owner_ba    + helper_ba)
-      ))
-      if (any(!is.finite(m_hb)) || any(m_hb < m[['hb_owner']] | m_hb > m[['hb_helper']])) {
-        stop('Stanford home-based multiplier outside [owner, helper] range: ', paste(round(m_hb, 4), collapse = ', '))
-      }
+      m_hb <- blend_home_labor_multipliers(hb_mix, m)
+
       # Multipliers on cost only -- staff ratios stay in worker hours, so labor
-      # demand, L_0, payroll subsidies count workers (Stanford white paper
-      # sec. 2.2; Anna, 2026-11-23, replaces ratio restatement of 2026-11-20)
-      restate <- function(d, m_no_ba, m_ba) d %>% mutate(
-        mult_no_ba  = m_no_ba,
-        mult_ba     = m_ba,
-        labor_cost  = wage_rates['ba'] * ba_ratio * m_ba + wage_rates['no_ba'] * no_ba_ratio * m_no_ba,
-        residual    = if_else(price > 0, price - labor_cost, NA)
-      )
-      center_inputs <- restate(center_inputs, m[['center']], m[['center']])
-      home_inputs   <- restate(home_inputs, m_hb[['no_ba']], m_hb[['ba']])
-      cat('  Stanford labor-cost multipliers: centers', m[['center']], '| home-based no BA', round(m_hb[['no_ba']], 3),
-          ', BA', round(m_hb[['ba']], 3), '\n')
+      # demand, L_0, payroll subsidies count workers
+      center_inputs <- center_inputs %>%
+        mutate(
+          mult_no_ba = m_center$mult_no_ba,
+          mult_ba    = m_center$mult_ba,
+          labor_cost = wage_rates['ba'] * ba_ratio * mult_ba + wage_rates['no_ba'] * no_ba_ratio * mult_no_ba,
+          residual   = if_else(price > 0, price - labor_cost, NA)
+        )
+      home_inputs <- home_inputs %>%
+        mutate(
+          mult_no_ba = m_hb[['no_ba']],
+          mult_ba    = m_hb[['ba']],
+          labor_cost = wage_rates['ba'] * ba_ratio * mult_ba + wage_rates['no_ba'] * no_ba_ratio * mult_no_ba,
+          residual   = if_else(price > 0, price - labor_cost, NA)
+        )
+      cat('  Employer labor-cost multipliers (private center', m[['center_private']],
+          '| public-school center', m[['center_public']],
+          '| hb helper', m[['hb_helper']], '| hb owner discount', m[['hb_owner']], '):\n')
+      for (i in seq_len(nrow(center_inputs))) {
+        ci <- center_inputs[i, ]
+        cat(sprintf('    %-26s: no_ba %.3f (%.1f%% pub), ba %.3f (%.1f%% pub)\n',
+                    ci$ecec_choice, ci$mult_no_ba, 100 * ci$no_ba_pubsch / ci$no_ba,
+                    ci$mult_ba, 100 * ci$ba_pubsch / ci$ba))
+      }
+      cat(sprintf('    %-26s: no_ba %.3f, ba %.3f\n',
+                  'Home-Based', m_hb[['no_ba']], m_hb[['ba']]))
     }
 
 
@@ -2090,8 +2125,8 @@ run_nsece_processing <- function(nsece_year = 2019, stanford_multipliers = TRUE)
       as.matrix()
     rownames(L_req) <- sector_order
 
-    # Labor cost multipliers (1 w/o stanford_multipliers); unit labor cost =
-    # (L_req * M) %*% w, see get_labor_cost_matrix()
+    # Labor cost multipliers (1 w/o use_labor_cost_multipliers); unit labor
+    # cost = (L_req * M) %*% w, see get_labor_cost_matrix()
     if (!'mult_no_ba' %in% names(inputs)) inputs <- inputs %>% mutate(mult_no_ba = 1, mult_ba = 1)
     M <- inputs %>%
       select(no_ba = mult_no_ba, ba = mult_ba) %>%
@@ -4191,4 +4226,73 @@ priority_total_draw <- function(w, p, u, v, target) {
   i    <- o[which(cw > target)[1]]
   if (v[i] < (target - sum(w[take])) / w[i]) take[i] <- TRUE
   take
+}
+
+
+
+blend_center_labor_multipliers <- function(no_ba_total, ba_total, no_ba_pubsch, ba_pubsch,
+                                           m = LABOR_COST_MULTIPLIERS) {
+
+  #----------------------------------------------------------------------------
+  # Computes staff-weighted center labor-cost multipliers per sector and
+  # education group by blending private-center and public-school multipliers.
+  #
+  # Params:
+  #   - no_ba_total (num): Total no-BA staff FTE by center sector
+  #   - ba_total (num): Total BA staff FTE by center sector
+  #   - no_ba_pubsch (num): Public-school no-BA staff FTE by center sector
+  #   - ba_pubsch (num): Public-school BA staff FTE by center sector
+  #   - m (num): Named vector containing center_private and center_public
+  #
+  # Returns: (tibble) Columns mult_no_ba, mult_ba
+  #----------------------------------------------------------------------------
+
+  pub_no_ba <- no_ba_pubsch / no_ba_total
+  pub_ba    <- ba_pubsch / ba_total
+  mult_no_ba <- (1 - pub_no_ba) * m[['center_private']] + pub_no_ba * m[['center_public']]
+  mult_ba    <- (1 - pub_ba)    * m[['center_private']] + pub_ba    * m[['center_public']]
+
+  lo <- min(m[['center_private']], m[['center_public']]) - 1e-9
+  hi <- max(m[['center_private']], m[['center_public']]) + 1e-9
+  vals <- c(mult_no_ba, mult_ba)
+  if (any(!is.finite(vals)) || any(vals < lo | vals > hi)) {
+    stop('Center labor-cost multiplier outside [private, public] range: ',
+         paste(round(vals, 4), collapse = ', '))
+  }
+
+  tibble(mult_no_ba = mult_no_ba, mult_ba = mult_ba)
+}
+
+
+
+blend_home_labor_multipliers <- function(hb_mix, m = LABOR_COST_MULTIPLIERS) {
+
+  #----------------------------------------------------------------------------
+  # Computes hours-weighted home-based labor-cost multipliers per education
+  # group by blending self-employed owner and paid helper multipliers.
+  #
+  # Params:
+  #   - hb_mix (data.frame/list): Totals owner_no_ba, owner_ba, helper_no_ba,
+  #       helper_ba (weighted weekly hours of listed providers)
+  #   - m (num): Named vector containing hb_owner and hb_helper
+  #
+  # Returns: (num) Named vector c(no_ba = ..., ba = ...)
+  #----------------------------------------------------------------------------
+
+  # [[ ]] drops names -- m['x'] inside c(no_ba = ...) renames to 'no_ba.x'
+  m_hb <- c(
+    no_ba = (m[['hb_owner']] * hb_mix$owner_no_ba + m[['hb_helper']] * hb_mix$helper_no_ba) /
+      (hb_mix$owner_no_ba + hb_mix$helper_no_ba),
+    ba    = (m[['hb_owner']] * hb_mix$owner_ba + m[['hb_helper']] * hb_mix$helper_ba) /
+      (hb_mix$owner_ba + hb_mix$helper_ba)
+  )
+
+  lo <- min(m[['hb_owner']], m[['hb_helper']]) - 1e-9
+  hi <- max(m[['hb_owner']], m[['hb_helper']]) + 1e-9
+  if (any(!is.finite(m_hb)) || any(m_hb < lo | m_hb > hi)) {
+    stop('Home-based labor-cost multiplier outside [owner, helper] range: ',
+         paste(round(m_hb, 4), collapse = ', '))
+  }
+
+  m_hb
 }

@@ -123,11 +123,23 @@ NSECE_WORK_LINE <- c(
   '2024' = 28
 )
 
-# Stanford Childcare Model employer labor-cost multipliers (white paper Oct
-# 2026, sec 2.2): cost = multiplier x wage. Centers 1.25 (fringe benefits),
-# home-based helpers 1.1 (payroll tax), home-based owners 0.8 (self-employment
-# discount). On by default, both survey years; --no-stanford-multipliers turns off.
-STANFORD_WAGE_MULTIPLIERS <- c(center = 1.25, hb_helper = 1.1, hb_owner = 0.8)
+# Employer labor-cost multipliers (derived in src/misc/make_labor_cost_multipliers.R):
+# cost = multiplier x wage. Private centers (1.183) = statutory FICA/FUTA +
+# DOL ETA SUTA + BLS ECEC Private WC (9.6%) + BLS ECEC Service health &
+# retirement (8.7%). Public-school centers (1.471) = BLS ECEC State & Local Gov
+# Elementary & Secondary Schools (legally required 7.3% + health & retirement
+# 39.8%). Home-based helpers (1.096) = statutory payroll tax + WC only.
+# Home-based owners use a separate self-employed earnings discount assumption
+# vs center wages (HB_OWNER_EARNINGS_DISCOUNT, 0% employer nonwage wedge).
+# On by default, both survey years; --no-labor-cost-multipliers (alias
+# --no-stanford-multipliers) turns off.
+HB_OWNER_EARNINGS_DISCOUNT <- 0.80
+LABOR_COST_MULTIPLIERS <- c(
+  center_private = 1.183,
+  center_public  = 1.471,
+  hb_helper      = 1.096,
+  hb_owner       = HB_OWNER_EARNINGS_DISCOUNT
+)
 
 
 
