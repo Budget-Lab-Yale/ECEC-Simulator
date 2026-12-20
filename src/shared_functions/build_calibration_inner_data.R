@@ -12,8 +12,12 @@
 
 
 
+# mom_educ added Dec 20, 2026: adopted in the imputation's Stage A, and
+# adopted imputation challengers enter the care preferences too (Harris,
+# Dec 19)
 CALIB_CARE_FEATURES <- c('age', 'male', 'n_members', 'region', 'has_partner', 'p.age_pc',
-                         'p.age_partner', 'single_father', 'partner_employment', 'n_under5')
+                         'p.age_partner', 'single_father', 'partner_employment', 'n_under5',
+                         'mom_educ')
 CALIB_EMP_FEATURES  <- c('pc_male', 'pc_age', 'has_partner', 'partner_employment', 'single_father',
                          'n_under5', 'youngest_age', 'oldest_age', 'n_members', 'region')
 

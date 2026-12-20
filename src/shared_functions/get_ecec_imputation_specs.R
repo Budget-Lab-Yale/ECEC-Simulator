@@ -110,7 +110,13 @@ get_ecec_imputation_specs <- function() {
   # (+0.0040 log-likelihood, 2.03 household SE and 1.05 NB SE: meets the
   # pre-committed rule). Tested for Stage A only, so the other stages keep
   # the core vector
-  features_a <- c(features_core, 'sib_age_min', 'sib_age_max')
+  # Mother's education (mom_educ: NSECE MOMSCH, ACS EDUCD of the female
+  # parent) added Dec 20, 2026 after the 2024 challenger-only harness run
+  # (hre2/v2dev_review/imputation_cv_2024_challengers/): +0.0073 held-out
+  # log-likelihood, 2.25 household SE and 1.49 NB SE (meets the rule). Child
+  # race/ethnicity (+0.0015, 0.52 SE) and child Hispanic origin (+0.0001)
+  # did not; race on top of education adds only +0.0018
+  features_a <- c(features_core, 'sib_age_min', 'sib_age_max', 'mom_educ')
 
   # Stage C1: core plus own type
   features_c1 <- c(features_core, 'ecec_type')
@@ -131,8 +137,8 @@ get_ecec_imputation_specs <- function() {
     features       = list(A = features_a, C1 = features_c1, B = features_b, C2 = features_c2,
                           BR = features_b, C2R = features_c2),
     sibling_age_features = c('sib_age_min', 'sib_age_max'),
-    # Built by build_ecec_features() for the harness's Dec 2026 challengers;
-    # not production features unless adopted
+    # Built by build_ecec_features() for the harness's Dec 2026 challengers
+    # (mom_educ adopted in Stage A Dec 20; race_eth, child_hispanic not)
     challenger_features = c('race_eth', 'child_hispanic', 'mom_educ'),
     specs          = get_ecec_production_specs()
   )

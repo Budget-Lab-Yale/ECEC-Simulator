@@ -1553,6 +1553,17 @@ write_csv(bind_rows(challenger_row_ll), file.path(args$out, 'cv_challenger_row_l
 # Summary
 #------------------------------------------------------------------------------
 
+# --winners-from runs have no candidate tables: write the challengers and stop
+if (!is.null(args$winners_from)) {
+  writeLines(c('ECEC imputation challenger-only run (--winners-from)',
+               paste('Generated:', Sys.time()), paste('NSECE data:', data_dir),
+               paste('Fixed specs:', args$winners_from), '', 'Structural challengers:',
+               capture.output(print(as.data.frame(challengers), digits = 4))),
+             file.path(args$out, 'cv_summary.txt'))
+  cat('\nChallenger-only run complete:', args$out, '\n')
+  quit(save = 'no')
+}
+
 picks_tab <- imap_dfr(picks_by_rule, ~ tibble(stage = .y, pick_household = .x[['household']] %||% NA_character_,
                                               pick_nb = .x[['nb']], pick_naive = .x[['naive']],
                                               pick_repeat = .x[['repeat']]))
