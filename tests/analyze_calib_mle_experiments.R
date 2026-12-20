@@ -24,8 +24,9 @@
 #   Rscript tests/analyze_calib_mle_experiments.R <stage> <out_dir> \
 #     <calibration_inner_data_<year>.rds> <acs_parent_units_<year>.csv> \
 #     [<calibration_model_<year>.rds>]
-#   stage: ml | exp1_point | exp2_point | exp1_cal | exp1_mle | exp2_cal |
-#          exp2_mle
+#   stage: ml | exp1_point | exp2_point | exp1_beta0 | exp2_beta0 |
+#          exp1_cal | exp1_mle | exp2_cal | exp2_mle | <stage>_resum (summary of a finished stage recomputed
+#          at its parameters)
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -133,8 +134,9 @@ income_quintiles <- function(data) {
   # Params:
   #   - data (list): inner-loop data
   #
-  # Returns: (list) by type: integer quintile 1..5 per row; attribute
-  #   'breaks'
+  # Returns: (list) by type: integer quintile 1..5 per row; attributes
+  #   'breaks', 'income' (the income measure by type) and 'share_below_1000'
+  #   (family-weighted share with less than $1,000)
   #----------------------------------------------------------------------------
 
   y <- lapply(data, function(d) {
@@ -150,6 +152,8 @@ income_quintiles <- function(data) {
   breaks <- sapply(c(0.2, 0.4, 0.6, 0.8), function(q) yy[o][which(cw >= q)[1]])
   out <- lapply(y, function(v) findInterval(v, breaks, left.open = TRUE) + 1L)
   attr(out, 'breaks') <- breaks
+  attr(out, 'income') <- y
+  attr(out, 'share_below_1000') <- sum(ww[yy < 1000]) / sum(ww)
   out
 }
 
@@ -203,8 +207,10 @@ summarize_model <- function(fit, data, targets, label) {
       rowSums(pr$p_care_given_emp[, cols, drop = FALSE] * cost[, cols, drop = FALSE])
     })
     pw <- pr$p_emp[, 'pt'] + pr$p_emp[, 'ft']
+    p_obs <- pr$p_emp[cbind(seq_len(nrow(pr$p_emp)), match(d$e_obs, states))]
     fam_rows[[type]] <- tibble(type = type, quintile = q[[type]], w = d$w_emp, work_obs = d$e_obs != 'none',
-                               pw = pw, gap = nest_cost[, 'ft'] - nest_cost[, 'none'])[keep, ]
+                               pw = pw, gap = nest_cost[, 'ft'] - nest_cost[, 'none'],
+                               p_obs = p_obs, single = d$fam_attr$single)[keep, ]
 
     # Children: labels and the model within the observed nest, and the model
     # mixed over its own employment probabilities
@@ -231,8 +237,11 @@ summarize_model <- function(fit, data, targets, label) {
   fam <- bind_rows(fam_rows); kids <- bind_rows(child_rows)
   by_income <- fam %>%
     group_by(quintile) %>%
-    summarise(families = sum(w), emp_data = weighted.mean(work_obs, w), emp_model = weighted.mean(pw, w),
-              uncertainty = weighted.mean(pw * (1 - pw), w), .groups = 'drop') %>%
+    summarise(families = sum(w), single_parent = weighted.mean(single, w),
+              emp_data = weighted.mean(work_obs, w), emp_model = weighted.mean(pw, w),
+              uncertainty = weighted.mean(pw * (1 - pw), w),
+              p_obs_below_0.01 = weighted.mean(p_obs < 0.01, w),
+              emp_ll = weighted.mean(log(pmax(p_obs, 1e-300)), w), .groups = 'drop') %>%
     left_join(kids %>% group_by(quintile) %>%
                 summarise(across(-w, ~ weighted.mean(.x, w)), .groups = 'drop'), by = 'quintile')
 
@@ -256,11 +265,19 @@ summarize_model <- function(fit, data, targets, label) {
                     c1 = with(fam[fam$type == 'c1', ], weighted.mean(gap, w)),
                     c2plus = with(fam[fam$type == 'c2plus', ], weighted.mean(gap, w))),
        care_tv = fit$care$tv,
+       # Probability the model gives to the observed employment state:
+       # family-weighted shares below 1% and below 1 in a million, and the
+       # share of the employment log-likelihood from the families below 1%
+       p_obs = c(below_0.01 = weighted.mean(fam$p_obs < 0.01, fam$w),
+                 below_1e6 = weighted.mean(fam$p_obs < 1e-6, fam$w),
+                 ll_share_below_0.01 = sum((fam$w * log(pmax(fam$p_obs, 1e-300)))[fam$p_obs < 0.01]) /
+                   sum(fam$w * log(pmax(fam$p_obs, 1e-300)))),
        loglik = c(care_mean = ll$care / ll$w_care, employment_mean = ll$employment / ll$w_emp,
                   care = ll$care, care_caregiver = ll$care_caregiver, employment = ll$employment,
                   total = ll$total),
        n_par = n_par, trees = c(care_rounds = fit$care$n_rounds %||% 0, emp_rounds = fit$emp$n_rounds %||% 0),
-       by_income = by_income, income_breaks = attr(q, 'breaks'), exactness = fit$exactness,
+       by_income = by_income, income_breaks = attr(q, 'breaks'),
+       income_below_1000 = attr(q, 'share_below_1000'), exactness = fit$exactness,
        cells = fit$cells, care_solver = fit$care$solver,
        timing = c(fit = unname(fit$timing['total']), elasticities = t_el))
 }
@@ -288,6 +305,16 @@ if (stage == 'ml') {
   fit <- readRDS(args[5])
   fit$margins <- NULL
   fit$timing <- c(total = NA)
+} else if (grepl('_resum$', stage)) {
+  # Recompute the summary of a finished stage at its parameters
+  stage <- sub('_resum$', '', stage)
+  old <- readRDS(file.path(out_dir, paste0(stage, '.rds')))
+  fit <- fit_calibration_inner(data, old$par[['beta']], old$par[['rho']], old$par[['lambda']], control = ctl)
+  extra <- old[intersect(names(old), c('trace', 'stop', 'binding', 'optim'))]
+} else if (grepl('_beta0$', stage)) {
+  # Preferences only: no income term (beta ~ 0), a reference for the
+  # log-likelihoods
+  fit <- fit_calibration_inner(data, 1e-12, STAGE1_PAR[['rho']], STAGE1_PAR[['lambda']], control = ctl)
 } else if (grepl('_point$', stage)) {
   # Intercept-only fit at the stage-1 parameters (no search)
   fit <- fit_calibration_inner(data, STAGE1_PAR[['beta']], STAGE1_PAR[['rho']], STAGE1_PAR[['lambda']],
@@ -302,11 +329,13 @@ if (stage == 'ml') {
   extra <- list(trace = res$trace, binding = res$binding, optim = res$optim[c('value', 'counts', 'convergence', 'message')])
   cat('MLE: bounds binding:', if (length(res$binding) == 0) 'none' else res$binding, '\n')
 } else {
-  stop('Unknown stage ', stage, '. Use ml, exp1_point, exp2_point, exp1_cal, exp1_mle, exp2_cal or exp2_mle.')
+  stop('Unknown stage ', stage, '. See the file header for the stages.')
 }
 
 s <- summarize_model(fit, data, targets, stage)
 s$minutes <- as.numeric(difftime(Sys.time(), t_start, units = 'mins'))
+# A re-summary keeps the run time of the original search
+if (exists('old')) s$minutes <- old$minutes
 s <- c(s, extra)
 if (!is.null(s$cells)) s$cell_labels <- cell_labels()
 fit$margins <- NULL
