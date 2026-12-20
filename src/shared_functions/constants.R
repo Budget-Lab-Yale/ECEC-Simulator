@@ -220,10 +220,13 @@ SHARE_FLOOR <- 1e-12
 
 # Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based):
 # target (a) of the redesigned calibration, a participation elasticity (use
-# of those two options). -1.3 from a Stanford team's literature review
-# (Harris, Dec 17 2026; interim, pending a literature check and team
-# discussion). The Budget Lab literature review's median was -0.468
-DEFAULT_CARE_ELASTICITY_TARGET <- -1.3
+# of those two options), all families with children under 5. -1.0 (Harris,
+# Dec 19 2026): median of the five literature estimates of center use among
+# all families, working or not (Blau & Hagy -0.24, Chaplin et al. -0.62,
+# Heeb & Kilburn -0.97, Michalopoulos & Robins ~-1.0, Powell -1.40;
+# hre2/elasticity_audit/elasticity_audit_summary.md). Replaces -0.468 (a
+# spreadsheet artifact) and the interim -1.3 (Stanford team's review)
+DEFAULT_CARE_ELASTICITY_TARGET <- -1.0
 
 # Redesigned calibration, outer loop (calibrate_outer()). Stop once every
 # target is within about 1% (squared relative error summed over the three
