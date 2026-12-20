@@ -61,7 +61,7 @@ if (interactive()) {
   fiscal_npv               <- F  # Requires Tax-Simulator-Full-MTR data
   allow_old_tax_inputs     <- F  # TRUE: run even if John Iselin promoted newer income run
   disable_price_wedge      <- F  # Set to TRUE to disable price heterogeneity
-  disable_stanford_multipliers  <- F  # Set to TRUE to drop Stanford labor-cost multipliers
+  disable_labor_cost_multipliers <- F  # Set to TRUE to drop employer labor-cost multipliers
   disable_employment_targeting <- F  # Set to TRUE to skip employment targeting
   calib_target1_name       <- 'part_cost'  # First calibration target elasticity
   calib_target1_value      <- NULL         # Value (NULL = use default)
@@ -105,7 +105,8 @@ walk(
                         '4_output/report_figures_thresh85.R',
                         # Standalone scripts -- top-level code runs on source
                         '4_output/report_chart_data.R',
-                        'misc/make_late_matrices.R') &&
+                        'misc/make_late_matrices.R',
+                        'misc/make_labor_cost_multipliers.R') &&
              !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
@@ -286,7 +287,7 @@ interfaces <- resolve_interface_hierarchy(nsece_interface, acs_interface, calibr
 
 if (is.null(interfaces$nsece)) {
   cat('No NSECE interface specified. Generating NSECE estimation data with interface', time_stamp, '\n')
-  run_nsece_processing(nsece_year, stanford_multipliers = !disable_stanford_multipliers)
+  run_nsece_processing(nsece_year, use_labor_cost_multipliers = !disable_labor_cost_multipliers)
 } else {
   cat('Copying NSECE data from interface', interfaces$nsece, '\n')
   copy_interface('nsece', interfaces$nsece, time_stamp)
