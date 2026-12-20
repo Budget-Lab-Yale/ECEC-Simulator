@@ -22,11 +22,22 @@
 #   employment_choice_pc       caregiver's work status (none/pt/ft)
 #   partner_employment         partner's work status (no_partner/none/pt/ft)
 #   n_under5                   under-5 children in the parent unit (1/2/3+)
-# Also computed (not production features since Nov 12, 2026; kept for the
-# harness's 'add sibling ages' challenger):
 #   sib_age_min, sib_age_max   youngest / oldest OTHER under-5 sibling in the
 #                              real parent unit; PLACEHOLDER_SIB_AGE for only
-#                              children
+#                              children (Stage A only, since Dec 19, 2026)
+# Also computed for the harness's challengers (Dec 19, 2026; not production
+# features unless the harness adopts them):
+#   race_eth                   child's race and Hispanic origin: hispanic (any
+#                              race), nh_white, nh_black, nh_asian_pi (Asian or
+#                              Pacific Islander), nh_other (incl. AIAN, other,
+#                              two or more), missing. NSECE HHC*_RACE_X; ACS
+#                              child RACE / HISPAN
+#   child_hispanic             no / yes / missing (from race_eth)
+#   mom_educ                   education of the child's mother in the
+#                              household: le8, some_hs, hs, some_college,
+#                              associate, ba, graduate, no_mother, missing.
+#                              NSECE HH*_MOMSCH_X; ACS EDUCD of the unit's
+#                              female parent
 # All factors are unordered (models use respect.unordered.factors).
 #
 # Called from: 1b (ECEC imputation), tests/analyze_ecec_imputation_cv.R
@@ -45,6 +56,10 @@ ECEC_EMPLOYMENT_LEVELS     <- c('none', 'pt', 'ft')
 ECEC_PARTNER_EMP_LEVELS    <- c('no_partner', 'none', 'pt', 'ft')
 ECEC_N_UNDER5_LEVELS       <- c('1', '2', '3+')
 ECEC_HOURS_OUTCOME_LEVELS  <- c('none', 'pt', 'ft')
+ECEC_RACE_ETH_LEVELS       <- c('hispanic', 'nh_white', 'nh_black', 'nh_asian_pi', 'nh_other', 'missing')
+ECEC_CHILD_HISPANIC_LEVELS <- c('no', 'yes', 'missing')
+ECEC_MOM_EDUC_LEVELS       <- c('le8', 'some_hs', 'hs', 'some_college', 'associate', 'ba', 'graduate',
+                                'no_mother', 'missing')
 
 
 
@@ -87,9 +102,11 @@ build_ecec_features <- function(children, parent_units, households,
 
   specs <- get_ecec_imputation_specs()
 
-  # Under-5 children; drop zero-parent children
+  # Under-5 children; drop zero-parent children. NSECE children carry
+  # race_eth / mom_educ from 1a; ACS ones are built from household members
+  # below
   u5 <- children %>%
-    select(hh_id, child_id, parent_unit_id, child_weight, age, male) %>%
+    select(hh_id, child_id, parent_unit_id, child_weight, age, male, any_of(c('race_eth', 'mom_educ'))) %>%
     filter(age < 5)
 
   n_zero_parent <- sum(is.na(u5$parent_unit_id) | u5$parent_unit_id == '')
@@ -188,6 +205,54 @@ build_ecec_features <- function(children, parent_units, households,
       single_father = as.integer(has_partner == 0L & male_pc %in% 1L)
     )
 
+  # Challenger features: child race/ethnicity and mother's education
+  if (!is_nsece && !is.null(household_members)) {
+    hm <- household_members %>% distinct(hh_id, hhm_id, child_id, .keep_all = TRUE)
+    if (all(c('race', 'hispanic') %in% names(hm)) && !'race_eth' %in% names(feats)) {
+      kid_race <- hm %>%
+        filter(!is.na(child_id)) %>%
+        distinct(hh_id, child_id, .keep_all = TRUE) %>%
+        transmute(hh_id, child_id, race_eth = case_when(
+          hispanic %in% 1L     ~ 'hispanic',
+          race %in% 1L         ~ 'nh_white',
+          race %in% 2L         ~ 'nh_black',
+          race %in% 4:6        ~ 'nh_asian_pi',
+          race %in% c(3L, 7:9) ~ 'nh_other',
+          TRUE                 ~ 'missing'
+        ))
+      feats <- feats %>% left_join(kid_race, by = c('hh_id', 'child_id'))
+    }
+    if ('educd' %in% names(hm) && !'mom_educ' %in% names(feats)) {
+      adult_ed <- hm %>% filter(!is.na(hhm_id)) %>% distinct(hh_id, hhm_id, .keep_all = TRUE) %>%
+        select(hh_id, hhm_id, educd)
+      mom_id <- if_else(feats$male1 %in% 0L, as.numeric(feats$hhm_id1),
+                        if_else(feats$male2 %in% 0L, as.numeric(feats$hhm_id2), NA_real_))
+      ed <- adult_ed$educd[match(paste(feats$hh_id, mom_id), paste(adult_ed$hh_id, adult_ed$hhm_id))]
+      # EDUCD bands as in the 2024 feature audit (hre2/feature_audit/2024)
+      feats$mom_educ <- case_when(
+        is.na(mom_id)  ~ 'no_mother',
+        is.na(ed)      ~ 'missing',
+        ed <= 26       ~ 'le8',
+        ed <= 61       ~ 'some_hs',
+        ed <= 64       ~ 'hs',
+        ed <= 71       ~ 'some_college',
+        ed <= 83       ~ 'associate',
+        ed == 101      ~ 'ba',
+        ed >= 114      ~ 'graduate',
+        TRUE           ~ 'missing'
+      )
+    }
+  }
+  if (!'race_eth' %in% names(feats)) feats$race_eth <- 'missing'
+  if (!'mom_educ' %in% names(feats)) feats$mom_educ <- 'missing'
+  feats <- feats %>%
+    mutate(
+      race_eth       = factor(coalesce(as.character(race_eth), 'missing'), levels = ECEC_RACE_ETH_LEVELS),
+      mom_educ       = factor(coalesce(as.character(mom_educ), 'missing'), levels = ECEC_MOM_EDUC_LEVELS),
+      child_hispanic = factor(case_when(race_eth == 'hispanic' ~ 'yes', race_eth == 'missing' ~ 'missing',
+                                        TRUE ~ 'no'), levels = ECEC_CHILD_HISPANIC_LEVELS)
+    )
+
   # Observed care (NSECE)
   if (is_nsece) {
     if (is.null(enrollment)) {
@@ -221,6 +286,7 @@ build_ecec_features <- function(children, parent_units, households,
     mutate(complete_features = complete.cases(across(all_of(feature_cols)))) %>%
     select(hh_id, parent_unit_id, child_id, child_weight, family_id, m, child_rank,
            complete_features, all_of(feature_cols), any_of(specs$sibling_age_features), any_of('gp'),
+           any_of(specs$challenger_features),
            any_of(c('ecec_type', 'ecec_hours')))
 
   cat(sprintf('  %s ECEC features: %d under-5 children in %d parent units',

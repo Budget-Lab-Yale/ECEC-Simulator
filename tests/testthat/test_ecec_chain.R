@@ -409,3 +409,43 @@ test_that('xgboost seed ensemble averages member probabilities', {
     if (sp_p$family == 'xgboost') expect_equal(sp_p$n_seeds, ECEC_XGB_N_SEEDS) else expect_null(sp_p$n_seeds)
   }
 })
+
+
+
+test_that('challenger features: ACS child race/ethnicity and mother\'s education', {
+  d <- make_synthetic_acs()
+  hm <- bind_rows(
+    tibble(hh_id = c(1, 2, 2, 3), hhm_id = c(1, 1, 2, 1), child_id = NA_real_,
+           race = 1, hispanic = 0, educd = c(101, 63, 116, 81)),
+    tibble(hh_id = d$children$hh_id, hhm_id = NA_real_, child_id = d$children$child_id,
+           race = c(2, 1, 1, 6, 1, 3, 8), hispanic = c(0, 1, 0, 0, 0, 0, 0), educd = 1)
+  )
+  cf <- build_ecec_features(d$children, d$parent_units, d$households, household_members = hm,
+                            income_pctiles = seq(1000, 99000, 1000), source_label = 'test', is_nsece = FALSE)
+  get <- function(h, c, v) as.character(cf[[v]][cf$hh_id == h & cf$child_id == c])
+  # Race: Hispanic first, then non-Hispanic race; Asian/PI codes 4-6; AIAN and multiple -> nh_other
+  expect_equal(get(1, 2, 'race_eth'), 'nh_black')
+  expect_equal(get(2, 3, 'race_eth'), 'hispanic')
+  expect_equal(get(2, 3, 'child_hispanic'), 'yes')
+  expect_equal(get(2, 5, 'race_eth'), 'nh_asian_pi')
+  expect_equal(get(3, 2, 'race_eth'), 'nh_other')
+  expect_equal(get(3, 3, 'race_eth'), 'nh_other')
+  # Mother's education: female parent's EDUCD; single father -> no_mother
+  expect_equal(get(1, 2, 'mom_educ'), 'ba')
+  expect_equal(unique(as.character(cf$mom_educ[cf$hh_id == 2])), 'graduate')
+  expect_equal(unique(as.character(cf$mom_educ[cf$hh_id == 3])), 'no_mother')
+  # Levels fixed across surveys
+  expect_equal(levels(cf$race_eth), ECEC_RACE_ETH_LEVELS)
+  expect_equal(levels(cf$mom_educ), ECEC_MOM_EDUC_LEVELS)
+})
+
+
+
+test_that('challenger features default to missing without inputs', {
+  d <- make_synthetic_acs()
+  cf <- build_ecec_features(d$children, d$parent_units, d$households, income_pctiles = seq(1000, 99000, 1000),
+                            source_label = 'test', is_nsece = FALSE)
+  expect_true(all(cf$race_eth == 'missing'))
+  expect_true(all(cf$mom_educ == 'missing'))
+  expect_true(all(cf$complete_features))
+})

@@ -48,6 +48,11 @@
 # --nsece-year: NSECE survey year of those tables (default 2024).
 # --quick: reduced grid and 2 x 3 folds for a fast end-to-end check.
 # --resume: reuse cv_main_phase.rds in --out (skip the candidate comparison).
+# --winners-from <specs.rds>: skip the candidate comparison; refit these
+#   per-stage specs (e.g. a prior run's cv_winner_specs.rds) on the current
+#   tables for the baseline OOF and run only the structural challengers (no
+#   in-sample/reliability block, no nested CV). Use after the NSECE tables
+#   change, where --resume would score challengers against stale rows.
 # --se-rule: SE used by the one-SE rule (default 'household'):
 #   household : household-level paired SE (elpd_diff style), treating
 #               households as iid clusters. For candidate c vs best b, per
@@ -153,7 +158,8 @@ parse_cv_args <- function(args) {
     exclude_families = strsplit(get('--exclude-families', ''), ',')[[1]],
     rfsrc_top = as.integer(get('--rfsrc-top', NA)),
     compare_dir = get('--compare-dir'),
-    nsece_year = as.integer(get('--nsece-year', 2024))
+    nsece_year = as.integer(get('--nsece-year', 2024)),
+    winners_from = get('--winners-from')
   )
   if (!is.null(out$families) && is.null(out$compare_dir)) {
     stop('analyze_ecec_imputation_cv: --families requires --compare-dir (a prior full-run output dir).')
@@ -163,6 +169,11 @@ parse_cv_args <- function(args) {
   }
   if (is.null(out$interface) || is.null(out$out)) {
     stop('analyze_ecec_imputation_cv: --interface and --out are required.')
+  }
+  if (!is.null(out$winners_from)) {
+    if (!file.exists(out$winners_from)) stop('analyze_ecec_imputation_cv: --winners-from file not found: ', out$winners_from)
+    out$nested <- FALSE
+    out$resume <- FALSE
   }
   if (out$quick) {
     out$repeats <- 2L
@@ -983,7 +994,20 @@ if (resume) {
   gaps <- list(mp$gaps)
 }
 
-for (stage_name in if (resume) character(0) else names(stage_defs)) {
+if (!is.null(args$winners_from)) {
+  cat('Fixed winners from', args$winners_from, '(no candidate comparison)\n')
+  winners <- readRDS(args$winners_from)
+  for (stage_name in names(stage_defs)) {
+    sd <- stage_defs[[stage_name]]
+    cat(sprintf('\n=== Stage %s: %d rows, fixed spec %s ===\n', stage_name, nrow(sd$df),
+                winners[[stage_name]]$id %||% winners[[stage_name]]$family))
+    oof <- run_oof(sd, winners[[stage_name]])
+    winner_oof[[stage_name]] <- oof
+    winner_rows[[stage_name]] <- row_ll(sd, oof, winners[[stage_name]]$lambda)
+  }
+}
+
+for (stage_name in if (resume || !is.null(args$winners_from)) character(0) else names(stage_defs)) {
 
   sd <- stage_defs[[stage_name]]
   cat(sprintf('\n=== Stage %s: %d rows ===\n', stage_name, nrow(sd$df)))
@@ -1034,6 +1058,7 @@ saveRDS(list(candidates = candidates, winners = winners, winner_oof = winner_oof
 # E7: in-sample vs held-out, reliability
 #------------------------------------------------------------------------------
 
+if (is.null(args$winners_from)) {
 cat('\n=== Winners: in-sample vs held-out, reliability ===\n')
 
 # Fits run in forked workers (never in the parent; see OpenMP note at top)
@@ -1089,6 +1114,7 @@ reliability <- map(names(stage_defs), function(stage_name) {
 })
 write_csv(map_dfr(reliability, 'bins'), file.path(args$out, 'cv_reliability_bins.csv'))
 write_csv(map_dfr(reliability, 'cells'), file.path(args$out, 'cv_reliability_cells.csv'))
+}
 
 
 
@@ -1272,11 +1298,33 @@ for (stage_name in c('A', 'B')) {
 # 2026). build_ecec_features() still computes them
 {
   sd <- stage_defs$A
-  sd_add <- sd; sd_add$features <- c(sd$features, specs$sibling_age_features)
+  add <- setdiff(specs$sibling_age_features, sd$features)
+  if (length(add) > 0) {
+    sd_add <- sd; sd_add$features <- c(sd$features, add)
+    spec <- winners$A
+    oof <- run_oof(sd_add, spec)
+    challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(
+      'D2 add sib_age_min / sib_age_max', 'A', sd, oof, spec$lambda)
+  } else {
+    cat('  (sibling ages already in Stage A; challenger skipped)\n')
+  }
+}
+
+# D2 (Dec 19, 2026): child race/ethnicity, child Hispanic origin, mother's
+# education, and race + education together, added to Stage A
+for (ch in list(list(label = 'D2 add race_eth (child race x Hispanic origin)', add = 'race_eth'),
+                list(label = 'D2 add child_hispanic', add = 'child_hispanic'),
+                list(label = 'D2 add mom_educ (mother\'s education)', add = 'mom_educ'),
+                list(label = 'D2 add race_eth + mom_educ', add = c('race_eth', 'mom_educ')))) {
+  sd <- stage_defs$A
+  if (!all(ch$add %in% names(sd$df))) {
+    cat('  (', ch$label, ': feature columns missing; skipped)\n')
+    next
+  }
+  sd_add <- sd; sd_add$features <- c(sd$features, ch$add)
   spec <- winners$A
   oof <- run_oof(sd_add, spec)
-  challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(
-    'D2 add sib_age_min / sib_age_max', 'A', sd, oof, spec$lambda)
+  challenger_rows[[length(challenger_rows) + 1]] <- compare_stage_variant(ch$label, 'A', sd, oof, spec$lambda)
 }
 
 # D2: add the grandparent-in-household flag (gp; v2-dev's care forests used

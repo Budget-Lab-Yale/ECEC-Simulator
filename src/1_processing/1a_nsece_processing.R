@@ -269,6 +269,11 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       child_age_sep1_cols <- grep('^HHC9_AGE_AT_SEP1_[0-9]+_[1-9]$',  names(nsece_hh), value = TRUE)
       child_gender_cols   <- grep('^HHC9_GENDER_[1-9]$',               names(nsece_hh), value = T)
       child_wt_cols       <- grep('^HHC9_METH_WEIGHT_[1-9]$',          names(nsece_hh), value = T)
+      # Race x Hispanic origin (1-7 non-Hispanic races, 8 Hispanic) and the
+      # education of the child's mother in the household (1-7 levels, 9 no
+      # mother): imputation challenger features (Dec 19, 2026)
+      child_race_cols     <- grep('^HHC9_RACE_[1-9]$',                 names(nsece_hh), value = T)
+      child_momsch_cols   <- grep('^HH9_MOMSCH_[1-9]$',                names(nsece_hh), value = T)
 
       nsece_hh %>%
 
@@ -279,6 +284,8 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           all_of(child_age_sep1_cols),
           all_of(child_gender_cols),
           all_of(child_wt_cols),
+          all_of(child_race_cols),
+          all_of(child_momsch_cols),
         ) %>%
         pivot_longer(
           cols      = -hh_id,
@@ -290,7 +297,9 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
             str_detect(variable, 'AGE_AT_SEP1_') ~ 'age_months_sep1',
             str_detect(variable, 'AGE_')         ~ 'age_months',
             str_detect(variable, 'GENDER') ~ 'sex',
-            str_detect(variable, 'WEIGHT') ~ 'child_weight'
+            str_detect(variable, 'WEIGHT') ~ 'child_weight',
+            str_detect(variable, 'RACE_')  ~ 'race_code',
+            str_detect(variable, 'MOMSCH') ~ 'momsch'
           ),
           child_id = as.integer(str_sub(variable, start = -1))
         ) %>%
@@ -311,7 +320,25 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           age_months_sep1 = if_else(!is.na(age_months_sep1) & age_months_sep1 >= 0, age_months_sep1, NA_real_),
           age_sep1 = if_else(!is.na(age_months_sep1), floor(age_months_sep1 / 12), NA_real_)
         ) %>%
-        select(hh_id, child_id, child_weight, age, age_months, age_sep1, age_months_sep1, male) %>%
+        { if (!'race_code' %in% names(.)) mutate(., race_code = NA_real_) else . } %>%
+        { if (!'momsch' %in% names(.)) mutate(., momsch = NA_real_) else . } %>%
+        mutate(
+          race_eth = case_when(
+            race_code %in% 8   ~ 'hispanic',
+            race_code %in% 1   ~ 'nh_white',
+            race_code %in% 2   ~ 'nh_black',
+            race_code %in% 3:4 ~ 'nh_asian_pi',
+            race_code %in% 5:7 ~ 'nh_other',
+            TRUE               ~ 'missing'
+          ),
+          mom_educ = case_when(
+            momsch %in% 1:7 ~ c('le8', 'some_hs', 'hs', 'some_college', 'associate', 'ba', 'graduate')[pmax(1, pmin(7, momsch))],
+            momsch %in% 9   ~ 'no_mother',
+            TRUE            ~ 'missing'
+          )
+        ) %>%
+        select(hh_id, child_id, child_weight, age, age_months, age_sep1, age_months_sep1, male,
+               race_eth, mom_educ) %>%
         arrange(hh_id, child_id)
     }
 

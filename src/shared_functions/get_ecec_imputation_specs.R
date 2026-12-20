@@ -61,6 +61,8 @@ get_ecec_imputation_specs <- function() {
   #   - hours_levels (chr vec): hours outcome levels for stages C1/C2
   #   - classes (df): ecec_type x hours_choice catalog classes
   #   - features (list): feature names by stage (A, C1, B, C2, BR, C2R)
+  #   - challenger_features (chr vec): race/ethnicity and mother's education
+  #       columns built for the harness's challengers
   #   - sibling_age_features (chr vec): sibling-age columns built by
   #     build_ecec_features() but not used as production features (dropped
   #     Nov 12, 2026; the harness tests adding them back)
@@ -129,6 +131,9 @@ get_ecec_imputation_specs <- function() {
     features       = list(A = features_a, C1 = features_c1, B = features_b, C2 = features_c2,
                           BR = features_b, C2R = features_c2),
     sibling_age_features = c('sib_age_min', 'sib_age_max'),
+    # Built by build_ecec_features() for the harness's Dec 2026 challengers;
+    # not production features unless adopted
+    challenger_features = c('race_eth', 'child_hispanic', 'mom_educ'),
     specs          = get_ecec_production_specs()
   )
 }
