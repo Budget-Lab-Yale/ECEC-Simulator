@@ -52,6 +52,7 @@ if (interactive()) {
   sim_sample               <- 100
   nsece_year               <- 2019  # NSECE survey year; the paired ACS year is set in config.R
   n_draws_per_record       <- 1
+  expected_only            <- F  # Skip choice draws; probability-linear outputs only
   seed_offset              <- 0
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)

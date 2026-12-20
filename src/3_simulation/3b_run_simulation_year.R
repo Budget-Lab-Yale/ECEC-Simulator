@@ -160,6 +160,9 @@ run_simulation_year <- function(sim_ctx, year) {
 
   use_baseline_interface <- exists('baseline_interface') && !is.null(baseline_interface)
 
+  # --expected-only: no choice draws; probability-linear outputs only (3e)
+  run_expected_only <- exists('expected_only') && isTRUE(expected_only)
+
   if (use_baseline_interface) {
     cat('\n  --- Baseline (reusing interface', baseline_interface, ') ---\n')
 
@@ -196,7 +199,8 @@ run_simulation_year <- function(sim_ctx, year) {
       year_seed          = year_seed,
       macro_projections  = sim_ctx$macro_projections,
       target_employment_rates = target_emp_rates,
-      credit_params      = credit_params
+      credit_params      = credit_params,
+      expected_only      = run_expected_only
     )
   }
 
@@ -281,7 +285,7 @@ run_simulation_year <- function(sim_ctx, year) {
   runs_distributional <- vapply(counterfactual_ids, function(id) {
     isTRUE(sim_ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
   }, logical(1))
-  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
+  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional) && !run_expected_only) {
     compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
                                  baseline_result$prices, year, demand_params, supply_params$cpi_factor,
                                  net_income_only = TRUE)
@@ -330,7 +334,8 @@ run_simulation_year <- function(sim_ctx, year) {
         target_employment_rates = target_emp_rates,
         baseline_employment_shifts = baseline_result$employment_shifts,
         credit_params      = credit_params,
-        solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices
+        solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices,
+        expected_only      = run_expected_only
       )
 
       # Update warm start for next year
@@ -438,8 +443,14 @@ run_simulation_year <- function(sim_ctx, year) {
         }
       }
 
+      # Distributional and poverty tables are nonlinear in the choice: not
+      # available without draws
+      if (run_expected_only && is_first_year) {
+        cat('  --expected-only: skipping distributional and poverty impact (need choice draws)\n')
+      }
+
       # Compute distributional impact (at full phase-in year)
-      if (is_distributional_year && result$converged && !is.null(baseline_year_result)) {
+      if (is_distributional_year && result$converged && !is.null(baseline_year_result) && !run_expected_only) {
         distributional_impact <- aggregate_year_distributional_impact(
           baseline_result    = baseline_year_result,
           policy_result      = result,
@@ -468,7 +479,7 @@ run_simulation_year <- function(sim_ctx, year) {
       }
 
       # Compute poverty impact (first year only)
-      if (is_first_year && result$converged && !is.null(baseline_year_result)) {
+      if (is_first_year && result$converged && !is.null(baseline_year_result) && !run_expected_only) {
         if (!is.null(aged_spm) && !is.null(sim_ctx$sim_base_hh$pu_spm_xwalk)) {
           poverty_impact <- aggregate_year_poverty_impact(
             baseline_result        = baseline_year_result,

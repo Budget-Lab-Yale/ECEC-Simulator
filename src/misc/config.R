@@ -30,6 +30,7 @@ parse_args <- function() {
   calib_sample            <- 100
   sim_sample              <- NULL
   n_draws_per_record      <- 10
+  expected_only           <- FALSE # If TRUE, skip the choice draws; outputs linear in choice probabilities only
   seed_offset             <- 0
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
@@ -152,6 +153,9 @@ parse_args <- function() {
       if (is.na(n_draws_per_record) || n_draws_per_record < 1) {
         stop('Error: --n-draws-per-record must be a positive integer')
       }
+    } else if (arg == '--expected-only') {
+      expected_only <- TRUE
+      i <- i + 1
     } else if (arg == '--seed' || arg == '-s') {
       seed_offset <- as.integer(consume_arg('--seed'))
       if (is.na(seed_offset)) {
@@ -236,6 +240,13 @@ parse_args <- function() {
     quit(status = 1)
   }
 
+  # Expected-only results hold choice probabilities, not draws, so they cannot
+  # feed (or be fed by) a reused draw-based baseline
+  if (expected_only && !is.null(baseline_interface)) {
+    stop('Error: --expected-only cannot be combined with --baseline-interface (-b). ',
+         'Drop -b to solve the baseline in expected-only mode, or drop --expected-only.')
+  }
+
   # Simulate the whole calibration sample unless a smaller one was requested.
   if (is.null(sim_sample)) sim_sample <- calib_sample
   if (sim_sample > calib_sample) {
@@ -253,6 +264,7 @@ parse_args <- function() {
     calib_sample            = calib_sample,
     sim_sample              = sim_sample,
     n_draws_per_record      = n_draws_per_record,
+    expected_only           = expected_only,
     seed_offset             = seed_offset,
     setup_only              = setup_only,
     acs_only                = acs_only,
@@ -335,6 +347,11 @@ print_usage <- function() {
   cat('  --calib-max-evals <n>       Redesign: outer-loop evaluations (default 60)\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
+  cat('  --expected-only             Skip the Monte Carlo choice draws: outputs linear in choice\n')
+  cat('                              probabilities (allocation, employment, budget effects, mechanical\n')
+  cat('                              effect, expected child earnings) are computed exactly; poverty,\n')
+  cat('                              distributional tables and switch counts are not produced\n')
+  cat('                              (see README). Not combinable with -b. Ignores -n\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')
   cat('                              Different values produce different random draws for variance testing\n')
   cat('  --slurm-phase <phase>       SLURM job array phase: setup, year, or finalize\n')
@@ -385,6 +402,7 @@ print_usage <- function() {
   cat('  Rscript src/main.R -r test --slurm-phase year --slurm-scratch slurm/scratch/test --slurm-year-index 1\n')
   cat('  Rscript src/main.R -r test --slurm-phase finalize --slurm-scratch slurm/scratch/test\n')
   cat('  Rscript src/main.R -r test -f  # Enable fiscal NPV calculations\n')
+  cat('  Rscript src/main.R -r test -C 202509091920 --expected-only  # Expected values, no draws\n')
   cat('  Rscript src/main.R -r test --calib-target1-name part_cost --calib-target1-value -0.15\n')
   cat('  Rscript src/main.R -r test --calib-target1-name paid_cost --calib-target2-name hours_income\n')
 }
@@ -667,6 +685,7 @@ save_run_metadata <- function() {
     calib_sample             = calib_sample,
     sim_sample               = sim_sample,
     n_draws_per_record       = exist_or_default('n_draws_per_record', 10),
+    expected_only            = exist_or_default('expected_only', FALSE),
     seed_offset              = exist_or_default('seed_offset', 0),
     nsece_year               = exist_or_default('nsece_year', DEFAULT_NSECE_YEAR),
     acs_base_year            = paste(acs_base_year, '(ACS year paired with the NSECE year; model base year)'),
