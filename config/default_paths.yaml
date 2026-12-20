@@ -10,6 +10,6 @@ dependencies:
   ACS-2024: '/raw_data/ACS/v1/2024'
   Census-ACS-SPM: '/raw_data/Census-ACS-SPM/v1/2019'
   Macro-Projections: '/model_data/Macro-Projections/v3/2026071916/baseline'
-  Tax-Shells: '/model_data/ECEC-Simulator/tax_shells/2026121420_r1'  # Precalculated taxes, 2019/ and 2024/ inside (src/tax_shells/), John Iselin's R1_census run
+  Tax-Shells: '/model_data/ECEC-Simulator/tax_shells/2026122003_r1'  # Precalculated taxes, 2019/ and 2024/ inside (src/tax_shells/), John Iselin's R1_census run; rebuilt Dec 20, 2026 (dependent caregivers, two-return Box 1, hours/weeks fix; README_BUILD.txt)
   Tax-Simulator-Full-MTR: '/model_data/Tax-Simulator/v1/202601210826/baseline'  # --fiscal-npv only
   Tax-Data: '/model_data/Tax-Data/v1/2025060311/baseline'
