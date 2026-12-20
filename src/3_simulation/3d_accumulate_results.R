@@ -174,7 +174,8 @@ strip_collapsed_scalars <- function(df) {
     select(-matches('^(agi|taxes|gross_ecec_cost|subsidy|cdctc|ctc|eitc|transfer|net_income|Y|C)$'),
            -matches('^ecec_type\\.[0-9]+$'),
            -matches('^ecec_hours\\.[0-9]+$'),
-           -employment_choice)
+           -matches('^p_emp_choice\\.'),
+           -any_of('employment_choice'))
 }
 
 
@@ -487,6 +488,11 @@ aggregate_year_allocation <- function(result, year) {
     return(tibble())
   }
 
+  # Expected-only results: expected counts from the choice probabilities
+  if (isTRUE(result$expected_only)) {
+    return(aggregate_year_allocation_expected(result, year))
+  }
+
   allocation_list <- map_over_parent_units(result, function(pu_df, n_children) {
     if (!'ecec_type.1' %in% names(pu_df)) {
       return(tibble(child_age = integer(), ecec_choice = character(),
@@ -526,6 +532,26 @@ aggregate_year_allocation <- function(result, year) {
       mutate(value = replace_na(value, 0))
   })
 
+  format_year_allocation(allocation_list, year)
+}
+
+
+
+format_year_allocation <- function(allocation_list, year) {
+
+  #----------------------------------------------------------------------------
+  # Sums per-type allocation tables (child_age, ecec_choice,
+  # ecec_hours_choice, value) and pivots them to the allocation output: one
+  # row per care choice, a column per child age, totals and shares
+  #
+  # Params:
+  #   - allocation_list (list): Per parent unit type tibbles with child_age,
+  #       ecec_choice, ecec_hours_choice, value (weighted children)
+  #   - year (int): Simulation year for labeling
+  #
+  # Returns: (df) Year-level allocation statistics, or empty tibble
+  #----------------------------------------------------------------------------
+
   # Combine all
   combined <- bind_rows(allocation_list)
 
@@ -562,6 +588,8 @@ aggregate_year_allocation <- function(result, year) {
     mutate(across(c(total, all_of(age_cols)), ~ round(., -3)))
 }
 
+
+
 aggregate_year_employment <- function(result, year) {
 
   #----------------------------------------------------------------------------
@@ -579,6 +607,11 @@ aggregate_year_employment <- function(result, year) {
 
   if (!result$converged || is.null(result$parent_units)) {
     return(tibble())
+  }
+
+  # Expected-only results: split each household over its employment states
+  if (isTRUE(result$expected_only)) {
+    return(aggregate_year_employment(expand_by_employment_state(result), year))
   }
 
   employment_list <- map_over_parent_units(result, function(pu_df, n_children) {
@@ -869,9 +902,18 @@ aggregate_year_fiscal_cost <- function(result, year) {
   supply_subsidy <- if (!is.null(result$supply_subsidy)) result$supply_subsidy else c(0, 0, 0, 0)
   employer_subsidy_rate <- get_employer_subsidy_rate(result)
 
-  fiscal_list <- map_over_parent_units(result, function(pu_df, n_children) {
-    aggregate_fiscal_cost(pu_df, n_children, supply_subsidy, employer_subsidy_rate)
-  })
+  fiscal_list <- if (isTRUE(result$expected_only)) {
+    # Expected-only results: expectations over the choice probabilities
+    map_over_parent_units(result, function(pu_df, n_children) {
+      pu_name <- PARENT_UNIT_NAMES[match(n_children, PARENT_UNIT_N_CHILDREN)]
+      aggregate_fiscal_cost_expected(pu_df, result$choice_probs[[pu_name]], n_children,
+                                     supply_subsidy, employer_subsidy_rate)
+    })
+  } else {
+    map_over_parent_units(result, function(pu_df, n_children) {
+      aggregate_fiscal_cost(pu_df, n_children, supply_subsidy, employer_subsidy_rate)
+    })
+  }
 
   combined <- bind_rows(fiscal_list)
 
@@ -964,6 +1006,11 @@ aggregate_year_fiscal_cost_by_age <- function(result, year) {
 
   if (!result$converged || is.null(result$parent_units)) {
     return(empty_by_age)
+  }
+
+  # Expected-only results: expectations over the choice probabilities
+  if (isTRUE(result$expected_only)) {
+    return(aggregate_year_fiscal_cost_by_age_expected(result))
   }
 
   supply_subsidy <- if (!is.null(result$supply_subsidy)) result$supply_subsidy else c(0, 0, 0, 0)
@@ -1170,6 +1217,13 @@ compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
 
   policy_supply_subsidy <- load_supply_policy(policy_supply_file)$supply_subsidy
 
+  # Expected-only results: expectations over the baseline choice probabilities
+  if (isTRUE(baseline_result$expected_only)) {
+    return(compute_mechanical_fiscal_effect_expected(baseline_result, mech_pc_list,
+                                                     policy_supply_subsidy, year,
+                                                     employer_subsidy_rate))
+  }
+
   fiscal_list <- list()
   tax_change_list <- list()
 
@@ -1245,6 +1299,26 @@ compute_mechanical_fiscal_effect <- function(baseline_result, mech_pc_list,
   # Sum mechanical tax change across all parent unit types
   total_mechanical_tax_change <- sum(unlist(tax_change_list), na.rm = TRUE)
 
+  format_mechanical_fiscal_effect(combined, total_mechanical_tax_change, year)
+}
+
+
+
+format_mechanical_fiscal_effect <- function(combined, total_mechanical_tax_change, year) {
+
+  #----------------------------------------------------------------------------
+  # Sums per-type mechanical costs and converts them to the mechanical
+  # effect output (billions)
+  #
+  # Params:
+  #   - combined (df): Per-type rows with demand_subsidy, supply_subsidy,
+  #       employer_subsidy, cdctc_cost, transfer_cost, n_children_weighted
+  #   - total_mechanical_tax_change (dbl): Weighted tax change, raw dollars
+  #   - year (int): Simulation year for labeling
+  #
+  # Returns: (df) One row of mechanical subsidy/tax deltas in billions
+  #----------------------------------------------------------------------------
+
   # Calculate totals (in billions)
   combined %>%
     summarise(
@@ -1312,6 +1386,9 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
   if (!baseline_result$converged || !policy_result$converged) {
     return(tibble())
   }
+
+  # Gains and losses are nonlinear in the choice: they need draws
+  stop_if_expected_only(baseline_result, policy_result, 'Distributional impact')
 
   if (is.null(baseline_result$parent_units) || is.null(policy_result$parent_units)) {
     return(tibble())
@@ -1838,6 +1915,9 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
     return(tibble())
   }
 
+  # Poverty status is nonlinear in the choice: it needs draws
+  stop_if_expected_only(baseline_result, policy_result, 'Poverty impact')
+
   if (is.null(aged_spm) || nrow(aged_spm) == 0) {
     return(tibble())
   }
@@ -2151,6 +2231,100 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
 
 
 
+get_age27_earnings_by_rank <- function(year, tax_data_path, macro_projections) {
+
+  #----------------------------------------------------------------------------
+  # Average individual wages at age 27 by parent rank, for each child age 0-4
+  # in a simulation year (the year the child turns 27), in 2025 dollars
+  #
+  # Params:
+  #   - year (int): Simulation year
+  #   - tax_data_path (chr): Path to Tax-Data tax_units files
+  #   - macro_projections (df): Macro projection data with year and cpiu columns
+  #
+  # Returns: (df) child_age, parent_rank, child_earnings.baseline, year_age27
+  #----------------------------------------------------------------------------
+
+  lapply(0:4, function(child_age) {
+    # Read in tax data
+    year_age27 = year + 27 - child_age
+
+    # Get CPI-U for that year to deflate to 2025 dollars
+    cpiu_future = macro_projections %>%
+      filter(year == year_age27) %>%
+      pull(cpiu)
+    if (length(cpiu_future) == 0) {
+      warning(sprintf('CPI-U projection missing for year %d. Defaulting to 1.0 (no inflation adjustment).', year_age27))
+      cpiu_future = 1.0
+    }
+
+    tax_data <- fread(file.path(tax_data_path,
+                                paste0('tax_units_', year_age27, '.csv')))
+
+    # Convert to individual-level: one row per 27-year-old
+    # (tax unit wages combines both spouses; we need individual wages)
+    bind_rows(
+      tax_data %>%
+        filter(age1 == 27) %>%
+        select(parent_rank, weight, individual_wages = wages1),
+      tax_data %>%
+        filter(age2 == 27) %>%
+        select(parent_rank, weight, individual_wages = wages2)
+    ) %>%
+      group_by(parent_rank) %>%
+      summarise(
+        child_earnings.baseline = weighted.mean(individual_wages, weight) / cpiu_future
+      ) %>%
+      mutate(
+        year_age27 = year + 27 - child_age,
+        child_age  = child_age
+      )
+  }) %>%
+    bind_rows()
+}
+
+
+
+load_late_matrix_long <- function() {
+
+  #----------------------------------------------------------------------------
+  # Reads the LATE matrices (test score effect of moving a child from one care
+  # type to another) for both age groups, long in (from, to) pairs
+  #
+  # Params: none
+  #
+  # Returns: (df) from.ecec_type, age_group, to.ecec_type, test_score.delta,
+  #   child_earnings.pct_change
+  #----------------------------------------------------------------------------
+
+  late_matrix <- fread('resources/late_matrix_0-3yr.csv') %>%
+    mutate(age_group = '<3yrs') %>%
+    bind_rows(fread('resources/late_matrix_3-4yr.csv') %>%
+                mutate(age_group = '3-4yrs')) %>%
+    pivot_longer(cols      = -c('from', 'age_group'),
+                 names_to  = 'to.ecec_type',
+                 values_to = 'test_score.delta') %>%
+    rename(from.ecec_type = from) %>%
+    mutate(
+      # Chetty et al. (2011) 1sd test scores -> 13.1% later-in-life earnings
+      # (see the appendix)
+      child_earnings.pct_change = test_score.delta * .131
+    )
+
+  # The matrices must cover exactly the model's care types
+  late_types <- sort(unique(late_matrix$from.ecec_type))
+  model_types <- sort(unique(CHILD_CARE_CHOICES$ecec_type))
+  if (!identical(late_types, model_types)) {
+    stop('calculate_child_earnings: LATE matrix care types (', paste(late_types, collapse = ', '),
+         ') differ from the choice catalog (', paste(model_types, collapse = ', '), '). ',
+         'Rebuild resources/late_matrix_*.csv with src/misc/make_late_matrices.R.')
+  }
+
+  late_matrix
+}
+
+
+
 calculate_child_earnings <- function(baseline_result, policy_result, year, tax_data_path, macro_projections) {
 
   #----------------------------------------------------------------------------
@@ -2175,6 +2349,12 @@ calculate_child_earnings <- function(baseline_result, policy_result, year, tax_d
   # Handle non-converged scenarios
   if (!baseline_result$converged || !policy_result$converged) {
     return(tibble())
+  }
+
+  # Expected-only results: expected effects under the additive LATEs
+  if (isTRUE(baseline_result$expected_only) || isTRUE(policy_result$expected_only)) {
+    return(calculate_child_earnings_expected(baseline_result, policy_result, year,
+                                             tax_data_path, macro_projections))
   }
   
   if (is.null(baseline_result$parent_units) || is.null(policy_result$parent_units)) {
@@ -2241,72 +2421,13 @@ calculate_child_earnings <- function(baseline_result, policy_result, year, tax_d
                  values_drop_na = T) %>%
     
     # Merge average child earnings at age 27 by parent rank from tax data
-    left_join(lapply(0:4,
-                     function(child_age){
-                       # Read in tax data
-                       year_age27 = year + 27 - child_age
-
-                       # Get CPI-U for that year to deflate to 2025 dollars
-                       cpiu_future = macro_projections %>%
-                         filter(year == year_age27) %>%
-                         pull(cpiu)
-                       if (length(cpiu_future) == 0) {
-                         warning(sprintf('CPI-U projection missing for year %d. Defaulting to 1.0 (no inflation adjustment).', year_age27))
-                         cpiu_future = 1.0
-                       }
-
-                       {
-                         tax_data <- fread(file.path(tax_data_path,
-                                                     paste0('tax_units_', year_age27, '.csv')))
-
-                         # Convert to individual-level: one row per 27-year-old
-                         # (tax unit wages combines both spouses; we need individual wages)
-                         bind_rows(
-                           tax_data %>%
-                             filter(age1 == 27) %>%
-                             select(parent_rank, weight, individual_wages = wages1),
-                           tax_data %>%
-                             filter(age2 == 27) %>%
-                             select(parent_rank, weight, individual_wages = wages2)
-                         ) %>%
-                           group_by(parent_rank) %>%
-                           summarise(
-                             child_earnings.baseline = weighted.mean(individual_wages, weight) / cpiu_future
-                           ) %>%
-                           mutate(
-                             year_age27 = year + 27 - child_age,
-                             child_age  = child_age
-                           )
-                       }
-                     }) %>%
-                bind_rows(),
-              by = c('child_age', 'parent_rank')) 
+    left_join(get_age27_earnings_by_rank(year, tax_data_path, macro_projections),
+              by = c('child_age', 'parent_rank'))
   
   
   # Impute changes in child earnings via ECEC choice switches
   # Read in late matrix
-  late_matrix = fread('resources/late_matrix_0-3yr.csv') %>%
-    mutate(age_group = '<3yrs') %>%
-    bind_rows(fread('resources/late_matrix_3-4yr.csv') %>%
-                mutate(age_group = '3-4yrs')) %>%
-    pivot_longer(cols      = -c('from', 'age_group'),
-                 names_to  = 'to.ecec_type',
-                 values_to = 'test_score.delta') %>%
-    rename(from.ecec_type = from) %>%
-    mutate(
-      # Chetty et al. (2011) 1sd test scores -> 13.1% later-in-life earnings
-      # (see the appendix)
-      child_earnings.pct_change = test_score.delta * .131
-    )
-  
-  # The matrices must cover exactly the model's care types
-  late_types <- sort(unique(late_matrix$from.ecec_type))
-  model_types <- sort(unique(CHILD_CARE_CHOICES$ecec_type))
-  if (!identical(late_types, model_types)) {
-    stop('calculate_child_earnings: LATE matrix care types (', paste(late_types, collapse = ', '),
-         ') differ from the choice catalog (', paste(model_types, collapse = ', '), '). ',
-         'Rebuild resources/late_matrix_*.csv with src/misc/make_late_matrices.R.')
-  }
+  late_matrix = load_late_matrix_long()
 
   # Determine join keys based on what columns exist
   join_keys = c('hh_id', 'parent_unit_id', 'epsilon_id', 'child_index')

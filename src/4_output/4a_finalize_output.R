@@ -86,6 +86,13 @@ finalize_simulation <- function(sim_ctx) {
       fwrite(convert_to_fiscal_year(summaries$fiscal_cost),
              file.path(output_dir, 'budget_effect.csv'), na = 'NA')
     }
+
+    # Expected-only runs: say which outputs are expectations and which are
+    # missing (see 3e_expected_only.R)
+    if (exists('expected_only') && isTRUE(expected_only)) {
+      writeLines(expected_only_note(),
+                 file.path(scenario_info$paths$output, 'totals', 'EXPECTED_ONLY.txt'))
+    }
   }
 
 
