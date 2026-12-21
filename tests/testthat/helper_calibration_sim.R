@@ -204,4 +204,74 @@ employment_rate <- function(pred, data) {
 
 
 
+add_outer_extras <- function(data, seed = 1) {
+
+  #----------------------------------------------------------------------------
+  # Made-up out-of-pocket costs, work hours and child weights, the extra
+  # inputs of calib_elasticities().
+  #
+  # Params:
+  #   - data (list): inner-loop input (sim_calibration_population()$data)
+  #   - seed (int): RNG seed
+  #
+  # Returns: (list) data with oop1, oop2, C, work_hours, w_child
+  #----------------------------------------------------------------------------
+
+  set.seed(seed)
+  center <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
+  for (type in names(data)) {
+    d <- data[[type]]
+    cat <- get_choice_catalog(if (type == 'c1') 1 else 2)
+    n <- nrow(d$NI)
+    cost_k <- function(k) {
+      ty <- cat[[paste0('child', k, '_ecec_type')]]
+      hrs <- c(none = 0, pt = 1000, ft = 2000)[cat[[paste0('child', k, '_hours_choice')]]]
+      price <- ifelse(ty %in% center, 6, ifelse(ty %in% c('Home-Based', 'Other Paid'), 4, 0))
+      outer(runif(n, 0.6, 1.4), unname(price * hrs))
+    }
+    d$oop1 <- cost_k(1)
+    d$oop2 <- if (type == 'c1') NULL else cost_k(2)
+    d$C <- d$oop1 + (if (is.null(d$oop2)) 0 else d$oop2)
+    d$work_hours <- outer(rep(1, n), c(none = 0, pt = 1000, ft = 2000)[cat$employment_choice])
+    if (type != 'c1') d$w_child <- cbind(d$w_care, d$w_care) else d$w_child <- d$w_care
+    data[[type]] <- d
+  }
+  data
+}
+
+
+add_sim_cells <- function(data) {
+
+  #----------------------------------------------------------------------------
+  # Cells for the intercept-by-cell models on the synthetic population:
+  # has_partner (2) x child age bin (0-1, 2, 3-4) = 6 cells. Care: each
+  # child's own age bin. Employment: the age bin of the family's youngest
+  # child.
+  #
+  # Params:
+  #   - data (list): inner-loop input (sim_calibration_population()$data)
+  #
+  # Returns: (list) data with care_cell and emp_cell
+  #----------------------------------------------------------------------------
+
+  bin <- function(age) ifelse(age <= 1, 1L, ifelse(age == 2, 2L, 3L))
+  for (type in names(data)) {
+    d <- data[[type]]
+    if (type == 'c1') {
+      d$care_cell <- 3L * d$X$has_partner + bin(d$X$age)
+      d$emp_cell <- d$care_cell
+    } else {
+      d$care_cell <- cbind(3L * d$X1$has_partner + bin(d$X1$age), 3L * d$X2$has_partner + bin(d$X2$age))
+      youngest <- tapply(pmin(d$X1$age, d$X2$age), d$family_id, min)
+      d$emp_cell <- 3L * d$X1$has_partner + bin(youngest[as.character(d$family_id)])
+    }
+    d$care_cell <- matrix(as.integer(d$care_cell), nrow(d$NI))
+    d$emp_cell <- as.integer(d$emp_cell)
+    data[[type]] <- d
+  }
+  data
+}
+
+
+
 #--- Shared fixtures (fit once; each fit takes a few seconds)

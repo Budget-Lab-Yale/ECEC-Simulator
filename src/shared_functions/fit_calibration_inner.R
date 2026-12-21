@@ -44,6 +44,10 @@
 #   group     (chr) employment targeting group (pc_group; 'caregiver' for
 #             caregiver units)
 #   hh_id     (optional) household id for the CV folds (default family)
+#   care_cell (int, with control$care_cells) cell of each child: vector (c1)
+#             or n x 2 matrix (pair rows; child 1, child 2)
+#   emp_cell  (int, with control$emp_cells) cell of the family, constant
+#             within a real family
 #
 # Called from: 2a (calibration, to be written), outer loop, tests
 #------------------------------------------------------------------------------
@@ -107,6 +111,18 @@ calib_inner_control <- function(control = list()) {
     emp_cv_workers        = calib_default_workers(),
     const_tol             = 1e-12,
     const_max_iter        = 200,
+    # Intercepts by cell fit by maximum likelihood (experiments; defaults
+    # leave the model unchanged). care_cells: care intercepts by nest, care
+    # option and the child's cell (data$care_cell) replace the care booster.
+    # emp_cells: additive employment constants by family cell
+    # (data$emp_cell) on top of the targeting-group constants; combine with
+    # emp_max_rounds = 0 for a model without employment trees. Cells with
+    # fewer than cell_min_n families (unweighted) are shrunk toward the
+    # pooled shares with a pseudo-count of cell_pseudo_n families
+    care_cells            = FALSE,
+    emp_cells             = FALSE,
+    cell_min_n            = 30,
+    cell_pseudo_n         = 10,
     seed                  = 1,
     nthread               = getOption('ecec_num_threads', 1),
     verbose               = TRUE
@@ -256,7 +272,9 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
   #     builds its designs per nest in calib_care_margins_all())
   #
   # Returns: (list) types (by type), x_obs (care design at the observed
-  #   nest; NULL when not built), care_design, care_features, emp_features
+  #   nest; NULL when not built), care_design, care_features, emp_features,
+  #   n_care_cells, n_emp_cells (largest cell index in the data; 0 without
+  #   cells)
   #----------------------------------------------------------------------------
 
   states <- c('none', 'pt', 'ft')
@@ -338,6 +356,35 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
     nc <- which(!cg)
     cg_rows <- which(cg)
     n_nc <- length(nc)
+
+    # Cells of the intercept-by-cell models (non-caregiver rows need them)
+    cc1 <- NULL; cc2 <- NULL; ecell <- NULL
+    if (isTRUE(control$care_cells)) {
+      cc <- d$care_cell
+      if (is.null(cc) || NROW(cc) != n || NCOL(cc) != (if (pair) 2 else 1)) {
+        stop('calib_prepare_inner_data: ', nm, '$care_cell must give the cell of every child (',
+             if (pair) 'n x 2 matrix' else 'one per row', ') when care_cells = TRUE.')
+      }
+      cc <- matrix(as.integer(cc), n)
+      if (anyNA(cc[nc, ]) || any(cc[nc, ] < 1)) {
+        stop('calib_prepare_inner_data: ', nm, '$care_cell must be a positive integer for every ',
+             'child outside caregiver units.')
+      }
+      cc1 <- cc[, 1]
+      if (pair) cc2 <- cc[, 2]
+    }
+    if (isTRUE(control$emp_cells)) {
+      ecell <- as.integer(d$emp_cell)
+      if (length(ecell) != n || anyNA(ecell[nc]) || any(ecell[nc] < 1)) {
+        stop('calib_prepare_inner_data: ', nm, '$emp_cell must be a positive integer for every ',
+             'row outside caregiver units when emp_cells = TRUE.')
+      }
+      fv <- !duplicated(paste(fam[nc], ecell[nc], sep = '\r'))
+      if (anyDuplicated(fam[nc][fv]) > 0) {
+        stop('calib_prepare_inner_data: ', nm, '$emp_cell varies within a real family.')
+      }
+    }
+
     b1 <- offset + seq_len(n_nc)
     b2 <- if (pair) offset + n_nc + seq_len(n_nc) else NULL
     offset <- offset + n_nc * nch
@@ -357,7 +404,8 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
       lab_nc = if (!is.null(labels)) labels[nc, , drop = FALSE] else NULL,
       lab_cg = if (!is.null(labels)) labels[cg_rows, , drop = FALSE] else NULL,
       w_care = w_care, w_child = w_child, w_emp = w_emp, fam = fam, m = m, group = group,
-      hh = hh, b1 = b1, b2 = b2, X1 = X1, X2 = X2, Z = as.data.frame(d$Z), NI = d$NI
+      hh = hh, b1 = b1, b2 = b2, X1 = X1, X2 = X2, Z = as.data.frame(d$Z), NI = d$NI,
+      cc1 = cc1, cc2 = cc2, ecell = ecell
     )
   }
 
@@ -382,8 +430,13 @@ calib_prepare_inner_data <- function(data, control, care_design = NULL, emp_desi
     care_design <- list(features = care_features, levels = NULL, info = NULL)
   }
 
+  n_cells_of <- function(fields) {
+    v <- unlist(lapply(types, function(tp) unlist(lapply(fields, function(f) tp[[f]][tp$nc]))))
+    if (length(v) == 0) 0L else max(v)
+  }
   list(types = types, x_obs = x_obs, care_design = care_design, emp_design = emp_design,
-       care_features = care_features, emp_features = emp_features)
+       care_features = care_features, emp_features = emp_features,
+       n_care_cells = n_cells_of(c('cc1', 'cc2')), n_emp_cells = n_cells_of('ecell'))
 }
 
 
@@ -424,7 +477,7 @@ calib_set_V <- function(prep, beta, rho, lambda, NI = NULL) {
 
 
 
-calib_care_margins_all <- function(structure, leafval, prep, kernels = NULL) {
+calib_care_margins_all <- function(structure, leafval, prep, kernels = NULL, delta_cell = NULL) {
 
   #----------------------------------------------------------------------------
   # Booster margins a(X, e) of every child at every nest e (Step 2 input).
@@ -435,13 +488,15 @@ calib_care_margins_all <- function(structure, leafval, prep, kernels = NULL) {
   #   - leafval (dbl matrix): care leaf values
   #   - prep (list): prepared data
   #   - kernels (list): calib_care_kernels() or NULL (R code)
+  #   - delta_cell (dbl array): 3 x n_cells x 13 intercepts by nest and the
+  #       child's cell (control$care_cells), added to the margins; NULL = none
   #
   # Returns: (list) by type: A1, A2 (lists of three n x 13 matrices by nest;
   #   A2 NULL for c1)
   #----------------------------------------------------------------------------
 
   lapply(prep$types, function(tp) {
-    one <- function(X) {
+    one <- function(X, cell) {
       lapply(1:3, function(e) {
         A <- matrix(0, tp$n, 13)
         if (!is.null(structure) && length(tp$nc) > 0) {
@@ -449,10 +504,17 @@ calib_care_margins_all <- function(structure, leafval, prep, kernels = NULL) {
                                   prep$care_features, prep$care_design)$x
           A[tp$nc, ] <- calib_tree_margin(structure, leafval, x, kernels = kernels)
         }
+        if (!is.null(delta_cell) && length(tp$nc) > 0) {
+          if (is.null(cell)) {
+            stop('calib_care_margins_all: the model has care intercepts by cell but the data ',
+                 'have no care_cell.')
+          }
+          A[tp$nc, ] <- A[tp$nc, ] + calib_care_cell_margin(delta_cell, e, cell[tp$nc])
+        }
         A
       })
     }
-    list(A1 = one(tp$X1), A2 = if (tp$pair) one(tp$X2) else NULL)
+    list(A1 = one(tp$X1, tp$cc1), A2 = if (tp$pair) one(tp$X2, tp$cc2) else NULL)
   })
 }
 
@@ -506,7 +568,8 @@ calib_emp_alpha_rows <- function(emp, delta_emp, prep, emp_design, kernels = NUL
   # row (none = 0); caregiver rows get 0 (their nest is pinned).
   #
   # Params:
-  #   - emp (list): employment fit (structure, leafval)
+  #   - emp (list): employment fit (structure, leafval; delta_cell, cells x
+  #       3 constants by family cell, when fitted)
   #   - delta_emp (dbl matrix): group x 3 constants
   #   - prep (list): prepared data
   #   - emp_design (list): stored employment design
@@ -531,6 +594,15 @@ calib_emp_alpha_rows <- function(emp, delta_emp, prep, emp_design, kernels = NUL
            paste(unknown, collapse = ', '), '.')
     }
     a[nc, ] <- a[nc, ] + delta_emp[g, , drop = FALSE]
+    # Additive constants by family cell (control$emp_cells)
+    if (!is.null(emp$delta_cell)) {
+      cell <- tp$ecell[nc]
+      if (is.null(cell) || anyNA(cell) || any(cell < 1 | cell > nrow(emp$delta_cell))) {
+        stop('calib_emp_alpha_rows: the model has employment constants by cell; the data need ',
+             'emp_cell in 1..', nrow(emp$delta_cell), '.')
+      }
+      a[nc, ] <- a[nc, ] + emp$delta_cell[cell, , drop = FALSE]
+    }
     a
   })
 }
@@ -557,8 +629,10 @@ fit_calibration_inner <- function(data, beta, rho, lambda, structure = NULL, con
   # Returns: (list, class 'calib_inner_fit') beta, rho, lambda, control,
   #   care (tree table, leaf values, design, rounds, stop reason, TV history,
   #   TV and LL reached), constants (a-scale delta, theta, phi, delta_cg,
-  #   phi_cg; multiply by lambda for the alpha scale), emp (tree table, leaf
-  #   values, design, CV results), delta_emp (group x 3), exactness (max
+  #   phi_cg; with care_cells also delta_cell, 3 x cells x 13, and
+  #   delta_pooled; multiply by lambda for the alpha scale), emp (tree table,
+  #   leaf values, design, CV results; delta_cell with emp_cells), delta_emp
+  #   (group x 3), cells (cell tables, with care_cells / emp_cells), exactness (max
   #   absolute share residuals), diagnostics (tables), margins (care margins
   #   of the training rows at every nest, reusable by
   #   predict_calibration_inner() on the same data), timing
@@ -586,7 +660,8 @@ fit_calibration_inner <- function(data, beta, rho, lambda, structure = NULL, con
   t_care <- as.numeric(difftime(Sys.time(), t1, units = 'secs'))
 
   #--- Step 2: inclusive values at every nest
-  margins <- calib_care_margins_all(care$structure, care$leafval, prep, calib_kernels_for(control))
+  margins <- calib_care_margins_all(care$structure, care$leafval, prep, calib_kernels_for(control),
+                                    delta_cell = care$const$delta_cell)
   fam <- calib_family_rows(prep)
   offset <- list()
   for (nm in names(prep$types)) {
@@ -616,9 +691,19 @@ fit_calibration_inner <- function(data, beta, rho, lambda, structure = NULL, con
 
   #--- Step 4: employment constants by targeting group (care constants were
   # solved exactly at the end of Step 1)
+  # (with emp_cells: plus additive constants by family cell, shares exact by
+  # group and by cell)
   groups <- sort(unique(grp))
-  ec <- calib_solve_employment_constants(aE + off, y, W, grp, groups, control$const_tol,
-                                         control$const_max_iter)
+  if (isTRUE(control$emp_cells)) {
+    ecell <- unlist(lapply(fam, `[[`, 'cell'), use.names = FALSE)
+    ec <- calib_solve_employment_cell_constants(aE + off, y, W, grp, groups, ecell,
+                                                prep$n_emp_cells, control$cell_min_n,
+                                                control$cell_pseudo_n, control$const_tol,
+                                                control$const_max_iter)
+  } else {
+    ec <- calib_solve_employment_constants(aE + off, y, W, grp, groups, control$const_tol,
+                                           control$const_max_iter)
+  }
 
   fit <- list(
     beta = beta, rho = rho, lambda = lambda, control = control,
@@ -628,10 +713,16 @@ fit_calibration_inner <- function(data, beta, rho, lambda, structure = NULL, con
                 solver = care$info, solver_cg = care$info_cg),
     constants = care$const,
     emp = list(structure = emp$structure, leafval = emp$leafval, params = emp$params, cv = emp$cv,
-               n_rounds = emp$n_rounds, design = prep$emp_design),
+               n_rounds = emp$n_rounds, design = prep$emp_design, delta_cell = ec$delta_cell),
     delta_emp = ec$delta,
     margins = margins
   )
+  # Intercept-by-cell models: cell tables (sizes, shrunk cells) and the
+  # largest residual of the solved share equations
+  if (!is.null(care$cells) || !is.null(ec$cells)) {
+    fit$cells <- list(care = care$cells$info, care_max_resid = care$cells$max_resid,
+                      emp = ec$cells, emp_max_resid = ec$max_resid)
+  }
   class(fit) <- 'calib_inner_fit'
 
   #--- Check: exactness on the fitted model's own predictions
@@ -684,7 +775,8 @@ predict_calibration_inner <- function(fit, data, NI = NULL, margins = NULL) {
   prep <- calib_set_V(prep, fit$beta, fit$rho, fit$lambda, NI)
   if (is.null(margins)) {
     margins <- calib_care_margins_all(fit$care$structure, fit$care$leafval, prep,
-                                      calib_kernels_for(fit$control))
+                                      calib_kernels_for(fit$control),
+                                      delta_cell = fit$constants$delta_cell)
   }
   a_rows <- calib_emp_alpha_rows(fit$emp, fit$delta_emp, prep, fit$emp$design,
                                  calib_kernels_for(fit$control))

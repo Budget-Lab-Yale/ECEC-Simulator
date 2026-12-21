@@ -6,32 +6,7 @@
 # and work hours.
 #------------------------------------------------------------------------------
 
-# sim_calibration_population(): helper_calibration_sim.R
-
-
-
-add_outer_extras <- function(data, seed = 1) {
-  set.seed(seed)
-  center <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
-  for (type in names(data)) {
-    d <- data[[type]]
-    cat <- get_choice_catalog(if (type == 'c1') 1 else 2)
-    n <- nrow(d$NI)
-    cost_k <- function(k) {
-      ty <- cat[[paste0('child', k, '_ecec_type')]]
-      hrs <- c(none = 0, pt = 1000, ft = 2000)[cat[[paste0('child', k, '_hours_choice')]]]
-      price <- ifelse(ty %in% center, 6, ifelse(ty %in% c('Home-Based', 'Other Paid'), 4, 0))
-      outer(runif(n, 0.6, 1.4), unname(price * hrs))
-    }
-    d$oop1 <- cost_k(1)
-    d$oop2 <- if (type == 'c1') NULL else cost_k(2)
-    d$C <- d$oop1 + (if (is.null(d$oop2)) 0 else d$oop2)
-    d$work_hours <- outer(rep(1, n), c(none = 0, pt = 1000, ft = 2000)[cat$employment_choice])
-    if (type != 'c1') d$w_child <- cbind(d$w_care, d$w_care) else d$w_child <- d$w_care
-    data[[type]] <- d
-  }
-  data
-}
+# sim_calibration_population(), add_outer_extras(): helper_calibration_sim.R
 
 
 
