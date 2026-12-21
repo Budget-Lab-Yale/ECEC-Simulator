@@ -370,6 +370,10 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params) {
       stopifnot(!anyNA(ref_pos))
       p_care_ref <- nd$p_care_ref[ref_pos, , drop = FALSE]
     }
+    big_units <- if (length(big) > 0) {
+      parent_units_df[big, intersect(c('hh_id', 'parent_unit_id', 'child_id.1', 'child_id.2'),
+                                     names(parent_units_df)), drop = FALSE]
+    } else NULL
     return(list(
       model      = 'nested_logit',
       lambda     = type_params$lambda,
@@ -380,10 +384,8 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params) {
       family_id  = paste(parent_units_df[['hh_id']], parent_units_df[['parent_unit_id']], sep = '_'),
       big        = big,
       p_care_ref = p_care_ref,
-      big_units  = if (length(big) > 0) {
-        parent_units_df[big, intersect(c('hh_id', 'parent_unit_id', 'child_id.1', 'child_id.2'),
-                                       names(parent_units_df)), drop = FALSE]
-      } else NULL
+      big_units  = big_units,
+      budget_index = if (length(big) > 0) prepare_budget_term_index(big_units) else NULL
     ))
   }
 
@@ -409,6 +411,64 @@ is_nested_demand <- function(alpha_full) {
 
 
 
+prepare_budget_term_index <- function(big_units) {
+
+  #----------------------------------------------------------------------------
+  # Row groups nested_budget_term() needs, built once per set of parent units
+  # instead of on every solver evaluation: which pair rows hold each child of
+  # a 3+ child family, and which children each family has. Groups and their
+  # order are those of expected_child_oop() and budget_term_B() (the
+  # calibration's functions), so the term comes out bit for bit the same.
+  #
+  # Params:
+  #   - big_units (df): pair rows of 3+ child families -- hh_id,
+  #       parent_unit_id, child_id.1, child_id.2
+  #
+  # Returns: (list) child_rows (list: for each child, its positions in the
+  #   stacked vector c(child 1 of every row, child 2 of every row), in that
+  #   order), family_children (list: for each family, its children as
+  #   positions in child_rows, in the order budget_term_B() sums them),
+  #   row_family, row_child1, row_child2 (int vecs over pair rows)
+  #----------------------------------------------------------------------------
+
+  n <- nrow(big_units)
+
+  # One row per (pair row, child slot), slot 1 rows first: the order in which
+  # expected_child_oop() stacks them within a work state
+  stacked <- tibble(
+    hh_id          = rep(big_units$hh_id, 2),
+    parent_unit_id = rep(big_units$parent_unit_id, 2),
+    child_id       = c(big_units[['child_id.1']], big_units[['child_id.2']]),
+    pos            = seq_len(2 * n)
+  )
+
+  # Children in dplyr's group order, each with its rows in stacked order
+  children <- stacked %>%
+    group_by(hh_id, parent_unit_id, child_id) %>%
+    summarise(rows = list(pos), .groups = 'drop') %>%
+    mutate(child_pos = row_number())
+
+  # Families in dplyr's group order, each with its children in that order
+  families <- children %>%
+    group_by(hh_id, parent_unit_id) %>%
+    summarise(children = list(child_pos), .groups = 'drop')
+
+  child_of_pos <- integer(2 * n)
+  child_of_pos[unlist(children$rows)] <- rep(children$child_pos, lengths(children$rows))
+  family_of_child <- rep(seq_len(nrow(families)), lengths(families$children))
+  stopifnot(identical(unlist(families$children), children$child_pos))
+
+  list(
+    child_rows      = children$rows,
+    family_children = families$children,
+    row_family      = family_of_child[child_of_pos[seq_len(n)]],
+    row_child1      = child_of_pos[seq_len(n)],
+    row_child2      = child_of_pos[n + seq_len(n)]
+  )
+}
+
+
+
 nested_budget_term <- function(pc, n_children, alpha_full) {
 
   #----------------------------------------------------------------------------
@@ -417,6 +477,12 @@ nested_budget_term <- function(pc, n_children, alpha_full) {
   # other under-5 children, with their care distributions within each nest
   # held at the calibrated ones (p_care_ref) and their costs at the current
   # prices (calibration redesign memo 2.5; deterministic, no fixed point).
+  #
+  # Same arithmetic, in the same order, as expected_child_oop() followed by
+  # budget_term_B() on these rows (a unit test holds the two identical), but
+  # the solver calls this on every evaluation, so it works on the 3+ child
+  # rows only and takes the family and child groups from
+  # prepare_budget_term_index() instead of rebuilding them from ids.
   #
   # Params:
   #   - pc (list): compute_policy_components() for these rows
@@ -429,17 +495,43 @@ nested_budget_term <- function(pc, n_children, alpha_full) {
 
   big <- alpha_full$big
   if (length(big) == 0 || n_children == 1) return(NULL)
-  oop <- child_oop_matrices(pc, n_children)
-  mini <- list(pairs = list(
-    NI    = pc$net_income_matrix[big, , drop = FALSE],
-    oop1  = oop$child1[big, , drop = FALSE],
-    oop2  = oop$child2[big, , drop = FALSE],
-    m     = alpha_full$m[big],
-    units = alpha_full$big_units
-  ))
-  eoop <- expected_child_oop(mini, list(pairs = alpha_full$p_care_ref))
-  B <- budget_term_B(mini, eoop)$pairs
-  emp <- match(get_choice_catalog(n_children)$employment_choice, c('none', 'pt', 'ft'))
+  index <- alpha_full$budget_index
+  if (is.null(index)) index <- prepare_budget_term_index(alpha_full$big_units)
+
+  # Out-of-pocket cost by child, on the 3+ child rows only
+  rows_of <- function(mat) if (is.null(mat)) NULL else mat[big, , drop = FALSE]
+  oop <- child_oop_matrices(
+    list(
+      C_matrix              = rows_of(pc$C_matrix),
+      base                  = list(child1_cost_matrix = rows_of(pc$base$child1_cost_matrix),
+                                   child2_cost_matrix = rows_of(pc$base$child2_cost_matrix)),
+      subsidy_child1_matrix = rows_of(pc$subsidy_child1_matrix),
+      subsidy_child2_matrix = rows_of(pc$subsidy_child2_matrix)
+    ),
+    n_children
+  )
+
+  states <- c('none', 'pt', 'ft')
+  employment_choices <- get_choice_catalog(n_children)$employment_choice
+  P_ref <- alpha_full$p_care_ref
+  B <- matrix(0, length(big), 3, dimnames = list(NULL, states))
+  for (k in seq_along(states)) {
+    cols <- employment_choices == states[k]
+
+    # Expected cost of the child in each slot of each pair row
+    eoop_rows <- c(rowSums(P_ref[, cols, drop = FALSE] * oop$child1[, cols, drop = FALSE]),
+                   rowSums(P_ref[, cols, drop = FALSE] * oop$child2[, cols, drop = FALSE]))
+
+    # A child's expected cost: mean over the pairs it is in. A family's total:
+    # sum over its children
+    eoop_child <- vapply(index$child_rows, function(rows) mean(eoop_rows[rows]), numeric(1))
+    total <- vapply(index$family_children, function(children) sum(eoop_child[children]), numeric(1))
+
+    B[, k] <- total[index$row_family] - eoop_child[index$row_child1] -
+      coalesce(eoop_child[index$row_child2], 0)
+  }
+
+  emp <- match(employment_choices, states)
   B[, emp, drop = FALSE]
 }
 

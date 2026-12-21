@@ -72,6 +72,66 @@ test_that('budget term: other children\'s expected cost, averaged over their pai
 
 
 
+test_that('budget term is identical to the calibration functions (with and without subsidies)', {
+  # Families with 3, 4 and 5 under-5 children (all pairs), rows shuffled, plus
+  # two-child rows in between
+  set.seed(21)
+  catalog <- get_choice_catalog(2)
+  K <- nrow(catalog)
+  emp <- catalog$employment_choice
+  fams <- tibble(hh_id = c(10, 10, 11, 12, 13), parent_unit_id = c(1, 2, 1, 1, 1), m = c(3L, 4L, 5L, 2L, 3L))
+  units <- bind_rows(lapply(seq_len(nrow(fams)), function(i) {
+    pairs <- combn(fams$m[i], 2)
+    tibble(hh_id = fams$hh_id[i], parent_unit_id = fams$parent_unit_id[i],
+           pseudofamily_id = seq_len(ncol(pairs)), m = fams$m[i],
+           child_id.1 = pairs[1, ] + 100 * i, child_id.2 = pairs[2, ] + 100 * i)
+  }))
+  units <- units[sample(nrow(units)), ]
+  n <- nrow(units)
+  big_rows <- which(units$m >= 3)
+  p_ref <- matrix(runif(length(big_rows) * K), length(big_rows), K)
+  for (e in c('none', 'pt', 'ft')) p_ref[, emp == e] <- p_ref[, emp == e] / rowSums(p_ref[, emp == e])
+  nested <- list(model = 'nested_logit', care_alpha = matrix(0, n, K), a_emp = matrix(0, n, 3),
+                 row_ids = units, m = units$m, fixed_emp = rep(NA_character_, n),
+                 big_rows = big_rows, p_care_ref = p_ref)
+  type_params <- list(model = 'nested_logit', beta = 1e-4, rho = 0.1, lambda = 0.6, nested = nested,
+                      row_ids = units)
+  pu <- units[sample(n), ]
+  af <- match_alpha_to_parent_units(pu, type_params)
+
+  g1 <- matrix(runif(n * K, 0, 9000), n, K); g2 <- matrix(runif(n * K, 0, 9000), n, K)
+  s1 <- g1 * matrix(runif(n * K, 0, 1.2), n, K); s2 <- g2 * matrix(runif(n * K), n, K)
+  cdctc <- matrix(runif(n * K, 0, 600), n, K)
+  for (with_subsidy in c(FALSE, TRUE)) {
+    pc <- list(net_income_matrix = matrix(5e4, n, K),
+               base = list(child1_cost_matrix = g1, child2_cost_matrix = g2))
+    if (with_subsidy) {
+      pc$subsidy_child1_matrix <- s1; pc$subsidy_child2_matrix <- s2
+      pc$C_matrix <- g1 + g2 - s1 - s2 - cdctc
+    } else {
+      pc$C_matrix <- g1 + g2 - cdctc
+    }
+
+    # The calibration's functions on the 3+ child rows (the code the
+    # simulation called before the solver-speed rewrite)
+    big <- af$big
+    oop <- child_oop_matrices(pc, 2)
+    mini <- list(pairs = list(NI = pc$net_income_matrix[big, , drop = FALSE],
+                              oop1 = oop$child1[big, , drop = FALSE], oop2 = oop$child2[big, , drop = FALSE],
+                              m = af$m[big], units = af$big_units))
+    B_ref <- budget_term_B(mini, expected_child_oop(mini, list(pairs = af$p_care_ref)))$pairs
+    B_ref <- B_ref[, match(emp, c('none', 'pt', 'ft')), drop = FALSE]
+
+    expect_identical(nested_budget_term(pc, 2, af), B_ref)
+  }
+
+  # Without the prepared index (older callers), same result
+  af_no_index <- af; af_no_index$budget_index <- NULL
+  expect_identical(nested_budget_term(pc, 2, af_no_index), nested_budget_term(pc, 2, af))
+})
+
+
+
 test_that('nested draws reproduce the probabilities', {
   fx <- make_nested_fixture(lambda = 0.5)
   af <- match_alpha_to_parent_units(fx$row_ids[4, ], fx$type_params)
