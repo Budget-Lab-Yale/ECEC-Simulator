@@ -46,6 +46,9 @@ restore_globals_from_config <- function(run_config) {
   # default to the 2019 calibration)
   assign('acs_base_year', run_config$acs_base_year %||% 2019, envir = .GlobalEnv)
   assign('nsece_year', run_config$nsece_year %||% 2019, envir = .GlobalEnv)
+
+  # Expected-only mode (configs saved before the flag existed: draws)
+  assign('expected_only', isTRUE(run_config$expected_only), envir = .GlobalEnv)
 }
 
 
@@ -83,6 +86,7 @@ slurm_setup_simulation <- function(scratch_dir) {
     macro_projections    = sim_ctx$macro_projections,
     cached_price_wedge   = sim_ctx$cached_price_wedge,
     n_draws_per_record   = n_draws_per_record,
+    expected_only        = exists('expected_only') && isTRUE(expected_only),
     aging_base_year      = acs_base_year,
     tax_shell_id         = sim_ctx$tax_shell_id,
     random_seed_base     = random_seed_base,
@@ -104,6 +108,7 @@ slurm_setup_simulation <- function(scratch_dir) {
     baseline_id        = sim_ctx$baseline_id,
     counterfactual_ids = sim_ctx$counterfactual_ids,
     n_draws_per_record = n_draws_per_record,
+    expected_only      = exists('expected_only') && isTRUE(expected_only),
     random_seed_base   = random_seed_base,
     seed_offset        = seed_offset,
     fiscal_npv         = if (exists('fiscal_npv')) fiscal_npv else FALSE,
@@ -270,6 +275,7 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   counterfactual_ids   <- ctx$counterfactual_ids
   counterfactual_infos <- ctx$counterfactual_infos
   run_fiscal_npv       <- isTRUE(ctx$fiscal_npv)
+  run_expected_only    <- isTRUE(ctx$expected_only)
 
   yc <- prepare_year_context(
     sim_base_hh        = ctx$sim_base_hh,
@@ -370,7 +376,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       year_seed          = year_seed,
       macro_projections  = ctx$macro_projections,
       target_employment_rates = target_emp_rates,
-      credit_params      = credit_params
+      credit_params      = credit_params,
+      expected_only      = run_expected_only
     )
   }
 
@@ -443,7 +450,7 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   runs_distributional <- vapply(counterfactual_ids, function(id) {
     isTRUE(ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
   }, logical(1))
-  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
+  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional) && !run_expected_only) {
     compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
                                  baseline_result$prices, year, demand_params, supply_params$cpi_factor,
                                  net_income_only = TRUE)
@@ -492,7 +499,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       target_employment_rates  = target_emp_rates,
       baseline_employment_shifts = baseline_result$employment_shifts,
       run_fiscal_npv           = run_fiscal_npv,
-      baseline_pc_list         = baseline_pc_list
+      baseline_pc_list         = baseline_pc_list,
+      expected_only            = run_expected_only
     )
   }
   rm(baseline_pc_list)
@@ -526,7 +534,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
                                           target_employment_rates = NULL,
                                           baseline_employment_shifts = NULL,
                                           run_fiscal_npv = FALSE,
-                                          baseline_pc_list = NULL) {
+                                          baseline_pc_list = NULL,
+                                          expected_only = FALSE) {
 
   #----------------------------------------------------------------------------
   # Processes a single counterfactual scenario as a pure function for parallel
@@ -562,6 +571,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   #   - baseline_pc_list (list): Baseline rules at baseline prices
   #       (compute_household_components()); NULL when no counterfactual runs
   #       distributional impact this year
+  #   - expected_only (logical): --expected-only (no choice draws; no
+  #       distributional or poverty tables)
   #
   # Returns: (list) Named list of result summary tibbles including allocation,
   #   employment, fiscal_cost, mechanical_fiscal, child_earnings, distributional,
@@ -607,7 +618,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     target_employment_rates = target_employment_rates,
     baseline_employment_shifts = baseline_employment_shifts,
     credit_params      = credit_params,
-    solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices
+    solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices,
+    expected_only      = expected_only
   )
 
   result_summaries$converged <- result$converged
@@ -707,8 +719,14 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     }
   }
 
+  # Distributional and poverty tables are nonlinear in the choice: not
+  # available without draws
+  if (expected_only && is_first_year) {
+    cat('  --expected-only: skipping distributional and poverty impact (need choice draws)\n')
+  }
+
   # Distributional impact (at full phase-in year)
-  if (is_distributional_year && result$converged && baseline_result$converged) {
+  if (is_distributional_year && result$converged && baseline_result$converged && !expected_only) {
     distributional_impact <- aggregate_year_distributional_impact(
       baseline_result    = baseline_result,
       policy_result      = result,
@@ -736,7 +754,7 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   }
 
   # Poverty impact (first year only)
-  if (is_first_year && result$converged && baseline_result$converged) {
+  if (is_first_year && result$converged && baseline_result$converged && !expected_only) {
     if (!is.null(aged_spm) && !is.null(pu_spm_xwalk)) {
       poverty_impact <- aggregate_year_poverty_impact(
         baseline_result        = baseline_result,

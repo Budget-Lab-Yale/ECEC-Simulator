@@ -894,7 +894,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                          target_employment_rates = NULL,
                          baseline_employment_shifts = NULL,
                          credit_params,
-                         solved_prices = NULL) {
+                         solved_prices = NULL,
+                         expected_only = FALSE) {
 
   #----------------------------------------------------------------------------
   # Runs a single scenario (baseline or counterfactual) for one year. Loads
@@ -917,10 +918,14 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   #   - credit_params (list): Year's credit law (load_tax_shells())
   #   - solved_prices (num vec): Equilibrium prices already known, used instead
   #       of solving (scenario with the baseline's policies), or NULL
+  #   - expected_only (logical): Skip the choice draws; keep one row per
+  #       household with expected budget items and the choice probabilities
+  #       (collapse_to_expected_choices(), 3e)
   #
   # Returns: (list) prices, parent_units, Qd, w, L, actual_delta, target_delta,
   #   converged, max_abs_delta_gap_paid, value, optim_result,
-  #   employment_shifts, target_employment_rates, supply_subsidy
+  #   employment_shifts, target_employment_rates, supply_subsidy; with
+  #   expected_only, also choice_probs and expected_only = TRUE
   #----------------------------------------------------------------------------
 
 
@@ -1662,6 +1667,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               } else NULL
             )
 
+            # Expected-only mode collapses on the probabilities themselves
+            if (expected_only) final_choice_matrices[[pu_name]]$p <- p_matrix
+
             rm(pc, V_utility, p_matrix, V_log_matrix, parts)
           }
         }
@@ -1895,6 +1903,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         # Same seed for baseline and counterfactual ensures clean comparisons
         seed_for_pu <- if (!is.null(year_seed)) year_seed + i else NULL
 
+        # Expected-only mode: no draws; expected budget items, one row per
+        # household, and the choice probabilities for the accounting (3e)
+        if (expected_only) {
+          result$parent_units[[pu_name]] <- collapse_to_expected_choices(
+            result$parent_units[[pu_name]], final_choice_matrices[[pu_name]], n_children)
+          result$choice_probs[[pu_name]] <- final_choice_matrices[[pu_name]]$p
+          final_choice_matrices[[pu_name]] <- NULL
+          next
+        }
+
         # Budget and log-probability matrices for this type, one row per household
         choice_mats <- final_choice_matrices[[pu_name]]
 
@@ -2080,6 +2098,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       }
     }
 
+    if (expected_only) {
+      result$expected_only <- TRUE
+    }
+
     # Write supply parameters with equilibrium prices and wages (reusing initial yaml_data)
     {
       yaml_data$equilibrium_prices <- setNames(
@@ -2134,7 +2156,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       # Baseline also gets an exact binary copy for --baseline-interface reuse:
       # CSV doubles do not round-trip exactly (~1e-11 errors), which flips
       # boundary classifications like SPM poverty in downstream comparisons
-      if (scenario_info$id == 'baseline' && length(stripped_parent_units) > 0) {
+      # (not for expected-only results, which hold expectations, not draws)
+      if (scenario_info$id == 'baseline' && length(stripped_parent_units) > 0 && !expected_only) {
         saveRDS(
           stripped_parent_units,
           file.path(output_dir, paste0('parent_units_', year, '.rds'))

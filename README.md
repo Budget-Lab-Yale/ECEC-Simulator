@@ -45,6 +45,7 @@ Rscript src/main.R --help
 | `--sim-sample` | | ACS household percentage for simulation. Defaults to `--calib-sample` and may be smaller. |
 | `--setup-only` | | Run processing + calibration only, skip simulation |
 | `--n-draws-per-record` | `-n` | Monte Carlo draws per record for discrete simulation (default: 10) |
+| `--expected-only` | | Skip the Monte Carlo choice draws. Outputs linear in the choice probabilities are computed exactly; poverty, distributional tables and switch counts are not produced (see Expected-only mode below). Cannot be combined with `-b`; `-n` is ignored |
 | `--seed` | `-s` | Seed offset for Gumbel epsilon draws (default: 0) |
 | `--fiscal-npv` | `-f` | Enable child fiscal NPV calculations (requires Tax-Simulator-Full-MTR) |
 | `--reference` | `-R` | Timestamp of prior run for regression comparison |
@@ -92,7 +93,7 @@ src/
 ├── misc/config.R             # CLI parsing, interface hierarchy, scenario config
 ├── 1_processing/             # NSECE + ACS data processing
 ├── 2_calibration/            # Model parameter estimation (CRRA demand)
-├── 3_simulation/             # Equilibrium solver & choice simulation
+├── 3_simulation/             # Equilibrium solver & choice simulation (3e: --expected-only accounting)
 ├── 4_output/                 # Summaries, deltas, Excel workbooks
 ├── shared_functions/         # Reusable utilities (one function per file)
 └── tax_shells/               # Builds the precalculated taxes (Python, Bouchet only)
@@ -261,6 +262,21 @@ The primary caregiver is the mother in a two-parent family. In a same-sex couple
 
 1. **Equilibrium**: Uses softmax probabilities (smooth, differentiable)
 2. **Post-equilibrium**: Expands with Gumbel epsilon shocks, collapses to discrete choices via argmax
+
+### Expected-only mode
+
+With `--expected-only`, step 2 is skipped (`src/3_simulation/3e_expected_only.R`). Each household keeps one row with its weights unchanged. Its budget items (`agi`, `taxes`, `gross_ecec_cost`, `subsidy`, `cdctc`, `ctc`, `eitc`, `transfer`, `net_income`) are expectations over its choice probabilities, and `p_emp_choice.{none,pt,ft}` give the primary caregiver's employment probabilities. There is no `choice`, `employment_choice`, `ecec_type.*`, `ecec_hours.*` or `epsilon_id`. The accounting in 3d uses the probability matrices directly, with the same weights as the draws (pair weights for 3+ child families). Outputs and their status:
+
+| Output | Expected-only |
+|--------|---------------|
+| `allocation.csv`, `parental_employment.csv`, `budget_effect.csv` (levels and deltas, including the mechanical effect) | Exact expectation; same files and columns. `budget_effect` has no sector or hours breakdown, which is not written anyway |
+| `child_earnings_overall.csv`, `child_earnings_by_quintile.csv`, `child_earnings_by_age.csv`, `fiscal_npv.csv`, `fiscal_npv_by_quintile.csv` (with `-f`) | Expectation under the additive LATE matrices (L[x,y] = g(y) - g(x), checked at run time). Parent rank comes from expected baseline AGI, where the draws rank each draw's AGI. Switcher columns (`n_children_switched`, `pct_switched`, `avg_*_switchers`, `n_switchers`) are NA |
+| `child_earnings_by_transition.csv` | Not written (needs the joint of baseline and policy draws) |
+| `poverty_impact.csv`, `distributional_impact.csv` | Not computed (nonlinear in the choice) |
+| `data/parent_units_<type>_<year>.csv` | One row per household with expected budget items and `p_emp_choice.*`. The baseline `.rds` copy for `-b` is not written |
+| Prices, wages, solver diagnostics, supply YAML, price deltas | Unchanged (they come from the equilibrium) |
+
+Each scenario's `totals/EXPECTED_ONLY.txt` repeats this list. Without the flag, outputs are unchanged.
 
 ### Effect Decomposition
 
