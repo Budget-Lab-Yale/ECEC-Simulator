@@ -116,7 +116,10 @@ walk(
                         # Standalone scripts -- top-level code runs on source
                         '4_output/report_chart_data.R',
                         'misc/make_late_matrices.R',
-                        'misc/make_labor_cost_multipliers.R') &&
+                        'misc/make_labor_cost_multipliers.R',
+                        # Rebuilds and checks the F_K table by FFT (about 15 s);
+                        # runs read resources/gumbel_mean_cdf.csv instead
+                        'misc/make_gumbel_mean_cdf.R') &&
              !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
