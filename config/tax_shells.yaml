@@ -11,11 +11,13 @@ calculator:
   draw_seed: 76
 
 # Affordability-Index income run: each ACS tax unit's federal return.
-# snapshot = fixed copy of the run; live = the folder John Iselin promotes into
+# snapshot = fixed copy of the run; live = folder checked by finish.py and
+# check_tax_inputs_current(). Pinned to the snapshot rather than John Iselin's
+# working data/interim folder so WIP writes there do not stop model runs.
 affordability_index:
   run: 'R1_census'
   snapshot: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/ai_income/R1_census'
-  live: '/nfs/roberts/project/pi_nrs36/ji252/repos/budget-lab/Affordability-Index/data/interim/weights_census/income'
+  live: '/nfs/roberts/project/pi_nrs36/shared/model_data/ECEC-Simulator/ai_income/R1_census'
 
 # Tax-Data vintage the income run's donors came from. Projection years grow each
 # dollar input by this file's per-record growth, base-year weights held fixed
