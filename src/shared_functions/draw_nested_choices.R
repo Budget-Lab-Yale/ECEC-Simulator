@@ -17,10 +17,19 @@
 # Families with m >= 3 under-5 children (pair rows): one employment draw per
 # family and draw, from the realized excess of each pair's best care option
 # in each nest, G_{p,e} = max_c (U_{p,e,c}/lambda + nu_{p,e,c}) - I_{p,e}
-# (standard Gumbel, independent of which option wins), combined as
-# G_{f,e} = max_p G_{p,e} - log K (K = choose(m, 2)), again standard Gumbel.
+# (standard Gumbel, independent of which option wins, iid across pairs),
+# combined into a family term G_{f,e} that is again standard Gumbel:
+#   - 'average' (default): G_{f,e} = -log(-log F_K(mean_p G_{p,e})), F_K the
+#     tabulated CDF of the mean of K iid standard Gumbels
+#     (gumbel_mean_to_gumbel(); K = choose(m, 2)), so every pair counts
+#     equally;
+#   - 'max': G_{f,e} = max_p G_{p,e} - log K (the luckiest pair; the rule
+#     before Dec 2026, kept for comparison).
 # Employment maximizes a_e + lambda I_{f,e} + eta_{f,e} + lambda G_{f,e};
-# each pair then takes its own best care option in that nest.
+# each pair then takes its own best care option in that nest. Both rules give
+# the same employment probabilities; they differ only in which pairs' care
+# shocks drive the family's employment draw. Families with m <= 2 are
+# unaffected by the rule.
 #
 # Called from: 3c (collapse to discrete choices)
 #------------------------------------------------------------------------------
@@ -54,9 +63,47 @@ draw_stable_eta <- function(n, lambda) {
 
 
 
+combine_pair_excess <- function(G, key, K, pair_rule = 'average') {
+
+  #----------------------------------------------------------------------------
+  # Combines the pairs' realized excesses G_{p,e} into one standard Gumbel
+  # family term G_{f,e} per (family, draw) and nest.
+  #
+  # Params:
+  #   - G (dbl matrix): pair rows x nests of realized excesses (iid standard
+  #       Gumbel across the pairs of a family)
+  #   - key (chr vec): (family, draw) id of each row
+  #   - K (int vec): number of pairs in each row's family, choose(m, 2); must
+  #       equal the number of rows sharing the key
+  #   - pair_rule (chr): 'average' (Gumbel quantile of F_K at the pair mean)
+  #       or 'max' (max over pairs minus log K)
+  #
+  # Returns: (dbl matrix) G_{f,e} broadcast to the rows of G
+  #----------------------------------------------------------------------------
+
+  n_rows <- rowsum(rep(1, length(key)), key)[key, 1]
+  if (any(n_rows != K)) {
+    bad <- unique(key[n_rows != K])
+    stop('draw_nested_choices(): ', length(bad), ' (family, draw) groups do not ',
+         'have choose(m, 2) pair rows (e.g. ', bad[1], '). Check that sampling keeps ',
+         'all pairs of a family together.')
+  }
+  if (pair_rule == 'max') {
+    G_max <- apply(G, 2, function(g) tapply(g, key, max))
+    G_max <- matrix(G_max, ncol = ncol(G))
+    rownames(G_max) <- sort(unique(key))
+    return(G_max[key, , drop = FALSE] - log(K))
+  }
+  G_mean <- rowsum(G, key)[key, , drop = FALSE] / K
+  out <- apply(G_mean, 2, gumbel_mean_to_gumbel, K = K)
+  matrix(out, ncol = ncol(G))
+}
+
+
+
 draw_nested_choices <- function(U, a_emp, lambda, I, employment_choices, unit_row,
                                 family_draw = NULL, m = NULL, fixed_emp = NULL,
-                                eta_seed) {
+                                eta_seed, pair_rule = 'average') {
 
   #----------------------------------------------------------------------------
   # Draws one joint (employment, care) choice per draw row.
@@ -77,6 +124,8 @@ draw_nested_choices <- function(U, a_emp, lambda, I, employment_choices, unit_ro
   #   - fixed_emp (chr vec): pinned employment state per unit, or NA
   #   - eta_seed (int): seed of the nest-shock stream (the care shocks use the
   #       caller's RNG state, as the flat-logit loop did)
+  #   - pair_rule (chr): family term for m >= 3, 'average' (default) or 'max'
+  #       (see combine_pair_excess())
   #
   # Returns: (int vec) chosen column of U for each draw row
   #----------------------------------------------------------------------------
@@ -85,6 +134,7 @@ draw_nested_choices <- function(U, a_emp, lambda, I, employment_choices, unit_ro
   n_total <- length(unit_row)
   emp_idx <- match(employment_choices, states)
   stopifnot(!anyNA(emp_idx))
+  stopifnot(pair_rule %in% c('average', 'max'))
 
   # Care shocks, streamed by choice column: best option and value per nest
   best_val <- matrix(-Inf, n_total, 3)
@@ -112,10 +162,7 @@ draw_nested_choices <- function(U, a_emp, lambda, I, employment_choices, unit_ro
     if (length(big) > 0) {
       key <- as.character(family_draw[big])
       K <- choose(m_row[big], 2)
-      G_max <- apply(G[big, , drop = FALSE], 2, function(g) tapply(g, key, max))
-      G_max <- matrix(G_max, ncol = 3)
-      rownames(G_max) <- sort(unique(key))
-      G[big, ] <- G_max[key, , drop = FALSE] - log(K)
+      G[big, ] <- combine_pair_excess(G[big, , drop = FALSE], key, K, pair_rule)
       I_sum <- rowsum(I_emp[big, , drop = FALSE], key)
       I_emp[big, ] <- I_sum[key, , drop = FALSE] / (m_row[big] - 1)
       fam_key[big] <- n_total + match(key, unique(key))

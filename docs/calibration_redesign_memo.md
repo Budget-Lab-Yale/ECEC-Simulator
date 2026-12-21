@@ -358,7 +358,7 @@ The maximum is a grouped max over the family's pair rows with the same `epsilon_
 - **Reduction to Cardell for $K_f=1$:** $G_f = G_p$, and
   $$\alpha^E_e + \lambda I + \eta + \lambda G = \max_{\mathbf c}\big(\alpha^E_e + w_{e,\mathbf c} + \eta_e + \lambda\nu_{e,\mathbf c}\big),$$
   so the rule is the joint argmax of §4.1.
-- **Deferred to post-2024:** an average-over-pairs variant (map $\bar G = K^{-1}\sum_p G_{p,e}$ to a Gumbel through its tabulated CDF $F_K$). Conceptually it is preferable and computationally cheap. Max over pairs is used now.
+- **Average over pairs (adopted Dec 19, 2026; replaces the max above as the default).** $G_{f,e} = -\log\big(-\log F_K(\bar G_{f,e})\big)$ with $\bar G_{f,e} = K^{-1}\sum_{p\in f} G_{p,e}$ and $F_K$ the CDF of the mean of $K$ iid standard Gumbels (no closed form; tabulated by FFT convolution in `resources/gumbel_mean_cdf.csv`, `src/misc/make_gumbel_mean_cdf.R`). $G_{f,e}$ is again exactly standard Gumbel and a function of the $G_{p,e}$ only, so both exactness arguments above hold unchanged; the family's employment shock now reflects all pairs equally instead of the luckiest pair. The max rule stays available (`draw_nested_choices(pair_rule = 'max')`) for comparison.
 
 ### 4.5 Effect on child-earnings outputs (LATE)
 
