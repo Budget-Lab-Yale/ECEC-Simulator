@@ -76,6 +76,13 @@ test_that('family structure features equal a grouped computation (families of 1 
   got <- cf %>% arrange(hh_id, parent_unit_id, age, child_id)
   expect_equal(nrow(cf), nrow(children))
   for (col in c('m', 'child_rank', 'sib_age_min', 'sib_age_max')) expect_identical(got[[col]], ref[[col]])
+
+  # data.table inputs (fread) give the same tibble
+  cf_dt <- build_ecec_features(as.data.table(children), as.data.table(parent_units), as.data.table(households),
+                               income_pctiles = seq(1000, 99000, 1000), source_label = 'test', is_nsece = FALSE)
+  expect_s3_class(cf_dt, 'tbl_df')
+  expect_equal(cf_dt, cf, ignore_attr = TRUE)
+  expect_no_error(build_ecec_pairs(cf_dt))
 })
 
 
