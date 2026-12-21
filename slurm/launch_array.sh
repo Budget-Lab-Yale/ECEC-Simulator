@@ -22,6 +22,9 @@
 #   -f, --fiscal-npv    Enable fiscal NPV calculations
 #   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
+#   --year-cpus         CPUs per year job (default: 1). With more than one, each year job
+#                       evaluates the equilibrium solver's demand on that many worker
+#                       processes (same results up to floating-point rounding)
 #   --time              Time limit per job (default: 4:00:00)
 #   --partition         SLURM partition (default: day)
 #   --output-root       Folder for run outputs (default: config/default_paths.yaml)
@@ -46,6 +49,7 @@ PROJECT_DIR="$(dirname "${SCRIPT_DIR}")"
 # Defaults
 RUNSCRIPT=""
 MEM="32G"
+YEAR_CPUS="1"
 TIME="4:00:00"
 PARTITION="day"
 R_FLAGS=""
@@ -104,6 +108,8 @@ while [[ $# -gt 0 ]]; do
       JOB_PREFIX="$2"; shift 2 ;;
     --mem)
       MEM="$2"; shift 2 ;;
+    --year-cpus)
+      YEAR_CPUS="$2"; shift 2 ;;
     --time)
       TIME="$2"; shift 2 ;;
     --partition)
@@ -146,6 +152,7 @@ echo "=== ECEC SLURM Job Array Launcher ==="
 echo "  Runscript:  ${RUNSCRIPT}"
 echo "  Years:      ${YEAR_START}-${YEAR_END} (${N_YEARS} years)"
 echo "  Memory:     ${MEM}"
+echo "  Year CPUs:  ${YEAR_CPUS}"
 echo "  Time:       ${TIME}"
 echo "  Partition:  ${PARTITION}"
 echo "  R flags:    ${R_FLAGS}"
@@ -181,6 +188,7 @@ ARRAY_JOB=$(sbatch --parsable \
   --output="${LOG_DIR}/year_%A_%a.out" \
   --error="${LOG_DIR}/year_%A_%a.err" \
   --partition="${PARTITION}" \
+  --cpus-per-task="${YEAR_CPUS}" \
   --mem="${MEM}" \
   --time="${TIME}" \
   "${PROJECT_DIR}/slurm/phase_year.sh" \

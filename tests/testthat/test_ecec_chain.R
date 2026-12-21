@@ -486,3 +486,28 @@ test_that('challenger features default to missing without inputs', {
   expect_true(all(cf$mom_educ == 'missing'))
   expect_true(all(cf$complete_features))
 })
+
+
+
+test_that('xgboost predictions do not depend on the number of prediction threads', {
+  skip_if_not_installed('xgboost')
+  set.seed(4)
+  n <- 600
+  x <- matrix(rnorm(n * 6), n, 6)
+  y <- sample(0:3, n, replace = TRUE)
+  model <- xgboost::xgb.train(list(objective = 'multi:softprob', num_class = 4, eta = 0.3, max_depth = 3, nthread = 1),
+                              xgboost::xgb.DMatrix(x, label = y), nrounds = 20)
+  dx <- xgboost::xgb.DMatrix(x)
+  raw <- xgboost::xgb.save.raw(model)
+  withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 1)
+  one <- predict_xgb_booster(model, dx)
+  withr::local_options(ecec_predict_threads = 4)
+  expect_identical(ecec_predict_threads(), 4L)
+  expect_identical(predict_xgb_booster(model, dx), one)
+  expect_identical(one, predict(model, dx))
+  # The stored booster is as it was
+  expect_identical(xgboost::xgb.save.raw(model), raw)
+  # The harness's setting (predictions inside forked workers) wins
+  withr::local_options(ecec_num_threads = 1)
+  expect_identical(ecec_predict_threads(), 1L)
+})
