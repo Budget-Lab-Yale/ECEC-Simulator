@@ -54,6 +54,10 @@ test_that('solver_chunk_rows: a partition into ordered groups with 3+ child fami
     for (k in seq_along(chunks)) chunk_of_row[chunks[[k]]] <- k
     big <- fx$pu$m >= 3
     expect_true(all(tapply(chunk_of_row[big], fam[big], function(x) length(unique(x))) == 1))
+    # 3+ child families are spread over the groups, and so are the other rows
+    n_big_families <- vapply(chunks, function(r) length(unique(fam[r][big[r]])), integer(1))
+    expect_lte(diff(range(n_big_families)), 1)
+    expect_lte(diff(range(vapply(chunks, function(r) sum(!big[r]), integer(1)))), 1)
   }
   # No families given: consecutive rows, sizes within one of each other
   plain <- solver_chunk_rows(10, 3)

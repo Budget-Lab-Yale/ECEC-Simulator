@@ -149,9 +149,12 @@ stop_solver_cluster <- function() {
 solver_chunk_rows <- function(n_rows, n_chunks, family_id = NULL, m = NULL) {
 
   #----------------------------------------------------------------------------
-  # Splits rows 1..n_rows into n_chunks groups of consecutive rows, keeping
-  # the pair rows of a 3+ child family together (they share one employment
-  # choice and one budget term): such a family's rows all go with its first.
+  # Splits rows 1..n_rows into n_chunks groups of about equal work. The pair
+  # rows of a 3+ child family stay together (they share one employment choice
+  # and one budget term), and those families are dealt out to the groups in
+  # turn: their rows cost more per evaluation (the budget term) and sit at
+  # the end of the table, so consecutive groups would leave them all with the
+  # last worker. The other rows go to the groups in consecutive runs.
   #
   # Params:
   #   - n_rows (int): Rows of one parent unit type
@@ -163,14 +166,21 @@ solver_chunk_rows <- function(n_rows, n_chunks, family_id = NULL, m = NULL) {
   #   empty)
   #----------------------------------------------------------------------------
 
-  chunk <- ceiling(seq_len(n_rows) * n_chunks / n_rows)
-  if (!is.null(family_id) && !is.null(m)) {
-    big <- which(m >= 3)
-    if (length(big) > 0) {
-      fam <- as.character(family_id[big])
-      chunk[big] <- chunk[big][match(fam, fam)]
-    }
+  big <- if (!is.null(family_id) && !is.null(m)) which(m >= 3) else integer(0)
+  chunk <- integer(n_rows)
+
+  # 3+ child families, one family at a time around the groups
+  if (length(big) > 0) {
+    fam <- as.character(family_id[big])
+    chunk[big] <- (match(fam, unique(fam)) - 1L) %% n_chunks + 1L
   }
+
+  # Everyone else, in consecutive runs
+  other <- if (length(big) > 0) seq_len(n_rows)[-big] else seq_len(n_rows)
+  if (length(other) > 0) {
+    chunk[other] <- as.integer(ceiling(seq_along(other) * n_chunks / length(other)))
+  }
+
   lapply(seq_len(n_chunks), function(k) which(chunk == k))
 }
 
