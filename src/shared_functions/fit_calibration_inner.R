@@ -768,6 +768,12 @@ predict_calibration_inner <- function(fit, data, NI = NULL, margins = NULL) {
   #   (compute_nested_probs() output), plus element 'margins' (reusable)
   #----------------------------------------------------------------------------
 
+  # Per-family inversion (Experiment 3): the preference terms are stored per
+  # row (invert_calibration_alphas.R)
+  if (inherits(fit, 'calib_inversion_fit')) {
+    return(predict_calibration_inversion(fit, data, NI = NI))
+  }
+
   maps <- calib_cell_maps()
   prep <- calib_prepare_inner_data(data, fit$control, care_design = fit$care$design,
                                    emp_design = fit$emp$design, require_labels = FALSE,
