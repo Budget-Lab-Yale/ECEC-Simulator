@@ -159,6 +159,7 @@ build_ecec_features <- function(children, parent_units, households,
     mutate(family_id = paste0(hh_id, '__', parent_unit_id)) %>%
     arrange(hh_id, parent_unit_id, age, child_id) %>%
     as_tibble()
+  attr(u5, '.internal.selfref') <- NULL
   family_start <- which(!duplicated(u5$family_id))
   family_index <- cumsum(!duplicated(u5$family_id))
   if (nrow(u5) > 0 && any(u5$family_id != u5$family_id[family_start][family_index])) {
