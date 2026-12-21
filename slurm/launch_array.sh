@@ -20,6 +20,7 @@
 #   -C, --calibration   Calibration interface timestamp
 #   -b, --baseline      Baseline interface timestamp (reuse converged baseline results)
 #   -f, --fiscal-npv    Enable fiscal NPV calculations
+#   --expected-only     Skip the choice draws (expected outputs only; not with -b)
 #   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
 #   --time              Time limit per job (default: 4:00:00)
@@ -74,6 +75,8 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} -b $2"; shift 2 ;;
     -f|--fiscal-npv)
       R_FLAGS="${R_FLAGS} -f"; shift ;;
+    --expected-only)
+      R_FLAGS="${R_FLAGS} --expected-only"; shift ;;
     -o|--overwrite-param-defaults)
       R_FLAGS="${R_FLAGS} -o"; shift ;;
     --calib-target1-name)

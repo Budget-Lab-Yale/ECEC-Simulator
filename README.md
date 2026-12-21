@@ -366,6 +366,8 @@ Simulation years can be processed in parallel via SLURM job arrays:
 
 To keep a test out of the shared folders, add `--output-root`, `--tax-shells-dir`, `--scratch-dir`, and `--log-dir`. `--job-prefix` starts each job's name.
 
+The launcher takes `--expected-only` and `-b`, and passes anything after `--` to `main.R`. Year jobs cannot warm-start from the previous year's prices, so each starts its solve from fixed prices: the first year matches a single-process run exactly, and later years match to solver tolerance (prices within about $0.0005 per hour at 1%), which can move a few drawn choices.
+
 Three-phase architecture: (1) setup — processing + calibration, (2) year workers — one SLURM array task per year, (3) finalize — combine results and write output.
 
 ## Configuration
