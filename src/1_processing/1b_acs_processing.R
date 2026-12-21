@@ -869,37 +869,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     # legacy tax-unit fragments (joint AGI on one spouse's record, zero on
     # the other), so corrected-unit AGI is reconstructed from deduplicated
     # fragments. See reconstruct_tax_unit_agi() for the full rule.
-    tax_units <- acs %>%
-      group_by(hh_id, tax_unit_id) %>%
-      summarise(
-        tax_unit_weight = mean(PERWT),
-        # Own crosswalk: unit's return filing status (V10 -- married couple living
-        # together may file separately -> 3, no CDCTC; two unmarried returns -> 2
-        # (converter); spouse elsewhere may file jointly -> 2). No return, other
-        # crosswalks: ACS marital status
-        filing_status = case_when(
-          any(mars %in% 1:4) ~ as.numeric(max(mars[mars %in% 1:4])),
-          any(MARST == 1)    ~ 2,
-          sum(AGE < 18) > 0  ~ 4,
-          T                  ~ 1
-        ),
-        n_dep_u13 = pmin(3, sum(AGE <= 12)),
-        # The legacy tax-unit field "filer" indicates the presence of a primary or spouse.
-        n_u18          = sum(AGE < 18),
-        filer          = as.integer(any(coalesce(is_primary_or_spouse, 0L) == 1L)),
-        # MAGI, wage parts of crosswalk AGI (unit-level; premium_tier is per
-        # return on two-return units, so sum filers for the unit-level summary)
-        magi           = first(magi),
-        agi_wages      = first(agi_wages),
-        acs_wages_box1 = first(acs_wages_box1),
-        n_returns      = first(n_returns),
-        premium_tier   = if_else(
-          coalesce(first(n_returns), 0L) > 1L,
-          sum(if_else(coalesce(is_primary_or_spouse, 0L) == 1L, premium_tier, 0)),
-          first(premium_tier)
-        ),
-        .groups = 'drop'
-      ) %>%
+    # (summarise_tax_units(): filing status from the crosswalk's return
+    # status, else ACS marital status; filers' premium tiers added up)
+    tax_units <- summarise_tax_units(acs) %>%
       left_join(
         reconstruct_tax_unit_agi(acs),
         by = c('hh_id', 'tax_unit_id')
