@@ -81,7 +81,8 @@ test_that('family structure features equal a grouped computation (families of 1 
   cf_dt <- build_ecec_features(as.data.table(children), as.data.table(parent_units), as.data.table(households),
                                income_pctiles = seq(1000, 99000, 1000), source_label = 'test', is_nsece = FALSE)
   expect_s3_class(cf_dt, 'tbl_df')
-  expect_equal(cf_dt, cf, ignore_attr = TRUE)
+  expect_identical(names(cf_dt), names(cf))
+  expect_true(all(vapply(names(cf), function(col) isTRUE(all.equal(cf_dt[[col]], cf[[col]])), logical(1))))
   expect_no_error(build_ecec_pairs(cf_dt))
 })
 
