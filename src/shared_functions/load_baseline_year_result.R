@@ -10,6 +10,8 @@
 #   - parent_units: simulation/baseline/data/parent_units_<type>_<year>.csv
 #   - prices, w:    simulation/baseline/supply/supply_<year>.yaml
 #   - shifts:       simulation/baseline/models/equilibrium/employment_targeting_<year>.csv
+#   - exact copies: simulation/baseline/data/parent_units_<year>.rds and
+#                   baseline_equilibrium_<year>.rds (prices, w, shifts), used when present
 #
 # Validity requirement: the Gumbel epsilon draws for counterfactuals in the
 # current run must be identical to the draws the prior baseline used. That
@@ -445,6 +447,23 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
       stop('Baseline interface employment targeting file is missing groups: ',
            paste(missing_groups, collapse = ', '), '\n  File: ', targeting_path)
     }
+  }
+
+  # Prefer the exact binary copy (baseline_equilibrium_<year>.rds) of prices,
+  # wages and shifts. The YAML and CSV keep 15 digits, so values read from
+  # them differ in the last bits; runs made before the RDS fall back to them.
+  eq_rds_path <- file.path(baseline_dir, 'data', paste0('baseline_equilibrium_', year, '.rds'))
+  if (file.exists(eq_rds_path)) {
+    exact <- readRDS(eq_rds_path)
+    stopifnot(length(exact$prices) == 4, all(is.finite(exact$prices)),
+              isTRUE(all.equal(as.numeric(exact$prices), prices, tolerance = 1e-10)))
+    prices <- as.numeric(exact$prices)
+    if (!is.null(exact$w)) w <- exact$w
+    if (!is.null(exact$employment_shifts)) employment_shifts <- exact$employment_shifts
+  } else {
+    cat('  Note: no baseline_equilibrium_', year, '.rds in baseline interface; prices and\n',
+        '        employment shifts come from the 15-digit YAML and CSV. Gain and loss\n',
+        '        shares in the distributional table may differ slightly from the source run.\n', sep = '')
   }
 
   cat('  Loaded baseline from interface', baseline_interface, 'for year', year, '\n')
