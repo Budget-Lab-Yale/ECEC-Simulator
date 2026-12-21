@@ -12,8 +12,11 @@
 #   6. Child earnings figures: earnings at 27 change in $ and % by quintile
 #
 # Usage:
-#   Rscript src/4_output/report_figures.R <timestamp> [out_dir] [snapshot_year]
+#   Rscript src/4_output/report_figures.R <timestamp> [out_dir] [snapshot_year] [--output-root=<path>]
 #   e.g., Rscript src/4_output/report_figures.R 202602101200
+#
+# --output-root: folder holding the run (a run made with main.R --output-root);
+# defaults to roots$output in config/default_paths.yaml.
 #------------------------------------------------------------------------------
 
 library(tidyverse)
@@ -24,15 +27,22 @@ library(flextable)
 # ---- Configuration ----------------------------------------------------------
 
 args <- commandArgs(trailingOnly = TRUE)
+RUN_ROOT <- sub('^--output-root=', '', grep('^--output-root=', args, value = TRUE)[1])
+args     <- grep('^--output-root=', args, value = TRUE, invert = TRUE)
 if (length(args) < 1) {
-  stop('Usage: Rscript src/4_output/report_figures.R <timestamp> [out_dir] [snapshot_year]')
+  stop('Usage: Rscript src/4_output/report_figures.R <timestamp> [out_dir] [snapshot_year] [--output-root=<path>]')
 }
 
 TIMESTAMP <- args[1]
 
-# Load paths from default config
+# Load paths from default config; --output-root replaces the output root
 default_paths <- read_yaml('./config/default_paths.yaml')
-OUTPUT_ROOT <- file.path(default_paths$roots$output, TIMESTAMP)
+if (is.na(RUN_ROOT)) RUN_ROOT <- default_paths$roots$output
+OUTPUT_ROOT <- file.path(RUN_ROOT, TIMESTAMP)
+if (!dir.exists(OUTPUT_ROOT)) {
+  stop('Run folder not found: ', OUTPUT_ROOT,
+       '\n  Pass --output-root=<path> if the run was made with main.R --output-root.')
+}
 # out_dir (optional): write figures, report_data/ there instead of <run>/figures
 REPORT_DIR  <- if (length(args) >= 2) args[2] else file.path(OUTPUT_ROOT, 'figures')
 dir.create(REPORT_DIR, showWarnings = FALSE, recursive = TRUE)

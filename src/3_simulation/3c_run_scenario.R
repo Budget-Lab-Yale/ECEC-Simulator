@@ -2162,6 +2162,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           stripped_parent_units,
           file.path(output_dir, paste0('parent_units_', year, '.rds'))
         )
+
+        # Exact prices, wages and employment shifts for the same reuse: the
+        # 15 digits of supply_<year>.yaml and employment_targeting_<year>.csv
+        # are off in the last bits, enough to move a zero mechanical effect
+        # off zero (gain/loss shares in the distributional table)
+        saveRDS(
+          list(prices = result$prices, w = result$w,
+               employment_shifts = result$employment_shifts),
+          file.path(output_dir, paste0('baseline_equilibrium_', year, '.rds'))
+        )
       }
     }
   } else {
