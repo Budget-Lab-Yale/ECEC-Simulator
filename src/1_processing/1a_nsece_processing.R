@@ -723,15 +723,20 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
         #      coded work / school / training x 15 min; a missing block takes
         #      own work share at same time of day on observed days). Reproduces
         #      NORC's hours for all 3,857 complete calendars.
-        #   2. Everyone else: regression forest mean (fill1208 t1_hours.R
-        #      forest_mean; Anna, 2026-12-08; replaces 6-key donor-cell draw
-        #      of 2026-11-06). Fit on parents who worked last week w/ positive
-        #      hours, household weights; 14 inputs, NA -> -9: earner rank,
+        #   2. Everyone else: predictive mean matching on a regression forest
+        #      (Anna, 2026-12-20; replaces forest mean of 2026-12-08, 6-key
+        #      donor-cell draw of 2026-11-06). Fit on parents who worked last
+        #      week w/ positive hours, household weights; 13 inputs, NA -> -9:
         #      focal child's weekly non-parental care band (0 / 1-19 / 20-34 /
         #      35+), household income quintile, hourly wage band, log pay (+
         #      missing flag), log income, parent age, focal child age in
         #      months, sex, parents in unit, poverty ratio, region, urban
-        #      density. Prediction = forest mean, no clamp.
+        #      density. Each parent takes hours of random donor among 5 w/
+        #      closest OOB predictions (t_parent_hours.R: forest mean puts
+        #      nearly every parent above NSECE_WORK_LINE, share error +0.10 /
+        #      +0.14 in 2019 / 2024; PMM within 0.01). Earner rank dropped
+        #      2026-12-20: calendar HI / LO slot is the parent w/ more hours,
+        #      so it carried the target (leak check, t_parent_hours.R).
         hh_traits <- nsece_hh %>%
           transmute(hh_id = HH9_METH_CASEID, hh_weight = HH9_METH_WEIGHT, income = HH9_ECON_INCOME_ANNUAL,
                     region = if_else(HH9_REGION > 0, as.integer(HH9_REGION), 0L),
@@ -786,7 +791,7 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           pivot_longer(-hh_id, names_to = 'hhm_id', names_prefix = 'HH9_HHM_AGE_',
                        names_transform = as.integer, values_to = 'p_age') %>%
           mutate(p_age = suppressWarnings(as.numeric(p_age)))
-        hours_vars <- c('care_n', 'incq_n', 'earner_n', 'band_n', 'lpay', 'pay_na', 'linc', 'p_age', 'age_months',
+        hours_vars <- c('care_n', 'incq_n', 'band_n', 'lpay', 'pay_na', 'linc', 'p_age', 'age_months',
                         'male', 'n_parents', 'pov', 'region', 'urban')
         hours_x <- parent_traits %>%
           left_join(unit_x, by = c('hh_id', 'hhm_id')) %>%
@@ -869,7 +874,7 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           left_join(hours_x %>% select(-w), by = c('hh_id', 'hhm_id'))
         need$fill_hours <- if (nrow(need) > 0) {
           fill_forest_predict(donors[, hours_vars], donors$hours, need[, hours_vars],
-                              seed = random_seed_base + 1210, w_train = donors$w)
+                              seed = random_seed_base + 1210, w_train = donors$w, pmm = TRUE)
         } else {
           numeric(0)
         }
@@ -902,9 +907,10 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
             sum(is.na(no_record$worked) & !is.na(no_record$cal_hours)), '(',
             sum(is.na(no_record$worked) & no_record$cal_hours %in% 0), 'at zero hours) | work status filled:',
             sum(no_record$worked_filled), '\n')
-        cat('  Missing work hours, forest mean: filled', nrow(need), 'parents | mean filled',
-            round(mean(need$fill_hours), 1), 'h (fit on', nrow(donors), 'parents, weighted mean',
-            round(weighted.mean(donors$hours, donors$w), 1), 'h)\n')
+        cat('  Missing work hours, PMM on forest: filled', nrow(need), 'parents | mean filled',
+            round(mean(need$fill_hours), 1), 'h | share at NSECE_WORK_LINE+',
+            round(mean(need$fill_hours >= NSECE_WORK_LINE[[as.character(nsece_year)]]), 3),
+            '(fit on', nrow(donors), 'parents, weighted mean', round(weighted.mean(donors$hours, donors$w), 1), 'h)\n')
 
         parent_labor_supply <- parent_labor_supply %>%
           left_join(
@@ -2560,9 +2566,11 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
   # each arrangement takes hours of random donor among 5 w/ closest OOB
   # predictions. Inputs: child's other regular care (hours, count), type of
   # care, child age, prior relationship, primary caregiver's, other parent's
-  # work hours, weekly cost, payment status, poverty group, care location,
-  # two parents, region, typical-week household, Head Start, public pre-K,
-  # subsidy. Arrangements needing hours predicted as typical-week (usual
+  # work hours, poverty group, care location, two parents, region,
+  # typical-week household, Head Start, public pre-K, subsidy. Weekly cost,
+  # payment status dropped 2026-12-20: NORC builds HH9_WEEKLY_PAYMENT_TC
+  # from rate x calendar hours, so cost carried the target, 0 hours -> free
+  # (leak check, t_usual_week_hours.R). Arrangements needing hours predicted as typical-week (usual
   # week defines concept). Masking check, 3 x 5 folds (uw1130 uw_cmp.R):
   # same side of 20 hrs 0.80 (2019), 0.78 (2024) vs 0.71, 0.70 for old
   # TOC x payment donors; 0.76, 0.75 for donor cells dropping inputs to 20
@@ -2635,8 +2643,6 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
     left_join(tot, by = c('hh_id', 'child_id')) %>%
     mutate(
       type      = factor(as.character(type_raw)),
-      pay       = factor(case_when(is.na(net_weekly_cost) ~ 'unknown', net_weekly_cost > 0 ~ 'paid', TRUE ~ 'free')),
-      cost      = coalesce(pmax(net_weekly_cost, 0), -1),
       age_m     = coalesce(as.numeric(age_months), -1),
       pc_h      = coalesce(pc_h, -1),
       oth_h     = coalesce(oth_h, -1),
@@ -2653,7 +2659,7 @@ impute_usual_week_hours <- function(providers, nsece_hh, children, parent_units,
       typical   = as.numeric(typical %in% TRUE),
       w         = coalesce(child_weight, 0)
     )
-  feats  <- c('type', 'pay', 'cost', 'age_m', 'pc_h', 'oth_h', 'two', 'careloc', 'headstart', 'pubprek',
+  feats  <- c('type', 'age_m', 'pc_h', 'oth_h', 'two', 'careloc', 'headstart', 'pubprek',
               'priorrel', 'subs', 'n_reg', 'other_h', 'pov', 'region', 'typical')
   need   <- reg %>% filter(hours %in% 0)
   donors <- reg %>% filter(hours > 0, w > 0)
@@ -3181,7 +3187,7 @@ fill_censored_rates <- function(nsece_cb, nsece_year, nsece_root) {
 
 
 
-fill_forest_predict <- function(x_train, y_train, x_new, seed, w_train = NULL, probability = FALSE) {
+fill_forest_predict <- function(x_train, y_train, x_new, seed, w_train = NULL, probability = FALSE, pmm = FALSE) {
 
   #----------------------------------------------------------------------------
   # Fits one NSECE fill forest (ranger; NSECE_FILL_RF_NUM_TREES trees, leaf
@@ -3196,6 +3202,8 @@ fill_forest_predict <- function(x_train, y_train, x_new, seed, w_train = NULL, p
   #   - seed (int): ranger seed
   #   - w_train (num): case weights, NULL for none
   #   - probability (lgl): probability forest -- returns P(y = 1)
+  #   - pmm (lgl): predictive mean matching -- each row takes y_train of a
+  #       random donor among 5 w/ closest out-of-bag predictions (seed)
   #
   # Returns: (num) prediction per row of x_new
   #----------------------------------------------------------------------------
@@ -3218,6 +3226,12 @@ fill_forest_predict <- function(x_train, y_train, x_new, seed, w_train = NULL, p
     seed = seed, num.threads = 1
   )
   pred <- predict(fit, x_new, num.threads = 1)$predictions
+  if (pmm) {
+    po <- fit$predictions
+    return(withr::with_seed(seed, vapply(as.numeric(pred), function(v) {
+      y[order(abs(po - v))[1:5][sample.int(5, 1)]]
+    }, numeric(1))))
+  }
   if (probability) as.numeric(pred[, '1']) else as.numeric(pred)
 }
 

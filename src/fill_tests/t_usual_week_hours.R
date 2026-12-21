@@ -6,10 +6,15 @@
 # match that). Training: all donors. Masked by household, 5 folds x 3, seed
 # 76. Loss: hours, MAE. Weight: child weight (weighted children).
 # Current: PMM on forest (5 nearest OOB predictions, random donor).
-# Checks (step 9): share of arrangements at 20+ hours; for paid center
-# arrangements, side of Low/High cut and log hourly price error; for paid
-# home-based, ratio-of-totals price (D14 question: are filled hours good
-# enough for prices).
+# Leak check: weekly cost (HH9_WEEKLY_PAYMENT_TC = rate x calendar hours)
+# and the paid / free code built from it were inputs until 2026-12-20.
+# pmm_cost keeps them, to show the leak. Recipients are 88% free (0 hours
+# -> payment 0), donors 77-80%.
+# Checks (step 9): share of arrangements at 20+ hours, donor-weighted and
+# reweighted to recipients (care type cells); for paid center arrangements,
+# side of Low/High cut and log hourly price error; for paid home-based,
+# ratio-of-totals price (D14 question: are filled hours good enough for
+# prices).
 #
 # Run from repo root: Rscript src/fill_tests/t_usual_week_hours.R <year>
 #------------------------------------------------------------------------------
@@ -48,6 +53,7 @@ tot <- reg %>% group_by(hh_id, child_id) %>%
 reg <- reg %>% left_join(tot, by = c('hh_id', 'child_id')) %>%
   mutate(
     type = factor(as.character(type_raw)),
+    # Leak inputs (dropped from production 2026-12-20), kept for pmm_cost
     pay  = factor(case_when(is.na(net_weekly_cost) ~ 'unknown', net_weekly_cost > 0 ~ 'paid', TRUE ~ 'free')),
     cost = coalesce(pmax(net_weekly_cost, 0), -1), age_m = coalesce(as.numeric(age_months), -1),
     pc_h = coalesce(pc_h, -1), oth_h = coalesce(oth_h, -1), two = as.numeric(coalesce(two, FALSE)),
@@ -58,46 +64,53 @@ reg <- reg %>% left_join(tot, by = c('hh_id', 'child_id')) %>%
     pov = factor(coalesce(pov, 'na')), region = factor(coalesce(region, 'na')),
     typical = as.numeric(typical %in% TRUE), w = coalesce(child_weight, 0)
   )
-feats <- c('type', 'pay', 'cost', 'age_m', 'pc_h', 'oth_h', 'two', 'careloc', 'headstart', 'pubprek',
+feats <- c('type', 'age_m', 'pc_h', 'oth_h', 'two', 'careloc', 'headstart', 'pubprek',
            'priorrel', 'subs', 'n_reg', 'other_h', 'pov', 'region', 'typical')
+feats_leak <- c(feats, 'pay', 'cost')
 need   <- reg %>% filter(hours %in% 0)
 donors <- reg %>% filter(hours > 0, w > 0) %>% mutate(unit = hh_id, y = hours)
 cat('Donors', nrow(donors), '(typical week', sum(donors$typical == 1), ') | recipients', nrow(need),
     '(typical week', sum(need$typical == 1), ')\n')
+cat(sprintf('Leak check: pay = free, donors %.2f, recipients %.2f | type 3 share, donors %.2f, recipients %.2f\n',
+            mean(donors$pay == 'free'), mean(need$pay == 'free'), mean(donors$type == '3'), mean(need$type == '3')))
 
 # Production forest settings (impute_usual_week_hours: 500 trees, leaf 10)
-rf_fit <- function(tr) ranger(x = as.data.frame(tr[, feats]), y = tr$y, case.weights = tr$w, num.trees = 500,
-                              min.node.size = 10, seed = 1124, num.threads = 1)
-as_typ <- function(te) { x <- as.data.frame(te[, feats]); x$typical <- 1; x }
+NT <- as.integer(Sys.getenv('FT_THREADS', '1'))
+rf_fit <- function(tr, fx = feats) ranger(x = as.data.frame(tr[, fx]), y = tr$y, case.weights = tr$w, num.trees = 500,
+                                         min.node.size = 10, seed = 1124, num.threads = NT)
+as_typ <- function(te, fx = feats) { x <- as.data.frame(te[, fx]); x$typical <- 1; x }
+pmm_of <- function(fx) function(tr, te) {
+  fit <- rf_fit(tr, fx)
+  pn  <- predict(fit, as_typ(te, fx), num.threads = NT)$predictions
+  po  <- fit$predictions
+  with_seed(1124, vapply(pn, function(v) tr$y[order(abs(po - v))[1:5][sample.int(5, 1)]], numeric(1)))
+}
 fitters <- list(
-  cell = ft_cellmean('y', c('type', 'pay')),
+  cell = ft_cellmean('y', 'type'),
   donor = function(tr, te) {
-    # Old rule: random donor in type x payment cell (else any donor)
+    # Old rule, w/o the payment code: random donor in type cell (else any donor)
     with_seed(76, vapply(seq_len(nrow(te)), function(i) {
-      pool <- which(tr$type == te$type[i] & tr$pay == te$pay[i])
+      pool <- which(tr$type == te$type[i])
       if (!length(pool)) pool <- seq_len(nrow(tr))
       tr$y[pool[sample.int(length(pool), 1, prob = tr$w[pool])]]
     }, numeric(1)))
   },
-  wls = ft_wls('y', feats, c('type', 'pay', 'careloc', 'pov', 'region')),
-  forest_mean = function(tr, te) predict(rf_fit(tr), as_typ(te), num.threads = 1)$predictions,
-  pmm = function(tr, te) {
-    fit <- rf_fit(tr)
-    pn  <- predict(fit, as_typ(te), num.threads = 1)$predictions
-    po  <- fit$predictions
-    with_seed(1124, vapply(pn, function(v) tr$y[order(abs(po - v))[1:5][sample.int(5, 1)]], numeric(1)))
-  },
+  wls = ft_wls('y', feats, c('type', 'careloc', 'pov', 'region')),
+  forest_mean = function(tr, te) predict(rf_fit(tr), as_typ(te), num.threads = NT)$predictions,
+  pmm = pmm_of(feats),
   avg = function(tr, te) {
-    (ft_wls('y', feats, c('type', 'pay', 'careloc', 'pov', 'region'))(tr, te) +
-       predict(rf_fit(tr), as_typ(te), num.threads = 1)$predictions) / 2
-  }
+    (ft_wls('y', feats, c('type', 'careloc', 'pov', 'region'))(tr, te) +
+       predict(rf_fit(tr), as_typ(te), num.threads = NT)$predictions) / 2
+  },
+  pmm_cost = pmm_of(feats_leak)
 )
 cvd <- cv_predict(donors, ft_folds(donors$unit), fitters, cap = c(0, 168))
 saveRDS(cvd, file.path(ft$out, paste0('usual_week_hours_', ft$year, '_cv.rds')))
 m <- names(fitters)
 elig <- cvd$typical == 1
 ft_compare(ft, 'usual_week_hours', cvd, 'y', m, 'pmm', eligible = elig,
-           note = 'weight = child weight (weighted children); unit = household; scored rows typical-week donors')
+           note = paste('weight = child weight (weighted children); unit = household; scored rows typical-week donors;',
+                        'pmm_cost = leak check (cost, pay inputs)'))
 
 # Step 9 + D14 checks, per repeat x fold, scored rows only
 ce <- cvd[elig, ]
@@ -127,6 +140,23 @@ chk <- map_dfr(m, function(mm) {
 cat('Center price cut used: $', round(cut, 2), '/hr\n', sep = '')
 print(chk, width = 200, digits = 3)
 write_csv(chk %>% mutate(year = ft$year, price_cut = cut), file.path(ft$out, paste0('usual_week_hours_', ft$year, '_checks.csv')))
+
+# Reweighted to recipients' care type mix (child weights); 20+ share
+w_rec <- tapply(need$w, as.character(need$type), sum)
+ft_reweight(ft, 'usual_week_hours', ce, m, 'type', w_rec, thr = 20)
+
+# Recipients' fill (child-weighted), all and by the payment code the leak saw
+wm <- function(x, w) if (sum(w) > 0) weighted.mean(x, w) else NA_real_
+cat('Recipients, fill under each method (child-weighted):\n')
+for (mm in c('pmm', 'forest_mean', 'pmm_cost')) {
+  p <- fitters[[mm]](donors, need)
+  for (g in c('all', 'paid', 'free', 'unknown')) {
+    k <- if (g == 'all') rep(TRUE, nrow(need)) else need$pay == g
+    if (!any(k)) next
+    cat(sprintf('    %-12s %-8s n %5d | mean %.1f h | share 20+ %.3f | median %.1f\n',
+                mm, g, sum(k), wm(p[k], need$w[k]), wm(p[k] >= 20, need$w[k]), median(p[k])))
+  }
+}
 
 ft_similarity(ft, 'usual_week_hours', cvd, 'y', m, 'pmm',
               x_masked = as.data.frame(donors[, setdiff(feats, 'typical')]),

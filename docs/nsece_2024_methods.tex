@@ -275,8 +275,10 @@
   \item A parent who worked and has a 2024 adult calendar receives the hours recorded on that calendar. Each gap in it is filled with the parent's usual work pattern at that time of day.
   \item A parent with no hours record who did not answer whether they worked, mostly a partner added as a second parent, receives the hours on their own 2024 adult calendar where one exists.
   \item Otherwise, a weighted logistic regression predicts whether that parent worked. It is estimated on parents other than the respondent who answered the question, and it uses the child's hours of care, household income and its quintile, the parent's age and sex, the child's age, the number of parents, poverty status, region, urban density, whether the other parent worked, and whether the parent is an added partner. Work is drawn from the predicted probability, and a parent drawn as working receives hours from the forest below.
-  \item Any other parent who worked receives the hours predicted by a random forest estimated on parents who worked and reported hours. It uses earner rank (first or second earner), the child's hours of care, household income and its quintile, the parent's wage, age, and sex, the child's age, the number of parents, poverty status, region, and urban density.
+  \item Any other parent who worked receives hours by predictive mean matching. A random forest estimated on parents who worked and reported hours predicts each parent's hours from the child's hours of care, household income and its quintile, the parent's wage, age, and sex, the child's age, the number of parents, poverty status, region, and urban density. The parent then takes the reported hours of one of the 5 parents whose out-of-bag predictions are closest to their own, chosen at random.
   \item The forest has 500 trees. A group of fewer than 10 parents is not split further.
+  \item The forest's mean prediction is not used. Out of sample, it puts nearly every parent above the work line that defines the primary caregiver's employment (26 hours in 2019, 28 in 2024), and overstates that share by 10 to 14 points. Matching holds the share within 1 point.
+  \item The calendar's earner rank (the parent with more hours) is not an input: it is built from the hours being filled.
 \end{itemize}
 
 \subsection{Hours of Care in a Usual Week}
@@ -285,7 +287,7 @@
   \item In 2019, nearly every family completed a calendar for the week before the interview. In 2024, most families interviewed in June or later described a typical week instead. We keep each child's care as the family reported it in both years.
   \item In both surveys, a regular provider who gave no care in the calendar week (or a typical-week provider with no hours listed) shows 0 hours. The published model counted such a child as receiving no care.
   \item Those arrangements now receive hours by \emph{predictive mean matching}.
-  \item A regression forest predicts each arrangement's weekly hours from the type of care, the payment, the child's age and other care, the parents' work hours, poverty status, region, and other characteristics. The prediction for arrangement $i$ is:
+  \item A regression forest predicts each arrangement's weekly hours from the type of care, the child's age and other care, the parents' work hours, poverty status, region, and other characteristics. The weekly payment is not an input: NORC builds it from the hourly rate and the calendar hours, so it carries the hours being filled. The prediction for arrangement $i$ is:
 \end{itemize}
 \begin{equation*}
   \hat{h}_i = \frac{1}{|O_i|} \sum_{b \in O_i} \w{mean reported hours in leaf } \lambda_b(x_i)

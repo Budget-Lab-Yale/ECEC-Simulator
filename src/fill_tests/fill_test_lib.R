@@ -163,17 +163,18 @@ ft_wls <- function(y, cols, cat_cols = character(0), w = 'w') {
 
 ft_forest <- function(y, cols, w = 'w', unit = NULL, tune = TRUE, num.trees = NSECE_FILL_RF_NUM_TREES,
                       min.node.size = NSECE_FILL_RF_MIN_NODE_SIZE, mtry = NULL, probability = FALSE,
-                      seed = FILL_FOLD_SEED) {
+                      seed = FILL_FOLD_SEED, pmm = FALSE) {
 
   #----------------------------------------------------------------------------
   # Fitter: weighted regression forest. tune = TRUE picks min.node.size from
   # FT_TUNE_GRID by inner 3-fold CV (by unit) on the training rows only
-  # (nested CV); FALSE uses the given settings (production rule).
+  # (nested CV); FALSE uses the given settings (production rule). pmm = TRUE:
+  # predictive mean matching (fill_forest_predict(pmm = TRUE)).
   #----------------------------------------------------------------------------
 
   fit_pred <- function(tr, te, mns) {
     fill_forest_like(tr[, cols, drop = FALSE], tr[[y]], te[, cols, drop = FALSE], tr[[w]], num.trees, mns, mtry,
-                     probability, seed)
+                     probability, seed, pmm)
   }
   function(tr, te) {
     mns <- min.node.size
@@ -197,10 +198,11 @@ ft_forest <- function(y, cols, w = 'w', unit = NULL, tune = TRUE, num.trees = NS
 
 
 fill_forest_like <- function(x_train, y_train, x_new, w_train, num.trees, min.node.size, mtry = NULL,
-                             probability = FALSE, seed = FILL_FOLD_SEED) {
+                             probability = FALSE, seed = FILL_FOLD_SEED, pmm = FALSE) {
 
   #----------------------------------------------------------------------------
-  # fill_forest_predict() w/ settings as arguments (same factor handling).
+  # fill_forest_predict() w/ settings as arguments (same factor handling,
+  # same PMM: random donor among 5 w/ closest out-of-bag predictions).
   #----------------------------------------------------------------------------
 
   x_train <- as.data.frame(x_train)
@@ -217,9 +219,74 @@ fill_forest_like <- function(x_train, y_train, x_new, w_train, num.trees, min.no
   }
   yy  <- if (probability) factor(as.numeric(y_train), levels = c(0, 1)) else as.numeric(y_train)
   fit <- ranger(x = x_train, y = yy, case.weights = w_train, probability = probability, num.trees = num.trees,
-                min.node.size = min.node.size, mtry = mtry, seed = seed, num.threads = 1)
-  p <- predict(fit, x_new, num.threads = 1)$predictions
+                min.node.size = min.node.size, mtry = mtry, seed = seed, num.threads = as.integer(Sys.getenv('FT_THREADS', '1')))
+  p <- predict(fit, x_new, num.threads = as.integer(Sys.getenv('FT_THREADS', '1')))$predictions
+  if (pmm) {
+    po <- fit$predictions
+    return(with_seed(seed, vapply(as.numeric(p), function(v) yy[order(abs(po - v))[1:5][sample.int(5, 1)]], numeric(1))))
+  }
   if (probability) as.numeric(p[, '1']) else as.numeric(p)
+}
+
+
+
+ft_reweight <- function(ft, fill, cvd, methods, cell, w_rec, thr = NULL, by = character(0), weight = 'w') {
+
+  #----------------------------------------------------------------------------
+  # Out-of-sample errors reweighted to the recipients' mix (leak review,
+  # 2026-12-20). Scored donor row weight = weight x (recipient share of its
+  # cell / donor share of its cell). Prints cell shares, MAE donor- vs
+  # recipient-weighted, per-cell MAE (cells w/ >= 30 donors). thr: share at
+  # or above thr, error per repeat x fold on reweighted rows -- signed mean,
+  # mean absolute, SD, overall and by `by` columns. Writes
+  # <fill>_reweight_<year>.csv (+ _share<thr>).
+  #
+  # Params:
+  #   - ft (list): ft_setup(); fill (chr); cvd (df): cv_predict() output
+  #   - methods (chr): prediction columns; cell (chr): donor cell column
+  #   - w_rec (num, named by cell): recipient weight per cell
+  #   - thr (num or NULL): threshold for share check; by (chr): group columns
+  #
+  # Returns: (df) MAE table
+  #----------------------------------------------------------------------------
+
+  cvd <- cvd %>% mutate(.grp = as.character(.data[[cell]]), .w = .data[[weight]])
+  dsh <- cvd %>% group_by(.grp) %>% summarise(dw = sum(.w), n = n_distinct(.row), .groups = 'drop') %>%
+    mutate(dsh = dw / sum(dw))
+  rsh <- tibble(.grp = names(w_rec), rw = as.numeric(w_rec)) %>% mutate(rsh = rw / sum(rw))
+  sh  <- dsh %>% full_join(rsh, by = '.grp') %>%
+    mutate(across(c(dsh, rsh), ~ coalesce(.x, 0)), ratio = if_else(dsh > 0, rsh / dsh, 0))
+  cat(sprintf('\n== %s %s: cell shares (donor rows scored vs recipients)\n', fill, ft$year))
+  print(sh %>% select(cell = .grp, donors = n, donor_share = dsh, recip_share = rsh, ratio) %>%
+          arrange(desc(recip_share)), n = 30, digits = 3)
+  cat(sprintf('   recipient weight in cells w/ no donors: %.3f\n', sum(sh$rsh[sh$dsh == 0])))
+  cvd <- cvd %>% left_join(sh %>% select(.grp, ratio), by = '.grp') %>% mutate(w_rw = .w * ratio)
+  res <- map_dfr(methods, function(m) {
+    e <- abs(cvd[[m]] - cvd$y)
+    tibble(method = m, mae_donor_w = sum(cvd$.w * e) / sum(cvd$.w), mae_recip_w = sum(cvd$w_rw * e) / sum(cvd$w_rw),
+           bias_recip_w = sum(cvd$w_rw * (cvd[[m]] - cvd$y)) / sum(cvd$w_rw))
+  })
+  cat('   MAE, donor-weighted vs recipient-weighted:\n'); print(res, digits = 3)
+  bycell <- cvd %>% group_by(.grp) %>%
+    summarise(donors = n_distinct(.row), across(all_of(methods), ~ sum(.w * abs(.x - y)) / sum(.w)), .groups = 'drop') %>%
+    left_join(sh %>% select(.grp, recip_share = rsh), by = '.grp') %>% filter(donors >= 30) %>% arrange(desc(recip_share))
+  cat('   MAE by cell (cells w/ >= 30 donors):\n'); print(bycell, n = 30, digits = 3, width = 200)
+  write_csv(res %>% mutate(year = ft$year), file.path(ft$out, sprintf('%s_reweight_%d.csv', fill, ft$year)))
+  if (!is.null(thr)) {
+    r <- map_dfr(methods, function(m) {
+      cvd %>% group_by(across(all_of(c('.rep', '.fold', by)))) %>%
+        summarise(err = sum(w_rw * (.data[[m]] >= thr)) / sum(w_rw) - sum(w_rw * (y >= thr)) / sum(w_rw),
+                  truth = sum(w_rw * (y >= thr)) / sum(w_rw), .groups = 'drop') %>%
+        group_by(across(all_of(by))) %>%
+        summarise(truth_share = mean(truth), signed = mean(err), mean_abs = mean(abs(err)), sd = sd(err),
+                  n_folds = n(), .groups = 'drop') %>%
+        mutate(method = m, .before = 1)
+    })
+    cat(sprintf('   %s+ share error, recipient-reweighted (signed mean, mean |fold error|):\n', thr))
+    print(r, n = 60, digits = 3, width = 200)
+    write_csv(r %>% mutate(year = ft$year), file.path(ft$out, sprintf('%s_reweight_share%s_%d.csv', fill, thr, ft$year)))
+  }
+  invisible(res)
 }
 
 
