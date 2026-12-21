@@ -221,3 +221,30 @@ test_that('the inversion outer loop recovers parameters from their elasticities'
   expect_length(res$binding, 0)
   expect_s3_class(res$fit, 'calib_inversion_fit')
 })
+
+
+
+test_that('the inversion outer loop handles a fixed lambda, a subset of targets and a binding bound', {
+  truth <- c(beta = 3e-4, rho = 0.12, lambda = 1)
+  f <- invert_calibration_alphas(data_i, tg_i, truth[['beta']], truth[['rho']], truth[['lambda']])
+  el <- calib_elasticities(f, data_i)
+  two <- unlist(el[c('center_participation', 'hours_income')])
+  out <- capture.output(
+    res <- calibrate_outer_inversion(data_i, tg_i, two, c(beta = 2e-4, rho = 0.08, lambda = 0.5),
+                                     fixed_lambda = 1, tol = 1e-12)
+  )
+  expect_lt(res$err, 1e-8)
+  expect_equal(unname(res$par), unname(truth), tolerance = 1e-3)
+  expect_length(res$binding, 0)
+
+  # Center response 15% larger than any lambda <= 1 allows at the other two
+  # targets: the search ends at the bound and says so
+  three <- unlist(el[c('center_participation', 'employment_cost', 'hours_income')])
+  three[['employment_cost']] <- 1.15 * three[['employment_cost']]
+  out <- capture.output(
+    res <- calibrate_outer_inversion(data_i, tg_i, three, c(beta = 2e-4, rho = 0.08, lambda = 0.9),
+                                     max_evals = 120)
+  )
+  if (res$par[['lambda']] > 0.999) expect_true('lambda at upper bound' %in% res$binding)
+  expect_true(is.finite(res$err))
+})

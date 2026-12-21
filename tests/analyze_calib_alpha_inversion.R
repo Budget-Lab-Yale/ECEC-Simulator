@@ -272,6 +272,22 @@ if (grepl('^(inv|all)', stage)) {
               res$err, res$method, if (length(res$binding) == 0) 'none' else paste(res$binding, collapse = ', ')))
   fo_b <- first_order_b(pred, data, fit)
 
+  # When the three targets are not jointly reachable (a bound binds): the
+  # exact two-target solutions at the solution's lambda, to show what the
+  # third target is then
+  pairs <- list()
+  if (res$err > 1e-6) {
+    for (drop in c('employment_cost', 'center_participation')) {
+      r2 <- calibrate_outer_inversion(data, inv_targets, targets[setdiff(names(targets), drop)], res$par,
+                                      fixed_lambda = res$par[['lambda']])
+      e2 <- c(unlist(r2$elasticities[names(targets)]))
+      pairs[[paste('free', drop)]] <- c(r2$par, e2, err_two = r2$err)
+      cat(sprintf('  two targets exact (%s free): beta %.5g rho %.5f lambda %.4f | (a) %.4f (b) %.4f (c) %.4f\n',
+                  drop, r2$par[['beta']], r2$par[['rho']], r2$par[['lambda']], e2[1], e2[2], e2[3]))
+      rm(r2)
+    }
+  }
+
   # (a), (b), (c) against beta at the solution's rho and lambda, and at
   # lambda = 1
   p <- res$par
@@ -291,7 +307,7 @@ if (grepl('^(inv|all)', stage)) {
                 center_hours = res$elasticities$center_hours, targets = targets, err = res$err,
                 rel_miss = (got - targets) / targets, binding = res$binding, method = res$method,
                 trace = res$trace, minutes = minutes, at_production_par = at_prod,
-                first_order_b = fo_b, beta_grid = grid, floored = floored,
+                first_order_b = fo_b, two_target_solutions = pairs, beta_grid = grid, floored = floored,
                 exactness = fit$exactness, floor = fit$floor,
                 money_off_model = s0[c('uncertainty', 'employment', 'cost_gap', 'emp_ll',
                                        'p_obs_below_0.01', 'care_tv', 'care_ll', 'by_income')],

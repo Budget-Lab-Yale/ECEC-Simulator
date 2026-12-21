@@ -254,45 +254,52 @@ predict_calibration_inversion <- function(fit, data, NI = NULL) {
 
 
 
-calibrate_outer_inversion <- function(data, inv_targets, targets, start, max_iter = 12,
+calibrate_outer_inversion <- function(data, inv_targets, targets, start, max_iter = 25,
                                       max_evals = 150, tol = 1e-10, floor = CALIB_INVERSION_FLOOR,
                                       bounds = list(rho = c(0, 0.5), lambda = c(0.05, 1)),
-                                      bound_tol = 1e-3) {
+                                      bound_tol = 1e-3, fixed_lambda = NULL) {
 
   #----------------------------------------------------------------------------
   # Finds (beta, rho, lambda) at which the inverted model hits the three
   # elasticity targets. Nothing is fit inside the loop: the baseline
   # probabilities are the inversion targets at every candidate. Three
-  # equations in three unknowns: Newton steps with a finite-difference
+  # equations in three unknowns (fewer with fixed_lambda or a subset of the
+  # targets): Gauss-Newton steps with a finite-difference
   # Jacobian on the unconstrained scale of calibrate_outer() (log beta, rho
-  # in (0, 0.5), lambda in (0.05, 1)), step halving, then Nelder-Mead from
-  # the best point if the error is still above tol.
+  # in (0, 0.5), lambda in (0.05, 1)), damped (Levenberg-Marquardt) so the
+  # search ends at the least-squares point when a bound binds.
   #
   # Params:
   #   - data (list): inner-loop data (with the outer-loop extras)
   #   - inv_targets (list): target probabilities by type
   #       (invert_calibration_alphas())
   #   - targets (num vec): named elasticity targets (calib_elasticities()
-  #       names)
+  #       names); any subset of the three
   #   - start (num vec): named beta, rho, lambda
-  #   - max_iter (int): Newton iterations
+  #   - max_iter (int): Gauss-Newton iterations
   #   - max_evals (int): cap on elasticity evaluations in total
   #   - tol (dbl): stop once the sum of squared relative misses is below this
   #   - floor (dbl): probability floor of the inversion
   #   - bounds (list): rho and lambda ranges (open intervals of the search)
   #   - bound_tol (dbl): a parameter within this distance of a bound is
   #       reported as binding
+  #   - fixed_lambda (dbl): hold lambda at this value and search beta and rho
+  #       only (NULL = search lambda too)
   #
   # Returns: (list) par, fit (inversion at par), elasticities, err, binding
   #   (chr vec), trace (df), method (chr: how the search ended)
   #----------------------------------------------------------------------------
 
   rl <- bounds$rho; ll <- bounds$lambda
+  if (!is.null(fixed_lambda)) start[['lambda']] <- fixed_lambda
   to_par <- function(x) c(beta = exp(x[[1]]), rho = rl[1] + diff(rl) * plogis(x[[2]]),
-                          lambda = ll[1] + diff(ll) * plogis(x[[3]]))
+                          lambda = if (is.null(fixed_lambda)) ll[1] + diff(ll) * plogis(x[[3]]) else fixed_lambda)
   clip <- function(p, lo, hi) pmin(pmax(p, lo + 1e-6 * (hi - lo)), hi - 1e-6 * (hi - lo))
-  from_par <- function(p) c(log(p[['beta']]), qlogis((clip(p[['rho']], rl[1], rl[2]) - rl[1]) / diff(rl)),
-                            qlogis((clip(p[['lambda']], ll[1], ll[2]) - ll[1]) / diff(ll)))
+  from_par <- function(p) {
+    x <- c(log(p[['beta']]), qlogis((clip(p[['rho']], rl[1], rl[2]) - rl[1]) / diff(rl)))
+    if (is.null(fixed_lambda)) x <- c(x, qlogis((clip(p[['lambda']], ll[1], ll[2]) - ll[1]) / diff(ll)))
+    x
+  }
   trace <- list()
   best <- list(err = Inf, x = from_par(start))
   resid <- function(x) {
@@ -312,31 +319,42 @@ calibrate_outer_inversion <- function(data, inv_targets, targets, start, max_ite
     r
   }
 
-  method <- 'newton'
+  # Damped Gauss-Newton (Levenberg-Marquardt): the damping keeps the step
+  # well defined when a parameter sits at a bound and its column of the
+  # Jacobian vanishes (the three targets are then not jointly reachable and
+  # the search ends at the least-squares point)
+  method <- 'gauss-newton'
   tryCatch({
     x <- from_par(start)
     r <- resid(x)
+    mu <- 1e-3
     for (it in seq_len(max_iter)) {
       if (sum(r^2) < tol) break
       h <- 0.02
-      J <- sapply(1:3, function(j) { xx <- x; xx[j] <- xx[j] + h; (resid(xx) - r) / h })
-      step <- tryCatch(-solve(J, r), error = function(e) NULL)
-      if (is.null(step) || any(!is.finite(step))) { method <- 'newton failed (singular Jacobian)'; break }
-      # Keep steps inside the region where the transforms are well behaved
-      step <- step * min(1, 3 / max(abs(step)))
+      J <- sapply(seq_along(x), function(j) { xx <- x; xx[j] <- xx[j] + h; (resid(xx) - r) / h })
+      J <- matrix(J, nrow = length(r))
+      if (any(!is.finite(J))) { method <- 'gauss-newton failed (non-finite Jacobian)'; break }
+      JtJ <- crossprod(J); g <- drop(crossprod(J, r))
       improved <- FALSE
-      for (k in 0:5) {
-        xn <- pmin(pmax(x + step / 2^k, c(-Inf, -12, -12)), c(Inf, 12, 12))
-        rn <- resid(xn)
-        if (all(is.finite(rn)) && sum(rn^2) < sum(r^2)) { x <- xn; r <- rn; improved <- TRUE; break }
+      for (k in 1:8) {
+        step <- tryCatch(-solve(JtJ + mu * diag(pmax(diag(JtJ), 1e-8), length(x)), g),
+                         error = function(e) NULL)
+        if (!is.null(step) && all(is.finite(step))) {
+          # Keep steps inside the region where the transforms are well behaved
+          step <- step * min(1, 3 / max(abs(step)))
+          xn <- pmin(pmax(x + step, c(-Inf, -14, -14)[seq_along(x)]), c(Inf, 14, 14)[seq_along(x)])
+          rn <- resid(xn)
+          if (all(is.finite(rn)) && sum(rn^2) < sum(r^2)) {
+            gain <- 1 - sum(rn^2) / sum(r^2)
+            x <- xn; r <- rn; improved <- TRUE
+            mu <- max(mu / 10, 1e-9)
+            break
+          }
+        }
+        mu <- mu * 10
       }
-      if (!improved) { method <- 'newton stalled'; break }
-    }
-    if (best$err >= tol) {
-      cat('Inversion outer loop: Nelder-Mead from the best point (err', signif(best$err, 3), ')\n')
-      method <- paste(method, '+ nelder-mead')
-      optim(best$x, function(x) { e <- sum(resid(x)^2); if (is.finite(e)) e else 1e6 },
-            method = 'Nelder-Mead', control = list(maxit = 10 * max_evals, abstol = tol, reltol = 1e-10))
+      if (!improved) { method <- 'gauss-newton (no further descent)'; break }
+      if (gain < 1e-6) { method <- 'gauss-newton (converged to a least-squares point)'; break }
     }
   }, calib_outer_stop = function(e) {
     cat('Inversion outer loop: stopped,', conditionMessage(e), '\n')
@@ -350,8 +368,8 @@ calibrate_outer_inversion <- function(data, inv_targets, targets, start, max_ite
   binding <- c(
     if (par[['rho']] <= rl[1] + bound_tol) 'rho at lower bound',
     if (par[['rho']] >= rl[2] - bound_tol) 'rho at upper bound',
-    if (par[['lambda']] <= ll[1] + bound_tol) 'lambda at lower bound',
-    if (par[['lambda']] >= ll[2] - bound_tol) 'lambda at upper bound'
+    if (is.null(fixed_lambda) && par[['lambda']] <= ll[1] + bound_tol) 'lambda at lower bound',
+    if (is.null(fixed_lambda) && par[['lambda']] >= ll[2] - bound_tol) 'lambda at upper bound'
   )
   list(par = par, fit = fit, elasticities = el, err = sum(((got - targets) / targets)^2),
        binding = binding %||% character(0), trace = as_tibble(do.call(rbind, trace)), method = method)
