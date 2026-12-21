@@ -26,6 +26,10 @@
 # Reference: S.1354 / H.R.2976 (118th Congress)
 #            Child Care for Working Families Act of 2023
 #            Lead sponsors: Sen. Murray (D-WA), Sen. Kaine (D-VA)
+#
+# Per-child subsidies: the copay is a family amount. It is allocated between
+# a pair's two children by their shares of subsidizable (paid market) cost,
+# so each child's subsidy is the family subsidy times that share.
 #------------------------------------------------------------------------------
 
 
@@ -59,7 +63,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   #   - child2_cost_matrix (matrix): n_units x n_choices child 2 care costs
   #
   # Returns:
-  #   matrix (n_units x n_choices) of subsidy amounts
+  #   list(child1, child2): n_units x n_choices subsidy amounts by child
+  #   (child2 NULL for one-child units); see the end of the function for how
+  #   the family copay is allocated between the children
   #----------------------------------------------------------------------------
 
   # Policy parameters from Murray-Kaine bill (S.1354, 118th Congress)
@@ -117,14 +123,17 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
     )
   }
 
-  # Build the matrix of subsidizable care costs (n_units x n_choices).
-  # Only paid market care (sectors 2-4) counts; unpaid and Other Paid stay 0.
-  sub_cost <- matrix(0, nrow = n_units, ncol = n_choices)
+  # Subsidizable care cost by child (n_units x n_choices). Only paid market
+  # care (sectors 2-4) counts; unpaid and Other Paid stay 0.
+  sub_cost1 <- matrix(0, nrow = n_units, ncol = n_choices)
   c1_paid <- is_paid_care(catalog$child1_market_sector_id)
-  sub_cost[, c1_paid] <- child1_cost_matrix[, c1_paid]
+  sub_cost1[, c1_paid] <- child1_cost_matrix[, c1_paid]
+  sub_cost <- sub_cost1
   if (n_children == 2) {
+    sub_cost2 <- matrix(0, nrow = n_units, ncol = n_choices)
     c2_paid <- is_paid_care(catalog$child2_market_sector_id)
-    sub_cost[, c2_paid] <- sub_cost[, c2_paid] + child2_cost_matrix[, c2_paid]
+    sub_cost2[, c2_paid] <- child2_cost_matrix[, c2_paid]
+    sub_cost <- sub_cost1 + sub_cost2
   }
 
   # Fill in subsidies for eligible working families ('pt' and 'ft' only;
@@ -141,5 +150,13 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
     subsidy_matrix[elig, cols] <- pmax(0, cost - pmin(cost, cap))
   }
 
-  return(subsidy_matrix)
+  # Subsidy by child. The copay cap is a family amount; the family's copay
+  # min(cost, cap) is allocated between the children by their shares of
+  # subsidizable cost, so each child's subsidy is the family subsidy times
+  # its share (a child in unpaid or Other Paid care gets none). The two
+  # children's subsidies add up to the family subsidy exactly.
+  if (n_children == 1) {
+    return(list(child1 = subsidy_matrix, child2 = NULL))
+  }
+  split_subsidy_by_cost(subsidy_matrix, sub_cost1, sub_cost2)
 }

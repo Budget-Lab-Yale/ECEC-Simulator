@@ -30,8 +30,10 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
   #   - fixed (list or NULL): prepare_policy_fixed_cache() for exactly these
   #       rows, in this order, and these policies; NULL to build it here
   #
-  # Returns: (list) base; matrices subsidy_matrix, taxes_matrix, cdctc_matrix,
-  #   ctc_matrix, transfer_matrix, Y_matrix, C_matrix, net_income_matrix
+  # Returns: (list) base; matrices subsidy_matrix (pair total),
+  #   subsidy_child1_matrix and subsidy_child2_matrix (by child; child 2 NULL
+  #   for one-child units), taxes_matrix, cdctc_matrix, ctc_matrix,
+  #   transfer_matrix, Y_matrix, C_matrix, net_income_matrix
   #----------------------------------------------------------------------------
 
   if (is.null(fixed)) {
@@ -62,8 +64,9 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
 
   # Demand policies test income on AGI -- legal concept, used by stylized
   # Murray-Kaine, BBBA (Harris, 2026-12-10; MAGI test of 2026-12-04
-  # reverted). Utility income stays MAGI
-  subsidy_matrix <- policies$demand(
+  # reverted). Utility income stays MAGI. Policies return the subsidy by
+  # child (list(child1, child2)) or, the older interface, the pair total
+  demand_out <- policies$demand(
     parent_units_df = parent_units_df,
     catalog = catalog,
     P = P,
@@ -74,8 +77,10 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     child1_cost_matrix = base$child1_cost_matrix,
     child2_cost_matrix = base$child2_cost_matrix
   )
+  subsidy <- demand_subsidy_by_child(demand_out, base, n_children)
+  subsidy_matrix <- subsidy$total
 
-  tax <- compute_tax_matrices(base, subsidy_matrix, policies$cdctc, pre_care, fixed$tax_slots)
+  tax <- compute_tax_matrices(base, subsidy, policies$cdctc, pre_care, fixed$tax_slots)
 
   # Choice-dependent cash transfers (do not depend on prices)
   transfer_matrix <- fixed$transfer_matrix
@@ -87,6 +92,10 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
   n_units <- nrow(parent_units_df)
   n_choices <- nrow(catalog)
   stopifnot(identical(dim(subsidy_matrix), c(n_units, n_choices)))
+  if (n_children == 2) {
+    stopifnot(identical(dim(subsidy$child1), c(n_units, n_choices)),
+              identical(dim(subsidy$child2), c(n_units, n_choices)))
+  }
   stopifnot(identical(dim(transfer_matrix), c(n_units, n_choices)))
 
   # If a policy is active (non-zero subsidies exist), they should vary across
@@ -107,6 +116,8 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
   list(
     base = base,
     subsidy_matrix = subsidy_matrix,
+    subsidy_child1_matrix = subsidy$child1,
+    subsidy_child2_matrix = subsidy$child2,
     taxes_matrix = tax$taxes_matrix,
     cdctc_matrix = tax$cdctc_matrix,
     ctc_matrix = tax$ctc_matrix,
@@ -119,20 +130,105 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
 
 
 
+demand_subsidy_by_child <- function(demand_out, base, n_children) {
+
+  #----------------------------------------------------------------------------
+  # Reads a demand policy's output into the pair total and the subsidy by
+  # child. Two forms are accepted:
+  #   - list(child1 = , child2 = ): the subsidy of each child (child2 NULL or
+  #     zero for one-child units). The total is child1 + child2. All policies
+  #     in config/policy_demand/ return this form.
+  #   - a matrix: the pair total (the interface before Dec 2026). It is split
+  #     between the children by their shares of gross cost, which is right
+  #     only for subsidies proportional to cost; a note says so once per
+  #     session.
+  #
+  # Params:
+  #   - demand_out (list or matrix): do_demand_policy() output
+  #   - base (list): compute_base_matrices() (child1/child2_cost_matrix)
+  #   - n_children (int): 1 or 2
+  #
+  # Returns: (list) total, child1, child2 -- n_units x n_choices matrices
+  #   (child2 NULL for one-child units)
+  #----------------------------------------------------------------------------
+
+  if (is.list(demand_out) && !is.data.frame(demand_out)) {
+    if (!('child1' %in% names(demand_out)) || !is.matrix(demand_out$child1)) {
+      stop('do_demand_policy() returned a list without a child1 matrix. Return ',
+           'list(child1 = , child2 = ) (subsidy by child) or one matrix (pair total).')
+    }
+    child1 <- demand_out$child1
+    child2 <- demand_out$child2
+    if (n_children == 1) {
+      if (!is.null(child2) && any(child2 != 0)) {
+        stop('do_demand_policy() returned a non-zero child2 subsidy for one-child units.')
+      }
+      return(list(total = child1, child1 = child1, child2 = NULL))
+    }
+    if (!is.matrix(child2) || !identical(dim(child2), dim(child1))) {
+      stop('do_demand_policy() returned no child2 matrix (or one of another size) for ',
+           'two-child units. Return list(child1 = , child2 = ) with both n_units x n_choices.')
+    }
+    return(list(total = child1 + child2, child1 = child1, child2 = child2))
+  }
+
+  if (!is.matrix(demand_out)) {
+    stop('do_demand_policy() must return list(child1 = , child2 = ) or a matrix, not a ',
+         class(demand_out)[1], '.')
+  }
+
+  # Pair total only: split by gross-cost share (approach A)
+  if (n_children == 1) {
+    return(list(total = demand_out, child1 = demand_out, child2 = NULL))
+  }
+  if (!isTRUE(.demand_subsidy_notes$matrix_shown)) {
+    cat('Note: the demand policy returns only the pair-total subsidy; it is split between',
+        'the two children by their shares of gross cost. Return list(child1 = , child2 = )',
+        'for subsidies that differ by child (age, sector).\n')
+    .demand_subsidy_notes$matrix_shown <- TRUE
+  }
+  by_child <- split_subsidy_by_cost(demand_out, base$child1_cost_matrix, base$child2_cost_matrix)
+  list(total = demand_out, child1 = by_child$child1, child2 = by_child$child2)
+}
+
+
+
+# Session flags for one-time notes in demand_subsidy_by_child()
+.demand_subsidy_notes <- new.env()
+
+
+
 child_oop_matrices <- function(pc, n_children) {
 
   #----------------------------------------------------------------------------
   # Splits each choice's out-of-pocket care cost (C = gross - subsidy -
-  # CDCTC, per pseudofamily) between the two children by their shares of
-  # gross cost, the rule compute_tax_matrices() uses to split expenses
-  # between returns. Exact when subsidies are zero or proportional to cost
-  # (so in calibration, where baseline demand subsidies are zero); an
-  # approximation for subsidies that differ by child (post-2024 list 5.3).
+  # CDCTC, per pseudofamily) between the two children (approach B, Dec
+  # 2026): child k pays its gross cost, less its own demand subsidy, less
+  # its part of the child care credit. The credit is split by each child's
+  # share of net-of-subsidy expenses n_k = max(gross_k - subsidy_k, 0), the
+  # expenses the credit is computed on, so
+  #
+  #   OOP_k = n_k / (n_1 + n_2) * C = gross_k - subsidy_k - n_k / (n_1 + n_2) * CDCTC
+  #
+  # whenever no child's subsidy exceeds its cost (true of every policy in
+  # config/policy_demand/). With zero subsidies (calibration) n_k = gross_k
+  # and this is bit for bit the earlier gross-cost-share split (approach A).
   # Used for the budget term of 3+ child families and the center-only price
   # perturbation of the calibration (calibration redesign memo, 2.7).
   #
+  # Known limitations:
+  #   - The credit is split at the pair level by expense shares. A pair whose
+  #     children are claimed on two returns with different credit rates (or
+  #     one child on no return) gets the pair's credit split by expenses,
+  #     not each return's credit assigned to its own child.
+  #   - Credits of 3+ child families are computed per pair of children (each
+  #     pair row's own returns and expenses), as everywhere in the model.
+  #   - Family-level copays are allocated between children by the demand
+  #     policy (see each file in config/policy_demand/).
+  #
   # Params:
-  #   - pc (list): compute_policy_components() output
+  #   - pc (list): compute_policy_components() output (C_matrix, base child
+  #       costs, subsidy_child1/2_matrix; missing subsidies count as zero)
   #   - n_children (int): Number of children (1 or 2)
   #
   # Returns: (list) child1, child2 -- n_units x n_choices out-of-pocket cost
@@ -143,12 +239,16 @@ child_oop_matrices <- function(pc, n_children) {
   if (n_children == 1) {
     return(list(child1 = C, child2 = NULL))
   }
-  g1 <- pc$base$child1_cost_matrix
-  g2 <- pc$base$child2_cost_matrix
-  g  <- g1 + g2
 
-  # Share of child 1; 1/2 when neither child has a gross cost
-  s1 <- ifelse(g > 0, g1 / pmax(g, 1e-9), 0.5)
+  # Each child's net-of-subsidy expenses
+  n1 <- pc$base$child1_cost_matrix
+  n2 <- pc$base$child2_cost_matrix
+  if (!is.null(pc$subsidy_child1_matrix)) n1 <- pmax(n1 - pc$subsidy_child1_matrix, 0)
+  if (!is.null(pc$subsidy_child2_matrix)) n2 <- pmax(n2 - pc$subsidy_child2_matrix, 0)
+  n <- n1 + n2
+
+  # Share of child 1; 1/2 when neither child has expenses left
+  s1 <- ifelse(n > 0, n1 / pmax(n, 1e-9), 0.5)
   list(child1 = s1 * C, child2 = (1 - s1) * C)
 }
 
@@ -371,7 +471,7 @@ prepare_tax_slots <- function(parent_units_df, catalog, n_children, pre_care) {
 
 
 
-compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, tax_slots) {
+compute_tax_matrices <- function(base, subsidy, policy_cdctc, pre_care, tax_slots) {
 
   #----------------------------------------------------------------------------
   # Taxes, child care credit, child tax credit under every choice. Works on
@@ -385,9 +485,15 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
   # stack_credits()'s exact subtraction order) and only re-run stack_credits()
   # for returns where liability is tight; everyone else keeps pre_care taxes/CTC.
   #
+  # A return that claims one of a unit's two children counts that child's
+  # share of the pair's net-of-subsidy expenses, the share computed from
+  # each child's own cost less its own subsidy (approach B). With zero
+  # subsidies this is the child's share of gross cost, as before.
+  #
   # Params:
   #   - base (list): compute_base_matrices()
-  #   - subsidy_matrix (matrix): n_units x n_choices care subsidies
+  #   - subsidy (list): demand_subsidy_by_child() -- total, child1, child2
+  #       (n_units x n_choices care subsidies)
   #   - policy_cdctc (fn): Child care credit (load_scenario_policies()$cdctc)
   #   - pre_care (list): compute_pre_care_taxes()
   #   - tax_slots (list): prepare_tax_slots() for the same parent units
@@ -399,6 +505,7 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
   ctc_matrix   <- pre_care$ctc_matrix
   cdctc_matrix <- matrix(0, nrow = nrow(taxes_matrix), ncol = ncol(taxes_matrix))
   gross        <- base$gross_ecec_cost_matrix
+  subsidy_matrix <- subsidy$total
 
   # Care cost net of subsidy, floored at 0 (skip subtraction when subsidies are all 0)
   no_subsidy <- length(subsidy_matrix) > 0 && isTRUE(all(range(subsidy_matrix) == 0))
@@ -416,13 +523,20 @@ compute_tax_matrices <- function(base, subsidy_matrix, policy_cdctc, pre_care, t
 
     expenses <- net_cost[rows, cols, drop = FALSE]
 
-    # Return claims one of unit's two children: that child's share of cost
+    # Return claims one of unit's two children: that child's share of the
+    # net-of-subsidy expenses (gross cost share when there are no subsidies)
     for (k in seq_along(ts$parts)) {
       part <- ts$parts[[k]]
       if (is.null(part)) next
-      child_cost <- if (k == 1) base$child1_cost_matrix else base$child2_cost_matrix
-      total <- gross[rows[part], cols, drop = FALSE]
-      share <- child_cost[rows[part], cols, drop = FALSE] / pmax(total, 1e-9)
+      r <- rows[part]
+      if (no_subsidy) {
+        child_cost <- if (k == 1) base$child1_cost_matrix else base$child2_cost_matrix
+        share <- child_cost[r, cols, drop = FALSE] / pmax(gross[r, cols, drop = FALSE], 1e-9)
+      } else {
+        n1 <- pmax(base$child1_cost_matrix[r, cols, drop = FALSE] - subsidy$child1[r, cols, drop = FALSE], 0)
+        n2 <- pmax(base$child2_cost_matrix[r, cols, drop = FALSE] - subsidy$child2[r, cols, drop = FALSE], 0)
+        share <- (if (k == 1) n1 else n2) / pmax(n1 + n2, 1e-9)
+      }
       expenses[part, ] <- expenses[part, , drop = FALSE] * share
     }
 
