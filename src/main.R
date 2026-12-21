@@ -397,6 +397,9 @@ if (!is.null(slurm_phase) && slurm_phase == 'setup') {
     sim_ctx <- run_simulation_year(sim_ctx, year)
   }
 
+  # The equilibrium solver's worker processes are not needed past the solves
+  stop_solver_cluster()
+
   # 4a. Write summary files, deltas, and Excel reports
   finalize_simulation(sim_ctx)
 

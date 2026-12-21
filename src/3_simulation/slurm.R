@@ -173,6 +173,9 @@ slurm_run_year <- function(scratch_dir, year_index) {
   # Run the year
   result <- run_year_standalone(year, parallel_ctx, scratch_dir)
 
+  # The equilibrium solver's worker processes are not needed past the solves
+  stop_solver_cluster()
+
   # Save year result uncompressed to scratch (read once by finalize)
   result_path <- file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
   saveRDS(result, result_path, compress = FALSE)
