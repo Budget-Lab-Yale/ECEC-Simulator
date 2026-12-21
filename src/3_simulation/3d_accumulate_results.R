@@ -56,6 +56,31 @@ get_pair_factor <- function(df) {
 
 
 
+pair_adjusted_change <- function(d_net_income, d_net_care_cost, extra_cost_factor) {
+
+  #----------------------------------------------------------------------------
+  # Net income change of a pair row, scaled so that averaging a family's
+  # choose(m,2) pair rows with family weights W / choose(m,2) gives the
+  # family's change in income less the care costs of ALL its children. A pair
+  # row's net income nets out only its own pair's cost, and each child sits in
+  # m - 1 pairs, so the plain average counts 2/m of the family's cost change;
+  # scaling the row's cost change by m/2 (pair_factor) restores it:
+  #   dNI_pair - (m/2 - 1) dC_pair = dY - (m/2) dC_pair.
+  #
+  # Params:
+  #   - d_net_income (num vec): change in the row's net income (Y - C_pair)
+  #   - d_net_care_cost (num vec): change in the row's net care cost C_pair
+  #   - extra_cost_factor (num vec): pair_factor - 1 (0 for families with at
+  #       most two under-5 children)
+  #
+  # Returns: (num vec) adjusted change
+  #----------------------------------------------------------------------------
+
+  d_net_income - extra_cost_factor * d_net_care_cost
+}
+
+
+
 validate_cols <- function(df, cols, context) {
 
   #----------------------------------------------------------------------------
@@ -1502,15 +1527,15 @@ aggregate_year_distributional_impact <- function(baseline_result, policy_result,
             g = extra_cost_factor,
             baseline_expected_net_income = baseline_net_income - g * baseline_net_ecec_cost,
 
-            total_net_income_change = (policy_net_income - baseline_net_income)
-                                    - g * (policy_net_ecec_cost - baseline_net_ecec_cost),
-            mechanical_effect = (mechanical_ni - baseline_net_income)
-                              - g * (mechanical_net_ecec_cost - baseline_net_ecec_cost),
+            total_net_income_change = pair_adjusted_change(policy_net_income - baseline_net_income,
+                                                           policy_net_ecec_cost - baseline_net_ecec_cost, g),
+            mechanical_effect = pair_adjusted_change(mechanical_ni - baseline_net_income,
+                                                     mechanical_net_ecec_cost - baseline_net_ecec_cost, g),
 
-            welfare_effect = 0.5 * ((welfare_ni_at_k0 - baseline_net_income)
-                                    - g * (welfare_net_ecec_cost_k0 - baseline_net_ecec_cost))
-                           + 0.5 * ((policy_net_income - baseline_ni_at_k1)
-                                    - g * (policy_net_ecec_cost - baseline_net_ecec_cost_k1)),
+            welfare_effect = 0.5 * pair_adjusted_change(welfare_ni_at_k0 - baseline_net_income,
+                                                        welfare_net_ecec_cost_k0 - baseline_net_ecec_cost, g)
+                           + 0.5 * pair_adjusted_change(policy_net_income - baseline_ni_at_k1,
+                                                        policy_net_ecec_cost - baseline_net_ecec_cost_k1, g),
 
             baseline_ecec_burden_level = if_else(baseline_agi > 0, (1 + g) * pmax(baseline_net_ecec_cost, 0) / baseline_agi, NA_real_),
             mechanical_ecec_burden_level = if_else(baseline_agi > 0, (1 + g) * pmax(mechanical_net_ecec_cost, 0) / baseline_agi, NA_real_),
