@@ -43,6 +43,43 @@ make_synthetic_acs <- function() {
 
 
 
+test_that('family structure features equal a grouped computation (families of 1 to 5 under-5s)', {
+  set.seed(8)
+  n_fam <- 400
+  fams <- tibble(hh_id = sample(1:250, n_fam, replace = TRUE)) %>%
+    group_by(hh_id) %>% mutate(parent_unit_id = as.character(row_number())) %>% ungroup() %>%
+    mutate(m = sample(1:5, n(), replace = TRUE, prob = c(0.5, 0.3, 0.12, 0.06, 0.02)))
+  children <- fams[rep(seq_len(n_fam), fams$m), c('hh_id', 'parent_unit_id')] %>%
+    group_by(hh_id) %>% mutate(child_id = row_number() + 2) %>% ungroup() %>%
+    mutate(child_weight = 100, age = sample(0:4, n(), replace = TRUE), male = sample(0:1, n(), replace = TRUE))
+  children <- children[sample(nrow(children)), ]
+  parent_units <- fams %>%
+    transmute(hh_id, parent_unit_id, hhm_id1 = 1, hhm_id2 = NA, male1 = 0, male2 = NA,
+              age1 = 30, age2 = NA, hours1 = 40, hours2 = NA)
+  households <- tibble(hh_id = unique(fams$hh_id), income = 50000, n_members = 4, region = 1)
+  cf <- build_ecec_features(children, parent_units, households, income_pctiles = seq(1000, 99000, 1000),
+                            source_label = 'test', is_nsece = FALSE)
+
+  # The grouped computation this replaced, on the same rows
+  ref <- cf %>%
+    select(hh_id, parent_unit_id, child_id, age) %>%
+    arrange(hh_id, parent_unit_id, age, child_id) %>%
+    group_by(hh_id, parent_unit_id) %>%
+    mutate(
+      m = n(), child_rank = row_number(),
+      sib_age_min = case_when(m == 1 ~ PLACEHOLDER_SIB_AGE, child_rank == 1 ~ as.numeric(nth(age, 2)),
+                              TRUE ~ as.numeric(first(age))),
+      sib_age_max = case_when(m == 1 ~ PLACEHOLDER_SIB_AGE, child_rank == m ~ as.numeric(nth(age, -2)),
+                              TRUE ~ as.numeric(last(age)))
+    ) %>%
+    ungroup()
+  got <- cf %>% arrange(hh_id, parent_unit_id, age, child_id)
+  expect_equal(nrow(cf), nrow(children))
+  for (col in c('m', 'child_rank', 'sib_age_min', 'sib_age_max')) expect_identical(got[[col]], ref[[col]])
+})
+
+
+
 test_that('feature placeholders and caregiver features are set correctly', {
   d <- make_synthetic_acs()
   cf <- build_ecec_features(d$children, d$parent_units, d$households, income_pctiles = seq(1000, 99000, 1000),
