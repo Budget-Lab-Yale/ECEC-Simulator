@@ -266,6 +266,15 @@ solver_parallel_setup <- function(cl, parent_units_list, alpha_full_list, n_chil
   n_workers <- length(cl)
   types <- names(alpha_full_list)
 
+  # The check get_total_demand() makes on every evaluation, once here
+  for (pu_name in types) {
+    for (k in seq_len(n_children_by_type[[pu_name]])) {
+      if (any(!is.finite(parent_units_list[[pu_name]][[paste0('child_weight.', k)]]))) {
+        stop('get_total_demand: non-finite child_weight.', k, ' encountered (', pu_name, ').')
+      }
+    }
+  }
+
   # Only what the budgets need: beta, rho and the model by type, the Other
   # Paid price. The per-row preferences travel with the rows
   light_params <- lapply(demand_params[types], function(tp) tp[intersect(names(tp), c('model', 'beta', 'rho', 'lambda'))])
