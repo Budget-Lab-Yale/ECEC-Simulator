@@ -290,6 +290,17 @@ if (grepl('^lambda', stage)) {
   data <- apply_budget_term(data, budget_term_B(data, expected_child_oop(data, Q)))
   rm(Q)
   p <- readRDS(file.path(out_dir, paste0('inv_', variant, '.rds')))$par
+
+  # Baseline levels of the inverted model on the calibration data: the
+  # outer loop's aggregates, and care shares mixed over the employment
+  # probabilities against the labels (all children)
+  f <- invert_calibration_alphas(data, inv_targets, p[['beta']], p[['rho']], p[['lambda']])
+  levels <- calib_elasticities(f, data)$levels
+  mixed <- calib_inner_diagnostics(predict_calibration_inner(f, data), data)$care_mixed
+  print(levels)
+  print(mixed, digits = 4)
+  saveRDS(list(levels = levels, care_mixed = mixed), file.path(out_dir, paste0('baseline_levels_', variant, '.rds')))
+  rm(f)
   grid <- bind_rows(lapply(c(1, 0.95, 0.9, 0.8, 0.65, 0.5), function(lam) {
     f <- invert_calibration_alphas(data, inv_targets, p[['beta']], p[['rho']], lam)
     e <- el3(f, data, targets)
