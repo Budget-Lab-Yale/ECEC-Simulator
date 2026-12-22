@@ -32,6 +32,9 @@
 #                                  (with export_dir: also write the per-row
 #                                  demand inputs and demand_params yaml)
 #          all_A | all_B           both steps
+#          lambda_A | lambda_B | lambda_G
+#                                  after inv_<variant>: the elasticities at
+#                                  its beta and rho for lambda below 1
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -257,7 +260,7 @@ el3 <- function(fit, data, targets) {
 args <- commandArgs(trailingOnly = TRUE)
 stage <- args[1]; out_dir <- args[2]
 variant <- sub('.*_', '', stage)
-if (!grepl('^(targets|inv|all)_(A|B)$|^inv_G$', stage)) {
+if (!grepl('^(targets|inv|all)_(A|B)$|^(inv|lambda)_G$|^lambda_(A|B)$', stage)) {
   stop('Unknown stage ', stage, '. See the file header for the stages.')
 }
 targets <- build_redesign_targets()
@@ -276,6 +279,27 @@ if (grepl('^(targets|all)', stage)) {
   print(fit0$emp$cv)
   fit0$margins <- NULL
   saveRDS(fit0, fit_path)
+}
+
+#--- Elasticities against lambda at a finished inversion's beta and rho
+if (grepl('^lambda', stage)) {
+  fit0 <- readRDS(fit_path)
+  inv_targets <- calib_inversion_targets(fit0, data)
+  if (variant == 'G') inv_targets <- group_share_targets(inv_targets, data)
+  Q <- lapply(inv_targets, `[[`, 'q')
+  data <- apply_budget_term(data, budget_term_B(data, expected_child_oop(data, Q)))
+  rm(Q)
+  p <- readRDS(file.path(out_dir, paste0('inv_', variant, '.rds')))$par
+  grid <- bind_rows(lapply(c(1, 0.95, 0.9, 0.8, 0.65, 0.5), function(lam) {
+    f <- invert_calibration_alphas(data, inv_targets, p[['beta']], p[['rho']], lam)
+    e <- el3(f, data, targets)
+    cat(sprintf('  beta %.5g rho %.5f lambda %.2f | (a) %.4f (b) %.4f (c) %.4f\n', p[['beta']], p[['rho']],
+                lam, e[1], e[2], e[3]))
+    tibble(beta = p[['beta']], rho = p[['rho']], lambda = lam, !!!as.list(e))
+  }))
+  grid$b_over_a <- grid$employment_cost / grid$center_participation
+  saveRDS(grid, file.path(out_dir, paste0('lambda_grid_', variant, '.rds')))
+  print(as.data.frame(grid), digits = 4)
 }
 
 if (grepl('^(inv|all)', stage)) {
