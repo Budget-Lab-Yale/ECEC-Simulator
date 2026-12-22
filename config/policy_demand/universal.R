@@ -1,5 +1,5 @@
 #------------------------------------------------------------------------------
-# murray_kaine.R
+# universal.R
 #
 # Demand-side policy implementing the Child Care for Working Families Act
 # ("Murray-Kaine"), the flagship progressive-Democrat childcare proposal.
@@ -8,16 +8,17 @@
 #   - Universal eligibility: NO income cap (unlike BBBA/CCDBG)
 #   - Free care threshold: 75% of State Median Income (SMI)
 #   - Graduated copay structure:
-#     * 75-100% SMI: 2% of income
-#     * 100-125% SMI: 4% of income
-#     * 125-150% SMI: 7% of income
-#     * Above 150% SMI: 7% of income (capped maximum)
+#     * 75-100% SMI: 2% of AGI
+#     * 100-125% SMI: 4% of AGI
+#     * 125-150% SMI: 7% of AGI
+#     * Above 150% SMI: 7% of AGI (capped maximum)
 #   - Work requirement: All parents must be employed (primary caregiver working,
 #     and in two-parent families, secondary parent must also be working)
 #
 # Simplifications for this model:
-#   - Uses National Median Income (NMI) as proxy for SMI since model lacks
-#     state-level geographic variation
+#   - The income test is on AGI. "SMI" here is a national median: median AGI
+#     of 4-person filers (all returns, from the tax shells), scaled by family
+#     size (prepare_year_context()). The model has no state-level variation
 #   - Universal pre-K component not explicitly modeled (captured implicitly
 #     through sector composition)
 #   - "True cost of quality" provider payments handled separately via
@@ -44,10 +45,10 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   # The policy provides:
   #   - Free care for families at or below 75% of median income
   #   - Graduated copay structure for families above 75%:
-  #     * 75-100% SMI: 2% of income
-  #     * 100-125% SMI: 4% of income
-  #     * 125-150% SMI: 7% of income
-  #     * Above 150% SMI: 7% of income
+  #     * 75-100% SMI: 2% of AGI
+  #     * 100-125% SMI: 4% of AGI
+  #     * 125-150% SMI: 7% of AGI
+  #     * Above 150% SMI: 7% of AGI
   #   - NO upper income eligibility limit (universal affordability guarantee)
   #   - Work requirement: all parents must be employed (pt or ft)
   #
@@ -81,7 +82,7 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   COPAY_RATE_TIER_3   <- 0.07  # 7% for 125-150% SMI
   COPAY_RATE_MAX      <- 0.07  # 7% for >150% SMI
 
-  # Median income (SMI by family size, stored in parent_units_df)
+  # Median AGI by family size (stored in parent_units_df)
   median_income <- parent_units_df$median_income
 
   n_units <- nrow(parent_units_df)

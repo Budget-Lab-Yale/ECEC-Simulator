@@ -1,5 +1,5 @@
 #------------------------------------------------------------------------------
-# bbba.R
+# means_tested.R
 #
 # Demand-side policy implementing the Build Back Better Act (BBBA) childcare
 # and pre-K title as proposed in 2021.
@@ -8,17 +8,18 @@
 #   - Eligibility cap: 250% of State Median Income (SMI)
 #   - Free care threshold: 75% SMI
 #   - Graduated copay schedule:
-#       75-100% SMI:  2% of income
-#       100-125% SMI: 4% of income
-#       125-150% SMI: 7% of income
-#       150-250% SMI: 7% of income (capped)
+#       75-100% SMI:  2% of AGI
+#       100-125% SMI: 4% of AGI
+#       125-150% SMI: 7% of AGI
+#       150-250% SMI: 7% of AGI (capped)
 #   - Above 250% SMI: Not eligible
 #   - Work requirement: All parents must be employed (primary caregiver working,
 #     and in two-parent families, secondary parent must also be working)
 #
 # Simplifications for this model:
-#   - Uses National Median Income (NMI) as proxy for SMI since model lacks
-#     state-level geographic variation
+#   - The income test is on AGI. "SMI" here is a national median: median AGI
+#     of 4-person filers (all returns, from the tax shells), scaled by family
+#     size (prepare_year_context()). The model has no state-level variation
 #   - Universal pre-K component with wage parity not explicitly modeled
 #   - Mixed-delivery system abstracted via existing market sectors
 #
@@ -76,7 +77,7 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   COPAY_RATE_TIER_3      <- 0.07   # 7% copay for 125-150%
   COPAY_RATE_TIER_4      <- 0.07   # 7% copay for 150-250% (same rate, capped)
 
-  # Median income (SMI by family size, stored in parent_units_df)
+  # Median AGI by family size (stored in parent_units_df)
   median_income <- parent_units_df$median_income
 
   n_units <- nrow(parent_units_df)
