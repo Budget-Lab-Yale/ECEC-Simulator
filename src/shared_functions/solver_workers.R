@@ -76,6 +76,19 @@ get_solver_cluster <- function(n_workers = solver_default_workers()) {
   }
   stop_solver_cluster()
 
+  # Starting a cluster draws a random port number. Put the random number
+  # stream back afterwards, so a run's draws cannot depend on whether (or
+  # when) workers were started
+  had_seed <- exists('.Random.seed', envir = globalenv())
+  old_seed <- if (had_seed) get('.Random.seed', envir = globalenv())
+  on.exit({
+    if (had_seed) {
+      assign('.Random.seed', old_seed, envir = globalenv())
+    } else if (exists('.Random.seed', envir = globalenv())) {
+      rm('.Random.seed', envir = globalenv())
+    }
+  }, add = TRUE)
+
   cl <- tryCatch({
     # One thread per worker: the allocation's CPUs are shared between workers
     old_env <- Sys.getenv(c('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'), unset = NA)

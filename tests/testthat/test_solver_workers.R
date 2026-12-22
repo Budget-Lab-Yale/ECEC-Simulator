@@ -146,3 +146,18 @@ test_that('solver_default_workers: flag, then option, then SLURM allocation, the
   expect_identical(solver_default_workers(), 1L)
   expect_null(get_solver_cluster(1L))
 })
+
+
+
+test_that('starting (or failing to start) workers leaves the random number stream alone', {
+  set.seed(99)
+  expected <- runif(3)
+  set.seed(99)
+  # A cluster that cannot start: the pool falls back to NULL
+  local_mocked_bindings(makePSOCKcluster = function(...) { runif(5); stop('no sockets here') }, .package = 'parallel')
+  .solver_pool$failed <- NULL
+  expect_output(cl <- get_solver_cluster(2L), 'could not be started')
+  expect_null(cl)
+  expect_identical(runif(3), expected)
+  .solver_pool$failed <- NULL
+})
