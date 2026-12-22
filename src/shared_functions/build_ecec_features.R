@@ -149,29 +149,43 @@ build_ecec_features <- function(children, parent_units, households,
     semi_join(pu, by = c('hh_id', 'parent_unit_id'))
   n_no_unit <- n_before - nrow(u5) - n_caregiver_unit
 
-  # Family structure: count, within-unit rank, sibling ages (real family)
+  # Family structure: count, within-unit rank, sibling ages (real family).
+  # Rows are sorted by unit and age, so a family's children are consecutive:
+  # positions within the family give the same values as a grouped mutate
+  # (which took most of this function's time, one group per family)
+  # (a tibble from here on, as the grouped mutate returned: the callers index
+  # columns in ways a data.table input would not allow)
   u5 <- u5 %>%
     mutate(family_id = paste0(hh_id, '__', parent_unit_id)) %>%
     arrange(hh_id, parent_unit_id, age, child_id) %>%
-    group_by(family_id) %>%
+    as_tibble()
+  attr(u5, '.internal.selfref') <- NULL
+  family_start <- which(!duplicated(u5$family_id))
+  family_index <- cumsum(!duplicated(u5$family_id))
+  if (nrow(u5) > 0 && any(u5$family_id != u5$family_id[family_start][family_index])) {
+    stop('build_ecec_features: the children of a parent unit are not consecutive after sorting. ',
+         'Check hh_id and parent_unit_id.')
+  }
+  family_size  <- diff(c(family_start, nrow(u5) + 1L))
+  first_row    <- family_start[family_index]
+  u5 <- u5 %>%
     mutate(
-      m          = n(),
-      child_rank = row_number(),
+      m          = family_size[family_index],
+      child_rank = seq_len(n()) - first_row + 1L,
       # Ages are sorted within the unit, so the youngest OTHER sibling is the
       # second entry for the youngest child and the first entry otherwise
       # (and symmetrically for the oldest other sibling)
       sib_age_min = case_when(
         m == 1          ~ PLACEHOLDER_SIB_AGE,
-        child_rank == 1 ~ as.numeric(nth(age, 2)),
-        TRUE            ~ as.numeric(first(age))
+        child_rank == 1 ~ as.numeric(age[pmin(first_row + 1L, n())]),
+        TRUE            ~ as.numeric(age[first_row])
       ),
       sib_age_max = case_when(
         m == 1          ~ PLACEHOLDER_SIB_AGE,
-        child_rank == m ~ as.numeric(nth(age, -2)),
-        TRUE            ~ as.numeric(last(age))
+        child_rank == m ~ as.numeric(age[pmax(first_row + m - 2L, 1L)]),
+        TRUE            ~ as.numeric(age[first_row + m - 1L])
       )
     ) %>%
-    ungroup() %>%
     mutate(n_under5 = factor(if_else(m >= 3, '3+', as.character(m)), levels = ECEC_N_UNDER5_LEVELS))
 
   # Parent and household features

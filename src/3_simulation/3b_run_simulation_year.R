@@ -276,7 +276,10 @@ run_simulation_year <- function(sim_ctx, year) {
   )
   accumulate(baseline_id, baseline_year_summaries)
 
-  sim_ctx$baseline_results[[as.character(year)]] <- NULL
+  # Only this year's baseline is read (by its counterfactuals below). Earlier
+  # years' results, each with one row per household and draw, were kept in
+  # sim_ctx until the end of the run: about 3 GB per year at full sample
+  sim_ctx$baseline_results <- list()
   if (baseline_result$converged) {
     sim_ctx$baseline_results[[as.character(year)]] <- baseline_result
   }

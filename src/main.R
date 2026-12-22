@@ -54,6 +54,7 @@ if (interactive()) {
   n_draws_per_record       <- 1
   expected_only            <- F  # Skip choice draws; probability-linear outputs only
   seed_offset              <- 0
+  solver_workers           <- NULL  # Worker processes for the equilibrium solver (NULL = SLURM CPUs, else 1)
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
   calib_data_only          <- F  # Set to TRUE to save the calibration inner-loop data and stop
@@ -116,7 +117,10 @@ walk(
                         # Standalone scripts -- top-level code runs on source
                         '4_output/report_chart_data.R',
                         'misc/make_late_matrices.R',
-                        'misc/make_labor_cost_multipliers.R') &&
+                        'misc/make_labor_cost_multipliers.R',
+                        # Rebuilds and checks the F_K table by FFT (about 15 s);
+                        # runs read resources/gumbel_mean_cdf.csv instead
+                        'misc/make_gumbel_mean_cdf.R') &&
              !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
@@ -392,6 +396,9 @@ if (!is.null(slurm_phase) && slurm_phase == 'setup') {
   for (year in sim_ctx$years_to_run) {
     sim_ctx <- run_simulation_year(sim_ctx, year)
   }
+
+  # The equilibrium solver's worker processes are not needed past the solves
+  stop_solver_cluster()
 
   # 4a. Write summary files, deltas, and Excel reports
   finalize_simulation(sim_ctx)

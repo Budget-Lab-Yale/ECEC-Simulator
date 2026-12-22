@@ -89,19 +89,10 @@ initialize_simulation <- function() {
       cat('  SPM data loaded for poverty analysis\n')
     }
 
-    # Read enrollment tables (diagnostics/debugging only - skip during SLURM setup
-    # to reduce parallel_ctx.rds size)
-    if (is.null(slurm_phase) || slurm_phase != 'setup') {
-      enrollment_path <- file.path(base_path, paste0('acs_enrollment_', acs_base_year, '.csv'))
-      enrollment_joint_path <- file.path(base_path, paste0('acs_enrollment_joint_', acs_base_year, '.csv.gz'))
-
-      if (file.exists(enrollment_path)) {
-        sim_base_hh$enrollment <- tibble(fread(enrollment_path))
-      }
-      if (file.exists(enrollment_joint_path)) {
-        sim_base_hh$enrollment_joint <- tibble(fread(enrollment_joint_path))
-      }
-    }
+    # The enrollment tables (acs_enrollment_<year>.csv, acs_enrollment_joint_
+    # <year>.csv.gz) are not read: nothing in the simulation uses them
+    # (calibration reads its own copy), and the joint table alone took about
+    # 5 s to read and stayed in memory for the whole run
   }
 
 
@@ -326,8 +317,10 @@ initialize_simulation <- function() {
       }
     }
 
-    # Load other_paid_base_price from price models cache
+    # Load other_paid_base_price from price models cache (read once; the
+    # price wedge cache below uses the same models)
     price_models_path <- get_price_model_cache_path(nsece_year)
+    price_qrf_models <- NULL
     if (file.exists(price_models_path)) {
       price_qrf_models <- readRDS(price_models_path)
       base_demand_params$other_paid_base_price <- price_qrf_models$summary_stats$other_paid_base_price
@@ -363,7 +356,7 @@ initialize_simulation <- function() {
 
   # Load price models and compute price_wedge cache
   price_models <- {
-    price_qrf_models <- readRDS(get_price_model_cache_path(nsece_year))
+    if (is.null(price_qrf_models)) price_qrf_models <- readRDS(get_price_model_cache_path(nsece_year))
     list(price_qrf_models = price_qrf_models)
   }
 

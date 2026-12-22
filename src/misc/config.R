@@ -32,6 +32,7 @@ parse_args <- function() {
   n_draws_per_record      <- 10
   expected_only           <- FALSE # If TRUE, skip the choice draws; outputs linear in choice probabilities only
   seed_offset             <- 0
+  solver_workers          <- NULL  # Worker processes for the equilibrium solver (NULL = CPUs of the SLURM allocation)
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
   calib_data_only         <- FALSE # If TRUE, redesigned calibration saves its inner-loop data and stops
@@ -158,6 +159,11 @@ parse_args <- function() {
       i <- i + 1
     } else if (arg == '--seed' || arg == '-s') {
       seed_offset <- as.integer(consume_arg('--seed'))
+    } else if (arg == '--solver-workers') {
+      solver_workers <- as.integer(consume_arg('--solver-workers'))
+      if (is.na(solver_workers) || solver_workers < 1) {
+        stop('Error: --solver-workers must be a positive integer (1 = solve in the main process)')
+      }
       if (is.na(seed_offset)) {
         stop('Error: --seed must be an integer')
       }
@@ -266,6 +272,7 @@ parse_args <- function() {
     n_draws_per_record      = n_draws_per_record,
     expected_only           = expected_only,
     seed_offset             = seed_offset,
+    solver_workers          = solver_workers,
     setup_only              = setup_only,
     acs_only                = acs_only,
     calib_data_only         = calib_data_only,
@@ -352,6 +359,9 @@ print_usage <- function() {
   cat('                              effect, expected child earnings) are computed exactly; poverty,\n')
   cat('                              distributional tables and switch counts are not produced\n')
   cat('                              (see README). Not combinable with -b. Ignores -n\n')
+  cat('  --solver-workers <n>        Worker processes that evaluate demand for the equilibrium solver\n')
+  cat('                              (default: the CPUs of the SLURM allocation; 1 = main process only).\n')
+  cat('                              Results do not depend on it beyond floating-point rounding\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')
   cat('                              Different values produce different random draws for variance testing\n')
   cat('  --slurm-phase <phase>       SLURM job array phase: setup, year, or finalize\n')
@@ -687,6 +697,7 @@ save_run_metadata <- function() {
     n_draws_per_record       = exist_or_default('n_draws_per_record', 10),
     expected_only            = exist_or_default('expected_only', FALSE),
     seed_offset              = exist_or_default('seed_offset', 0),
+    solver_workers           = if (exists('solver_workers') && !is.null(solver_workers)) solver_workers else 'default (CPUs of the SLURM allocation, else 1)',
     nsece_year               = exist_or_default('nsece_year', DEFAULT_NSECE_YEAR),
     acs_base_year            = paste(acs_base_year, '(ACS year paired with the NSECE year; model base year)'),
     slurm_phase              = null_or_val(slurm_phase),

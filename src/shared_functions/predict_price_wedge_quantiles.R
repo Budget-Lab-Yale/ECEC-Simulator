@@ -24,6 +24,16 @@ predict_price_wedge_quantiles <- function(model, pred_df, quantile_levels) {
   #----------------------------------------------------------------------------
 
   if (inherits(model, 'ranger')) {
+    # A record's quantiles depend only on its own predictors, and the four
+    # predictors take few distinct combinations (thousands, against hundreds
+    # of thousands of parent units), so predict each combination once.
+    # ranger computes the quantiles row by row in R, which made this the
+    # slowest step of initialization
+    unique_df <- dplyr::distinct(pred_df)
+    if (nrow(unique_df) < nrow(pred_df)) {
+      unique_q <- predict(model, data = unique_df, type = 'quantiles', quantiles = quantile_levels)$predictions
+      return(unique_q[vctrs::vec_match(pred_df, unique_df), , drop = FALSE])
+    }
     return(predict(model, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions)
   }
 

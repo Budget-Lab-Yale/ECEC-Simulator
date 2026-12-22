@@ -118,7 +118,7 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
     # saved before Nov 2026 carry a single 'model')
     dx <- xgboost::xgb.DMatrix(x)
     models <- fit$models %||% list(fit$model)
-    pr <- Reduce(`+`, lapply(models, function(m) predict(m, dx))) / length(models)
+    pr <- Reduce(`+`, lapply(models, function(m) predict_xgb_booster(m, dx))) / length(models)
     if (fit$K == 2) {
       out[, lv[2]] <- pr
       out[, lv[1]] <- 1 - pr
@@ -140,7 +140,7 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
   if (fit$type == 'xgboost_rf') {
     x <- build_ecec_design(newdata, features, design_info = fit$design_info)$x
     dx <- xgboost::xgb.DMatrix(x, base_margin = rep(fit$margin0, times = n))
-    pr <- predict(fit$model, dx)
+    pr <- predict_xgb_booster(fit$model, dx)
     if (fit$K == 2) {
       out[, lv[2]] <- pr
       out[, lv[1]] <- 1 - pr
@@ -165,3 +165,60 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
 
   stop('predict_ecec_model: unknown fit type ', fit$type)
 }
+
+
+
+ecec_predict_threads <- function() {
+
+  #----------------------------------------------------------------------------
+  # Threads for xgboost predictions of the care-choice chain: option
+  # ecec_num_threads when set (the model-selection harness sets it to 1,
+  # because it predicts inside forked workers), else option
+  # ecec_predict_threads, else the CPUs of the SLURM allocation, else 1.
+  #
+  # Params: none
+  #
+  # Returns: (int) threads
+  #----------------------------------------------------------------------------
+
+  n <- getOption('ecec_num_threads', NULL)
+  if (is.null(n)) n <- getOption('ecec_predict_threads', NULL)
+  if (is.null(n)) n <- suppressWarnings(as.integer(Sys.getenv('SLURM_CPUS_PER_TASK', '1')))
+  n <- suppressWarnings(as.integer(n))
+  if (is.na(n) || n < 1) n <- 1L
+  n
+}
+
+
+
+predict_xgb_booster <- function(model, dmatrix) {
+
+  #----------------------------------------------------------------------------
+  # Predictions of one xgboost booster, with ecec_predict_threads() threads.
+  # The boosters are trained (and stored) with one thread, which predict()
+  # would also use. A row's prediction is the sum of its leaves over the
+  # trees, in tree order, whatever the number of threads, so the predictions
+  # are identical; the booster's thread setting is put back afterwards.
+  #
+  # Params:
+  #   - model (xgb.Booster): fitted booster
+  #   - dmatrix (xgb.DMatrix): rows to predict
+  #
+  # Returns: (num vec) predict(model, dmatrix)
+  #----------------------------------------------------------------------------
+
+  n_threads <- ecec_predict_threads()
+  train_threads <- getOption('ecec_num_threads', NULL) %||% 1
+  if (n_threads == train_threads) return(predict(model, dmatrix))
+
+  # A booster whose thread setting cannot be changed (for example one read
+  # back from disk and not yet completed) predicts as it is
+  changed <- tryCatch({
+    xgboost::xgb.parameters(model) <- list(nthread = n_threads)
+    TRUE
+  }, error = function(e) FALSE)
+  if (!changed) return(predict(model, dmatrix))
+  on.exit(xgboost::xgb.parameters(model) <- list(nthread = train_threads), add = TRUE)
+  predict(model, dmatrix)
+}
+

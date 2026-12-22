@@ -43,6 +43,51 @@ make_synthetic_acs <- function() {
 
 
 
+test_that('family structure features equal a grouped computation (families of 1 to 5 under-5s)', {
+  set.seed(8)
+  n_fam <- 400
+  fams <- tibble(hh_id = sample(1:250, n_fam, replace = TRUE)) %>%
+    group_by(hh_id) %>% mutate(parent_unit_id = as.character(row_number())) %>% ungroup() %>%
+    mutate(m = sample(1:5, n(), replace = TRUE, prob = c(0.5, 0.3, 0.12, 0.06, 0.02)))
+  children <- fams[rep(seq_len(n_fam), fams$m), c('hh_id', 'parent_unit_id')] %>%
+    group_by(hh_id) %>% mutate(child_id = row_number() + 2) %>% ungroup() %>%
+    mutate(child_weight = 100, age = sample(0:4, n(), replace = TRUE), male = sample(0:1, n(), replace = TRUE))
+  children <- children[sample(nrow(children)), ]
+  parent_units <- fams %>%
+    transmute(hh_id, parent_unit_id, hhm_id1 = 1, hhm_id2 = NA, male1 = 0, male2 = NA,
+              age1 = 30, age2 = NA, hours1 = 40, hours2 = NA)
+  households <- tibble(hh_id = unique(fams$hh_id), income = 50000, n_members = 4, region = 1)
+  cf <- build_ecec_features(children, parent_units, households, income_pctiles = seq(1000, 99000, 1000),
+                            source_label = 'test', is_nsece = FALSE)
+
+  # The grouped computation this replaced, on the same rows
+  ref <- cf %>%
+    select(hh_id, parent_unit_id, child_id, age) %>%
+    arrange(hh_id, parent_unit_id, age, child_id) %>%
+    group_by(hh_id, parent_unit_id) %>%
+    mutate(
+      m = n(), child_rank = row_number(),
+      sib_age_min = case_when(m == 1 ~ PLACEHOLDER_SIB_AGE, child_rank == 1 ~ as.numeric(nth(age, 2)),
+                              TRUE ~ as.numeric(first(age))),
+      sib_age_max = case_when(m == 1 ~ PLACEHOLDER_SIB_AGE, child_rank == m ~ as.numeric(nth(age, -2)),
+                              TRUE ~ as.numeric(last(age)))
+    ) %>%
+    ungroup()
+  got <- cf %>% arrange(hh_id, parent_unit_id, age, child_id)
+  expect_equal(nrow(cf), nrow(children))
+  for (col in c('m', 'child_rank', 'sib_age_min', 'sib_age_max')) expect_identical(got[[col]], ref[[col]])
+
+  # data.table inputs (fread) give the same tibble
+  cf_dt <- build_ecec_features(as.data.table(children), as.data.table(parent_units), as.data.table(households),
+                               income_pctiles = seq(1000, 99000, 1000), source_label = 'test', is_nsece = FALSE)
+  expect_s3_class(cf_dt, 'tbl_df')
+  expect_equal(cf_dt, cf)
+  expect_null(attr(cf_dt, '.internal.selfref'))
+  expect_no_error(build_ecec_pairs(cf_dt))
+})
+
+
+
 test_that('feature placeholders and caregiver features are set correctly', {
   d <- make_synthetic_acs()
   cf <- build_ecec_features(d$children, d$parent_units, d$households, income_pctiles = seq(1000, 99000, 1000),
@@ -448,4 +493,29 @@ test_that('challenger features default to missing without inputs', {
   expect_true(all(cf$race_eth == 'missing'))
   expect_true(all(cf$mom_educ == 'missing'))
   expect_true(all(cf$complete_features))
+})
+
+
+
+test_that('xgboost predictions do not depend on the number of prediction threads', {
+  skip_if_not_installed('xgboost')
+  set.seed(4)
+  n <- 600
+  x <- matrix(rnorm(n * 6), n, 6)
+  y <- sample(0:3, n, replace = TRUE)
+  model <- xgboost::xgb.train(list(objective = 'multi:softprob', num_class = 4, eta = 0.3, max_depth = 3, nthread = 1),
+                              xgboost::xgb.DMatrix(x, label = y), nrounds = 20)
+  dx <- xgboost::xgb.DMatrix(x)
+  raw <- xgboost::xgb.save.raw(model)
+  withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 1)
+  one <- predict_xgb_booster(model, dx)
+  withr::local_options(ecec_predict_threads = 4)
+  expect_identical(ecec_predict_threads(), 4L)
+  expect_identical(predict_xgb_booster(model, dx), one)
+  expect_identical(one, predict(model, dx))
+  # The stored booster is as it was
+  expect_identical(xgboost::xgb.save.raw(model), raw)
+  # The harness's setting (predictions inside forked workers) wins
+  withr::local_options(ecec_num_threads = 1)
+  expect_identical(ecec_predict_threads(), 1L)
 })

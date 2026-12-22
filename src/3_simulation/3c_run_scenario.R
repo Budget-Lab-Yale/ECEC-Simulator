@@ -370,6 +370,10 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params) {
       stopifnot(!anyNA(ref_pos))
       p_care_ref <- nd$p_care_ref[ref_pos, , drop = FALSE]
     }
+    big_units <- if (length(big) > 0) {
+      parent_units_df[big, intersect(c('hh_id', 'parent_unit_id', 'child_id.1', 'child_id.2'),
+                                     names(parent_units_df)), drop = FALSE]
+    } else NULL
     return(list(
       model      = 'nested_logit',
       lambda     = type_params$lambda,
@@ -380,10 +384,8 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params) {
       family_id  = paste(parent_units_df[['hh_id']], parent_units_df[['parent_unit_id']], sep = '_'),
       big        = big,
       p_care_ref = p_care_ref,
-      big_units  = if (length(big) > 0) {
-        parent_units_df[big, intersect(c('hh_id', 'parent_unit_id', 'child_id.1', 'child_id.2'),
-                                       names(parent_units_df)), drop = FALSE]
-      } else NULL
+      big_units  = big_units,
+      budget_index = if (length(big) > 0) prepare_budget_term_index(big_units) else NULL
     ))
   }
 
@@ -409,6 +411,64 @@ is_nested_demand <- function(alpha_full) {
 
 
 
+prepare_budget_term_index <- function(big_units) {
+
+  #----------------------------------------------------------------------------
+  # Row groups nested_budget_term() needs, built once per set of parent units
+  # instead of on every solver evaluation: which pair rows hold each child of
+  # a 3+ child family, and which children each family has. Groups and their
+  # order are those of expected_child_oop() and budget_term_B() (the
+  # calibration's functions), so the term comes out bit for bit the same.
+  #
+  # Params:
+  #   - big_units (df): pair rows of 3+ child families -- hh_id,
+  #       parent_unit_id, child_id.1, child_id.2
+  #
+  # Returns: (list) child_rows (list: for each child, its positions in the
+  #   stacked vector c(child 1 of every row, child 2 of every row), in that
+  #   order), family_children (list: for each family, its children as
+  #   positions in child_rows, in the order budget_term_B() sums them),
+  #   row_family, row_child1, row_child2 (int vecs over pair rows)
+  #----------------------------------------------------------------------------
+
+  n <- nrow(big_units)
+
+  # One row per (pair row, child slot), slot 1 rows first: the order in which
+  # expected_child_oop() stacks them within a work state
+  stacked <- tibble(
+    hh_id          = rep(big_units$hh_id, 2),
+    parent_unit_id = rep(big_units$parent_unit_id, 2),
+    child_id       = c(big_units[['child_id.1']], big_units[['child_id.2']]),
+    pos            = seq_len(2 * n)
+  )
+
+  # Children in dplyr's group order, each with its rows in stacked order
+  children <- stacked %>%
+    group_by(hh_id, parent_unit_id, child_id) %>%
+    summarise(rows = list(pos), .groups = 'drop') %>%
+    mutate(child_pos = row_number())
+
+  # Families in dplyr's group order, each with its children in that order
+  families <- children %>%
+    group_by(hh_id, parent_unit_id) %>%
+    summarise(children = list(child_pos), .groups = 'drop')
+
+  child_of_pos <- integer(2 * n)
+  child_of_pos[unlist(children$rows)] <- rep(children$child_pos, lengths(children$rows))
+  family_of_child <- rep(seq_len(nrow(families)), lengths(families$children))
+  stopifnot(identical(unlist(families$children), children$child_pos))
+
+  list(
+    child_rows      = children$rows,
+    family_children = families$children,
+    row_family      = family_of_child[child_of_pos[seq_len(n)]],
+    row_child1      = child_of_pos[seq_len(n)],
+    row_child2      = child_of_pos[n + seq_len(n)]
+  )
+}
+
+
+
 nested_budget_term <- function(pc, n_children, alpha_full) {
 
   #----------------------------------------------------------------------------
@@ -417,6 +477,12 @@ nested_budget_term <- function(pc, n_children, alpha_full) {
   # other under-5 children, with their care distributions within each nest
   # held at the calibrated ones (p_care_ref) and their costs at the current
   # prices (calibration redesign memo 2.5; deterministic, no fixed point).
+  #
+  # Same arithmetic, in the same order, as expected_child_oop() followed by
+  # budget_term_B() on these rows (a unit test holds the two identical), but
+  # the solver calls this on every evaluation, so it works on the 3+ child
+  # rows only and takes the family and child groups from
+  # prepare_budget_term_index() instead of rebuilding them from ids.
   #
   # Params:
   #   - pc (list): compute_policy_components() for these rows
@@ -429,17 +495,43 @@ nested_budget_term <- function(pc, n_children, alpha_full) {
 
   big <- alpha_full$big
   if (length(big) == 0 || n_children == 1) return(NULL)
-  oop <- child_oop_matrices(pc, n_children)
-  mini <- list(pairs = list(
-    NI    = pc$net_income_matrix[big, , drop = FALSE],
-    oop1  = oop$child1[big, , drop = FALSE],
-    oop2  = oop$child2[big, , drop = FALSE],
-    m     = alpha_full$m[big],
-    units = alpha_full$big_units
-  ))
-  eoop <- expected_child_oop(mini, list(pairs = alpha_full$p_care_ref))
-  B <- budget_term_B(mini, eoop)$pairs
-  emp <- match(get_choice_catalog(n_children)$employment_choice, c('none', 'pt', 'ft'))
+  index <- alpha_full$budget_index
+  if (is.null(index)) index <- prepare_budget_term_index(alpha_full$big_units)
+
+  # Out-of-pocket cost by child, on the 3+ child rows only
+  rows_of <- function(mat) if (is.null(mat)) NULL else mat[big, , drop = FALSE]
+  oop <- child_oop_matrices(
+    list(
+      C_matrix              = rows_of(pc$C_matrix),
+      base                  = list(child1_cost_matrix = rows_of(pc$base$child1_cost_matrix),
+                                   child2_cost_matrix = rows_of(pc$base$child2_cost_matrix)),
+      subsidy_child1_matrix = rows_of(pc$subsidy_child1_matrix),
+      subsidy_child2_matrix = rows_of(pc$subsidy_child2_matrix)
+    ),
+    n_children
+  )
+
+  states <- c('none', 'pt', 'ft')
+  employment_choices <- get_choice_catalog(n_children)$employment_choice
+  P_ref <- alpha_full$p_care_ref
+  B <- matrix(0, length(big), 3, dimnames = list(NULL, states))
+  for (k in seq_along(states)) {
+    cols <- employment_choices == states[k]
+
+    # Expected cost of the child in each slot of each pair row
+    eoop_rows <- c(rowSums(P_ref[, cols, drop = FALSE] * oop$child1[, cols, drop = FALSE]),
+                   rowSums(P_ref[, cols, drop = FALSE] * oop$child2[, cols, drop = FALSE]))
+
+    # A child's expected cost: mean over the pairs it is in. A family's total:
+    # sum over its children
+    eoop_child <- vapply(index$child_rows, function(rows) mean(eoop_rows[rows]), numeric(1))
+    total <- vapply(index$family_children, function(children) sum(eoop_child[children]), numeric(1))
+
+    B[, k] <- total[index$row_family] - eoop_child[index$row_child1] -
+      coalesce(eoop_child[index$row_child2], 0)
+  }
+
+  emp <- match(employment_choices, states)
   B[, emp, drop = FALSE]
 }
 
@@ -887,6 +979,52 @@ write_price_deltas <- function(baseline_result, result, year, scenario_info) {
 
 
 
+get_sector_hours_matrices <- function(n_children) {
+
+  #--------------------------------------------------------------------------
+  # Returns cached matrices mapping choices to sector-hours (H1, H2) for
+  # demand aggregation. Caches result in .choice_cache environment.
+  #
+  # Params:
+  #   - n_children (int): Number of children (1 or 2)
+  #
+  # Returns: (list) H1 (and H2 if n_children == 2), each n_choices x 4
+  #--------------------------------------------------------------------------
+
+  cache_key <- paste0('sector_hours_', n_children)
+
+  if (exists(cache_key, envir = .choice_cache)) {
+    return(get(cache_key, envir = .choice_cache))
+  }
+
+  catalog <- get_choice_catalog(n_children)
+  n_choices <- nrow(catalog)
+
+  hours_annual <- HOURS_ANNUAL
+
+  H1 <- matrix(0, nrow = n_choices, ncol = 4)
+  for (k in 1:n_choices) {
+    sector <- catalog$child1_market_sector_id[k]
+    if (!is.na(sector)) H1[k, sector] <- hours_annual[catalog$child1_hours_choice[k]]
+  }
+
+  if (n_children == 1) {
+    result <- list(H1 = H1)
+  } else {
+    H2 <- matrix(0, nrow = n_choices, ncol = 4)
+    for (k in 1:n_choices) {
+      sector <- catalog$child2_market_sector_id[k]
+      if (!is.na(sector)) H2[k, sector] <- hours_annual[catalog$child2_hours_choice[k]]
+    }
+    result <- list(H1 = H1, H2 = H2)
+  }
+
+  assign(cache_key, result, envir = .choice_cache)
+  return(result)
+}
+
+
+
 run_scenario <- function(scenario_info, supply_params, demand_params, parent_units_list,
                          year, initial_prices, fail_on_non_convergence = TRUE,
                          n_draws_per_record = 100, year_seed = NULL,
@@ -932,52 +1070,6 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   #============================================================================
   # Local helper functions (called multiple times or used as callbacks)
   #============================================================================
-
-
-
-  get_sector_hours_matrices <- function(n_children) {
-
-    #--------------------------------------------------------------------------
-    # Returns cached matrices mapping choices to sector-hours (H1, H2) for
-    # demand aggregation. Caches result in .choice_cache environment.
-    #
-    # Params:
-    #   - n_children (int): Number of children (1 or 2)
-    #
-    # Returns: (list) H1 (and H2 if n_children == 2), each n_choices x 4
-    #--------------------------------------------------------------------------
-
-    cache_key <- paste0('sector_hours_', n_children)
-
-    if (exists(cache_key, envir = .choice_cache)) {
-      return(get(cache_key, envir = .choice_cache))
-    }
-
-    catalog <- get_choice_catalog(n_children)
-    n_choices <- nrow(catalog)
-
-    hours_annual <- HOURS_ANNUAL
-
-    H1 <- matrix(0, nrow = n_choices, ncol = 4)
-    for (k in 1:n_choices) {
-      sector <- catalog$child1_market_sector_id[k]
-      if (!is.na(sector)) H1[k, sector] <- hours_annual[catalog$child1_hours_choice[k]]
-    }
-
-    if (n_children == 1) {
-      result <- list(H1 = H1)
-    } else {
-      H2 <- matrix(0, nrow = n_choices, ncol = 4)
-      for (k in 1:n_choices) {
-        sector <- catalog$child2_market_sector_id[k]
-        if (!is.na(sector)) H2[k, sector] <- hours_annual[catalog$child2_hours_choice[k]]
-      }
-      result <- list(H1 = H1, H2 = H2)
-    }
-
-    assign(cache_key, result, envir = .choice_cache)
-    return(result)
-  }
 
 
 
@@ -1036,21 +1128,20 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  build_emp0_cache <- function(V_base_list) {
+  compute_emp0_by_type <- function(V_base_list) {
 
     #--------------------------------------------------------------------------
-    # Builds cache of baseline employment probabilities by demographic group.
-    # Iterates over all parent unit types and aggregates emp0 and weights.
+    # Each row's probability of working with no employment shift, by parent
+    # unit type, from base utilities.
     #
     # Params:
     #   - V_base_list (list): compute_base_utility_list() at the prices solved for
     #
-    # Returns: (list) Named list by group, each with emp0 and weight vectors
+    # Returns: (list) num vec over rows by type name; types with no rows or no
+    #   pc_group absent
     #--------------------------------------------------------------------------
 
-    emp0_cache <- lapply(EMPLOYMENT_TARGETING_GROUPS, function(.) list(emp0 = numeric(0), weight = numeric(0)))
-    names(emp0_cache) <- EMPLOYMENT_TARGETING_GROUPS
-
+    emp0_by_type <- list()
     for (i_emp in seq_along(PARENT_UNIT_NAMES)) {
       pu_name_emp <- PARENT_UNIT_NAMES[i_emp]
       n_children_emp <- PARENT_UNIT_N_CHILDREN[i_emp]
@@ -1063,7 +1154,38 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                                            n_children_emp)
 
       working_mask_emp <- get_working_choice_mask(n_children_emp)
-      emp0_vec <- rowSums(p0_matrix[, working_mask_emp, drop = FALSE])
+      emp0_by_type[[pu_name_emp]] <- rowSums(p0_matrix[, working_mask_emp, drop = FALSE])
+    }
+    emp0_by_type
+  }
+
+
+
+  build_emp0_cache <- function(emp0_by_type) {
+
+    #--------------------------------------------------------------------------
+    # Builds cache of baseline employment probabilities by demographic group.
+    # Iterates over all parent unit types and aggregates emp0 and weights.
+    #
+    # Params:
+    #   - emp0_by_type (list): compute_emp0_by_type(), or the same vectors
+    #       from the solver workers
+    #
+    # Returns: (list) Named list by group, each with emp0 and weight vectors
+    #--------------------------------------------------------------------------
+
+    emp0_cache <- lapply(EMPLOYMENT_TARGETING_GROUPS, function(.) list(emp0 = numeric(0), weight = numeric(0)))
+    names(emp0_cache) <- EMPLOYMENT_TARGETING_GROUPS
+
+    for (i_emp in seq_along(PARENT_UNIT_NAMES)) {
+      pu_name_emp <- PARENT_UNIT_NAMES[i_emp]
+      pu_df_emp <- parent_units_list[[pu_name_emp]]
+
+      if (is.null(pu_df_emp) || nrow(pu_df_emp) == 0) next
+      if (!('pc_group' %in% names(pu_df_emp))) next
+
+      emp0_vec <- emp0_by_type[[pu_name_emp]]
+      stopifnot(length(emp0_vec) == nrow(pu_df_emp))
 
       weights_emp <- if ('per_weight_pc' %in% names(pu_df_emp)) {
         replace_na(pu_df_emp$per_weight_pc, 0)
@@ -1083,20 +1205,22 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
-  solve_employment_shifts <- function(V_base_list) {
+  solve_employment_shifts <- function(emp0_by_type) {
 
     #--------------------------------------------------------------------------
-    # Solves employment shifts for all demographic groups from base utilities.
-    # Builds emp0 cache then solves each group independently via uniroot.
+    # Solves employment shifts for all demographic groups from each row's
+    # probability of working with no shift. Builds emp0 cache then solves each
+    # group independently via uniroot.
     #
     # Params:
-    #   - V_base_list (list): compute_base_utility_list() at the prices solved for
+    #   - emp0_by_type (list): compute_emp0_by_type() at the prices solved
+    #       for, or the same vectors from the solver workers
     #
     # Returns: (num vec) Named vector of employment shifts by group
     #--------------------------------------------------------------------------
 
     shifts <- setNames(rep(0, length(EMPLOYMENT_TARGETING_GROUPS)), EMPLOYMENT_TARGETING_GROUPS)
-    emp0_cache <- build_emp0_cache(V_base_list)
+    emp0_cache <- build_emp0_cache(emp0_by_type)
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
       if (is.na(target_employment_rates[g]) || target_employment_rates[g] <= 0) next
       shifts[g] <- solve_group_employment_shift(
@@ -1250,6 +1374,81 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
 
 
 
+  compute_total_demand <- function(P, check = FALSE, set_stage = function(stage) NULL) {
+
+    #--------------------------------------------------------------------------
+    # Quantity demanded by market sector at prices P, summed over parent unit
+    # types, with the employment shifts that apply there: solved at P when
+    # targeting (baseline), the baseline's when given (policy runs), none
+    # otherwise. Base utility at P is built once and shared by the shift solve
+    # and the demand.
+    #
+    # With solver workers (solver_parallel is set) the per-row work runs on
+    # them, on the same functions; the shifts are solved and the rows' sector
+    # hours are summed here, in the original row order.
+    #
+    # Params:
+    #   - P (num vec): Price vector (length 4)
+    #   - check (logical): Stop on non-finite or negative demand of a type
+    #   - set_stage (fn): Called with a label before each step (error messages)
+    #
+    # Returns: (list) Qd (num vec, length 4), employment_shifts (named num
+    #   vec, or NULL without targeting)
+    #--------------------------------------------------------------------------
+
+    employment_shifts <- NULL
+    V_base_list <- NULL
+    demand_parts <- NULL
+    solve_shifts <- !is.null(target_employment_rates) && is.null(baseline_employment_shifts)
+    if (!is.null(target_employment_rates) && !is.null(baseline_employment_shifts)) {
+      employment_shifts <- baseline_employment_shifts
+    }
+
+    if (is.null(solver_parallel)) {
+      if (solve_shifts) {
+        set_stage('employment_targeting')
+        V_base_list <- compute_base_utility_list(P)
+        employment_shifts <- solve_employment_shifts(compute_emp0_by_type(V_base_list))
+      }
+    } else {
+      if (solve_shifts) {
+        set_stage('employment_targeting')
+        emp0_by_type <- solver_parallel_eval(solver_parallel$cl, solver_parallel$rows, solver_parallel$n_rows,
+                                             P, phase = 'emp0')
+        employment_shifts <- solve_employment_shifts(emp0_by_type)
+      }
+      set_stage('demand:workers')
+      demand_parts <- solver_parallel_eval(solver_parallel$cl, solver_parallel$rows, solver_parallel$n_rows,
+                                           P, phase = 'demand', employment_shifts = employment_shifts,
+                                           reuse_V = solve_shifts)
+    }
+
+    Qd <- rep(0, 4)
+    for (i in seq_along(PARENT_UNIT_NAMES)) {
+      pu_name <- PARENT_UNIT_NAMES[i]
+      n_children <- PARENT_UNIT_N_CHILDREN[i]
+      if (nrow(parent_units_list[[pu_name]]) > 0) {
+        set_stage(paste0('demand:', pu_name))
+        if (is.null(demand_parts)) {
+          Qd_i <- get_total_demand(P, pu_name, n_children, employment_shifts, V_base_list[[pu_name]])
+        } else {
+          # The sums get_total_demand() takes, over the rows the workers returned
+          part <- demand_parts[[pu_name]]
+          Qd_i <- colSums(part$child1)
+          if (n_children == 2) Qd_i <- Qd_i + colSums(part$child2)
+        }
+        if (check && (any(!is.finite(Qd_i)) || any(Qd_i < 0))) {
+          stop('Non-finite or negative Qd returned by get_total_demand().')
+        }
+        Qd <- Qd + Qd_i
+      }
+    }
+
+    list(Qd = Qd, employment_shifts = employment_shifts)
+  }
+
+
+
   equilibrium_objective <- function(P3, year = NA_integer_, supply_params, parent_units_list,
                                     policy_supply = identity,
                                     target_employment_rates = NULL,
@@ -1278,37 +1477,11 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     stage <- 'start'
 
     tryCatch({
-      # Compute employment shifts if targeting is enabled:
-      # baseline solves for shifts at the current prices P, while policy runs
-      # hold baseline_employment_shifts fixed. When solving, compute base
-      # utility V_base once at P and share it between solve_employment_shifts()
-      # and get_total_demand() below so we do not evaluate budgets twice at P.
-      employment_shifts <- NULL
-      V_base_list <- NULL
-      if (!is.null(target_employment_rates)) {
-        if (!is.null(baseline_employment_shifts)) {
-          employment_shifts <- baseline_employment_shifts
-        } else {
-          stage <- 'employment_targeting'
-          V_base_list <- compute_base_utility_list(P)
-          employment_shifts <- solve_employment_shifts(V_base_list)
-        }
-      }
-
-      # Compute quantity demanded (sum over all 6 parent unit types)
-      Qd <- rep(0, 4)
-      for (i in seq_along(PARENT_UNIT_NAMES)) {
-        pu_name <- PARENT_UNIT_NAMES[i]
-        n_children <- PARENT_UNIT_N_CHILDREN[i]
-        if (nrow(parent_units_list[[pu_name]]) > 0) {
-          stage <- paste0('demand:', pu_name)
-          Qd_i <- get_total_demand(P, pu_name, n_children, employment_shifts, V_base_list[[pu_name]])
-          if (any(!is.finite(Qd_i)) || any(Qd_i < 0)) {
-            stop('Non-finite or negative Qd returned by get_total_demand().')
-          }
-          Qd <- Qd + Qd_i
-        }
-      }
+      # Quantity demanded at P, with employment shifts if targeting is
+      # enabled: baseline solves for shifts at the current prices P, while
+      # policy runs hold baseline_employment_shifts fixed
+      demand <- compute_total_demand(P, check = TRUE, set_stage = function(s) stage <<- s)
+      Qd <- demand$Qd
 
       stage <- 'aggregate:Qd'
       if (any(!is.finite(Qd)) || any(Qd < 0)) {
@@ -1406,6 +1579,26 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     }
   }
 
+  # Solver workers (more than one CPU): each gets a share of every type's
+  # rows and builds its own fixed budget parts; NULL = evaluate demand here
+  solver_parallel <- NULL
+  solver_cl <- if (is.null(solved_prices) && length(alpha_full_list) > 0) get_solver_cluster()
+  if (!is.null(solver_cl)) {
+    solver_parallel <- list(
+      cl     = solver_cl,
+      rows   = solver_parallel_setup(
+        cl                 = solver_cl,
+        parent_units_list  = parent_units_list,
+        alpha_full_list    = alpha_full_list,
+        n_children_by_type = setNames(as.list(PARENT_UNIT_N_CHILDREN), PARENT_UNIT_NAMES),
+        demand_params      = demand_params,
+        policies           = policies,
+        cpi_growth_factor  = supply_params$cpi_factor
+      ),
+      n_rows = lapply(parent_units_list[names(alpha_full_list)], nrow)
+    )
+  }
+
   # Apply wage floor config
   if (isTRUE(scenario_info$wage_floor_config$enabled)) {
     supply_params$wage_floor <- scenario_info$wage_floor_config$floor
@@ -1489,6 +1682,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                            counts = c('function' = 0L, 'gradient' = 0L),
                            message = 'Not solved: same policies as baseline, baseline prices used')
     } else {
+      solve_start <- Sys.time()
       optim_result <- optim(
         par               = eq_initial_prices[2:4],
         fn                = equilibrium_objective,
@@ -1503,6 +1697,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         target_employment_rates = target_employment_rates,
         baseline_employment_shifts = baseline_employment_shifts
       )
+      cat(sprintf('  Equilibrium solve: %.1f s (%d objective and %d gradient evaluations)\n',
+                  as.numeric(difftime(Sys.time(), solve_start, units = 'secs')),
+                  optim_result$counts[['function']], optim_result$counts[['gradient']]))
     }
 
     # Check both optimizer convergence AND residual gap quality
@@ -1535,32 +1732,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       # Prepend 0 for unpaid sector
       P_candidate <- c(0, optim_result$par)
 
-      # Compute employment shifts at final prices (if targeting enabled),
-      # sharing V_base at P_candidate with get_total_demand() below
-      V_base_list <- NULL
-      if (!is.null(target_employment_rates)) {
-        if (!is.null(baseline_employment_shifts)) {
-          final_employment_shifts <- baseline_employment_shifts
-        } else {
-          V_base_list <- compute_base_utility_list(P_candidate)
-          final_employment_shifts <- solve_employment_shifts(V_base_list)
-        }
-      }
+      # Demand at candidate prices, with the employment shifts at those
+      # prices if targeting is enabled (this must match what the optimizer
+      # was doing)
+      demand_candidate <- compute_total_demand(P_candidate)
+      final_employment_shifts <- demand_candidate$employment_shifts
+      Qd_candidate <- demand_candidate$Qd
+      rm(demand_candidate)
 
-      # Compute demand at candidate prices WITH employment shifts
-      # (This must match what the optimizer was doing)
-      Qd_candidate <- rep(0, 4)
-      for (i in seq_along(PARENT_UNIT_NAMES)) {
-        pu_name <- PARENT_UNIT_NAMES[i]
-        n_children <- PARENT_UNIT_N_CHILDREN[i]
-        if (nrow(parent_units_list[[pu_name]]) > 0) {
-          Qd_candidate <- Qd_candidate + get_total_demand(P_candidate, pu_name, n_children,
-                                                          final_employment_shifts, V_base_list[[pu_name]])
-        }
-      }
-
-      # Free the utility matrices before the final block computes full budgets
-      rm(V_base_list)
+      # The workers' rows are not needed past the solve
+      if (!is.null(solver_parallel)) solver_parallel_release(solver_parallel$cl)
 
       # Compute supply-side residual gaps at candidate solution
       supply_candidate <- compute_supply_residuals(P_candidate, Qd_candidate, supply_params, do_supply_policy)
