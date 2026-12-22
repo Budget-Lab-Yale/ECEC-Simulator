@@ -53,7 +53,8 @@ add_income <- function(data) {
   # Params:
   #   - data (list): inner-loop data
   #
-  # Returns: (list) data with Z$y_none_k and Z$gain_ft_k
+  # Returns: (list) data with Z$y_none_k and Z$gain_ft_k (constant within a
+  #   real family)
   #----------------------------------------------------------------------------
 
   for (type in names(data)) {
@@ -63,6 +64,14 @@ add_income <- function(data) {
     Y <- d$NI + d$C + B
     y_none <- Y[, which(catalog$employment_choice == 'none')[1]]
     y_ft   <- Y[, which(catalog$employment_choice == 'ft')[1]]
+    # Employment features are family-level: pair rows of a 3+ child family
+    # take the values of the family's first row (the row the employment fit
+    # uses)
+    first <- match(d$family_id, d$family_id)
+    cat(sprintf('  %s: income features differ from the family\'s first row on %d rows (max $%.2f)\n',
+                type, sum(abs(y_none - y_none[first]) > 0.005 | abs(y_ft - y_ft[first]) > 0.005),
+                max(abs(y_none - y_none[first]), abs(y_ft - y_ft[first]))))
+    y_none <- y_none[first]; y_ft <- y_ft[first]
     d$Z$y_none_k <- y_none / 1000
     d$Z$gain_ft_k <- (y_ft - y_none) / 1000
     data[[type]] <- d

@@ -334,14 +334,18 @@ calibrate_outer_inversion <- function(data, inv_targets, targets, start, max_ite
       J <- sapply(seq_along(x), function(j) { xx <- x; xx[j] <- xx[j] + h; (resid(xx) - r) / h })
       J <- matrix(J, nrow = length(r))
       if (any(!is.finite(J))) { method <- 'gauss-newton failed (non-finite Jacobian)'; break }
+      # A parameter pressed against a bound has a vanishing column (the
+      # logistic transform is flat there): leave it where it is
+      live <- sqrt(colSums(J^2)) > 1e-4 * max(sqrt(colSums(J^2)))
+      J[, !live] <- 0
       JtJ <- crossprod(J); g <- drop(crossprod(J, r))
       improved <- FALSE
       for (k in 1:8) {
-        step <- tryCatch(-solve(JtJ + mu * diag(pmax(diag(JtJ), 1e-8), length(x)), g),
+        step <- tryCatch(-solve(JtJ + diag(mu * diag(JtJ) + as.numeric(!live), length(x)), g),
                          error = function(e) NULL)
         if (!is.null(step) && all(is.finite(step))) {
           # Keep steps inside the region where the transforms are well behaved
-          step <- step * min(1, 3 / max(abs(step)))
+          step <- pmin(pmax(step, -3), 3)
           xn <- pmin(pmax(x + step, c(-Inf, -14, -14)[seq_along(x)]), c(Inf, 14, 14)[seq_along(x)])
           rn <- resid(xn)
           if (all(is.finite(rn)) && sum(rn^2) < sum(r^2)) {
