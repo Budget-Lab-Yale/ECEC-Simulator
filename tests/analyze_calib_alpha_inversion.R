@@ -17,13 +17,18 @@
 #                                 variant B  plus income when not working
 #                                            and the net gain from full-time
 #                                            work (add_income())
+#                                 variant G  no predictor: the employment
+#                                            shares of the family's
+#                                            targeting group (8 groups), the
+#                                            softest targets that keep the
+#                                            group shares; care as variant A
 #   caregiver units             pinned, as in the model
 #
 # Usage (sbatch, from the repo root):
 #   Rscript tests/analyze_calib_alpha_inversion.R <stage> <out_dir> \
 #     <calibration_inner_data_<year>.rds> [<export_dir>]
 #   stage: targets_A | targets_B   fit the money-off model, save it
-#          inv_A | inv_B           inversion, outer loop, summary
+#          inv_A | inv_B | inv_G   inversion, outer loop, summary
 #                                  (with export_dir: also write the per-row
 #                                  demand inputs and demand_params yaml)
 #          all_A | all_B           both steps
@@ -211,6 +216,36 @@ first_order_b <- function(pred, data, fit, pert = 0.01) {
 
 
 
+group_share_targets <- function(inv_targets, data) {
+
+  #----------------------------------------------------------------------------
+  # Variant G: every non-caregiver family's employment target is the
+  # weighted employment distribution of its targeting group.
+  #
+  # Params:
+  #   - inv_targets (list): targets by type (q, p_emp)
+  #   - data (list): inner-loop data
+  #
+  # Returns: (list) inv_targets with p_emp replaced
+  #----------------------------------------------------------------------------
+
+  rows <- bind_rows(lapply(names(data), function(type) {
+    d <- data[[type]]
+    tibble(group = d$group, e = match(d$e_obs, STATES), w = d$w_emp)[!d$caregiver, ]
+  }))
+  sh <- sapply(1:3, function(k) tapply(rows$w * (rows$e == k), rows$group, sum)) /
+    as.vector(tapply(rows$w, rows$group, sum))
+  print(round(sh, 4))
+  for (type in names(data)) {
+    d <- data[[type]]
+    keep <- !d$caregiver
+    inv_targets[[type]]$p_emp[keep, ] <- sh[d$group[keep], ]
+  }
+  inv_targets
+}
+
+
+
 el3 <- function(fit, data, targets) {
   el <- calib_elasticities(fit, data)
   c(unlist(el[names(targets)]), center_hours = el$center_hours)
@@ -222,14 +257,14 @@ el3 <- function(fit, data, targets) {
 args <- commandArgs(trailingOnly = TRUE)
 stage <- args[1]; out_dir <- args[2]
 variant <- sub('.*_', '', stage)
-if (!grepl('^(targets|inv|all)_(A|B)$', stage)) {
+if (!grepl('^(targets|inv|all)_(A|B)$|^inv_G$', stage)) {
   stop('Unknown stage ', stage, '. See the file header for the stages.')
 }
 targets <- build_redesign_targets()
 cat('Stage', stage, '| targets', paste(names(targets), targets, collapse = ', '), '\n')
 data <- readRDS(args[3])
 if (variant == 'B') data <- add_income(data)
-fit_path <- file.path(out_dir, paste0('target_fit_', variant, '.rds'))
+fit_path <- file.path(out_dir, paste0('target_fit_', if (variant == 'G') 'A' else variant, '.rds'))
 
 #--- Target model: production inner loop with the money term off
 if (grepl('^(targets|all)', stage)) {
@@ -246,6 +281,7 @@ if (grepl('^(targets|all)', stage)) {
 if (grepl('^(inv|all)', stage)) {
   fit0 <- readRDS(fit_path)
   inv_targets <- calib_inversion_targets(fit0, data)
+  if (variant == 'G') inv_targets <- group_share_targets(inv_targets, data)
 
   # The money-off model itself (targets before the labels replace the
   # observed nest): how soft its employment probabilities are, and its fit
