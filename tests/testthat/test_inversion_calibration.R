@@ -942,3 +942,51 @@ test_that('known marginals are reused only for rows whose features are all equal
   expect_identical(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs, fx$cf, planted), planted)
   expect_error(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs, fx$cf[-1, ], known), 'one row per row')
 })
+
+
+
+test_that('xgboost threads held for a whole chain prediction: same predictions, boosters left as they were', {
+  skip_if_not_installed('xgboost')
+  fx <- make_state_chain_fixture(n_pu = 150)
+  pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+  boosters <- collect_xgb_boosters(fx$stages)
+  expect_gt(length(boosters), 5)
+  raw_before <- lapply(boosters, function(b) b$raw)
+  saved_before <- lapply(boosters, xgboost::xgb.save.raw)
+  nthread_of <- function(b) as.integer(xgboost::xgb.config(b)$learner$generic_param$nthread)
+
+  # One thread throughout: no setting is ever changed
+  withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 1)
+  chain_1 <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40)
+  by_state_1 <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40)
+  diag_1 <- ecec_state_income_diagnostic(fx$stages, fx$cf, pct)
+  expect_length(hold_ecec_xgb_threads(fx$stages)$boosters, 0)
+
+  # Two prediction threads: held once per chain prediction
+  withr::local_options(ecec_predict_threads = 2)
+  expect_identical(predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40), chain_1)
+  expect_identical(predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40), by_state_1)
+  expect_identical(ecec_state_income_diagnostic(fx$stages, fx$cf, pct), diag_1)
+  expect_length(.ecec_xgb_held$handles, 0)
+  expect_true(all(vapply(boosters, nthread_of, integer(1)) == 1L))
+
+  # While held: every booster is at the prediction threads and is not
+  # touched per call; an inner hold takes nothing; release puts all back
+  held <- hold_ecec_xgb_threads(fx$stages)
+  expect_length(held$boosters, length(boosters))
+  expect_true(all(vapply(boosters, ecec_xgb_threads_held, logical(1))))
+  expect_true(all(vapply(boosters, nthread_of, integer(1)) == 2L))
+  inner <- hold_ecec_xgb_threads(fx$stages)
+  expect_length(inner$boosters, 0)
+  release_ecec_xgb_threads(inner)
+  expect_true(all(vapply(boosters, ecec_xgb_threads_held, logical(1))))
+  m_held <- predict_ecec_marginals(fx$stages, fx$cf, get_ecec_imputation_specs())
+  release_ecec_xgb_threads(held)
+  expect_false(any(vapply(boosters, ecec_xgb_threads_held, logical(1))))
+  expect_true(all(vapply(boosters, nthread_of, integer(1)) == 1L))
+  expect_identical(m_held, chain_1$marginal_matrix)
+
+  # The stored boosters are unchanged
+  expect_identical(lapply(collect_xgb_boosters(fx$stages), function(b) b$raw), raw_before)
+  expect_identical(lapply(collect_xgb_boosters(fx$stages), xgboost::xgb.save.raw), saved_before)
+})

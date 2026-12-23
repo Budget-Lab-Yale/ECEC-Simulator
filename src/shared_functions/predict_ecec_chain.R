@@ -54,6 +54,10 @@ predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size
          'Fit the chain with specs that include BR and C2R (get_ecec_production_specs()).')
   }
 
+  # xgboost prediction threads set once for the whole chain, not per call
+  xgb_threads <- hold_ecec_xgb_threads(stages)
+  on.exit(release_ecec_xgb_threads(xgb_threads), add = TRUE)
+
   specs <- get_ecec_imputation_specs()
   classes <- specs$classes
   class_names <- paste(classes$ecec_type, classes$hours_choice, sep = '_')

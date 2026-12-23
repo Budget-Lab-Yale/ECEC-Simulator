@@ -166,6 +166,10 @@ predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by
          '. Use ', paste(ECEC_EMPLOYMENT_LEVELS, collapse = ', '), '.')
   }
 
+  # xgboost prediction threads set once for all states
+  xgb_threads <- hold_ecec_xgb_threads(stages)
+  on.exit(release_ecec_xgb_threads(xgb_threads), add = TRUE)
+
   specs <- get_ecec_imputation_specs()
   marginal_matrices <- list()
   marginals <- NULL
@@ -330,6 +334,9 @@ ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_b
   #   probabilities), mean_pctile_observed, mean_pctile_adjusted,
   #   share_pctile_moved (child-weighted)
   #----------------------------------------------------------------------------
+
+  xgb_threads <- hold_ecec_xgb_threads(stages)
+  on.exit(release_ecec_xgb_threads(xgb_threads), add = TRUE)
 
   specs <- get_ecec_imputation_specs()
   classes <- specs$classes
