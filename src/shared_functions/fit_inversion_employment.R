@@ -226,6 +226,26 @@ calib_emp_oof_task <- function(task, a) {
 
 
 
+calib_emp_cv_task <- function(task, a) {
+
+  #----------------------------------------------------------------------------
+  # One grid point of the household-grouped CV for one of several designs
+  # (self-contained for worker processes: the CV function travels in `a`).
+  #
+  # Params:
+  #   - task (list): x (name of the design in a$x), g (int: grid row)
+  #   - a (list): calib_emp_cv_point() arguments with x a named list of
+  #       designs, plus cv_point (calib_emp_cv_point)
+  #
+  # Returns: (df) calib_emp_cv_point() output
+  #----------------------------------------------------------------------------
+
+  a$x <- a$x[[task$x]]
+  a$cv_point(task$g, a)
+}
+
+
+
 calib_run_emp_tasks <- function(tasks, a, workers, fn = calib_emp_oof_task) {
 
   #----------------------------------------------------------------------------
@@ -642,18 +662,25 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
             rng_kind = RNGkind(), threads = 1L)
   workers <- control$emp_cv_workers
 
-  # Re-tuned settings per challenger (the calibration's CV, repeat-1 folds)
+  # Re-tuned settings per challenger (the calibration's CV on the repeat-1
+  # folds); every (challenger, grid point) is one task of a single pool
   settings <- list(base = emp$params)
   cv_tabs <- list()
   if (retune) {
-    for (nm in names(challengers)) {
-      cv_args <- list(x = x[[nm]], y = y, w = wn, offset = matrix(0, n, 3),
+    cv_shared <- list(x = x, y = y, w = wn, offset = matrix(0, n, 3),
                       folds = lapply(seq_len(K), function(k) which(emp$fold == k)),
                       base_params = emp$base_params, grid = control$emp_grid, seed = control$seed,
                       rng_kind = RNGkind(), max_rounds = control$emp_max_rounds,
-                      early_stopping = control$emp_early_stopping)
-      cv <- do.call(rbind, calib_run_emp_tasks(as.list(seq_len(nrow(control$emp_grid))), cv_args, workers,
-                                               calib_emp_cv_point))
+                      early_stopping = control$emp_early_stopping, cv_point = calib_emp_cv_point)
+    cv_tasks <- list()
+    for (nm in names(challengers)) for (g in seq_len(nrow(control$emp_grid))) {
+      cv_tasks[[length(cv_tasks) + 1]] <- list(x = nm, g = g)
+    }
+    cat('  employment check: re-tuning', length(challengers), 'challengers (', length(cv_tasks), 'CV runs )\n')
+    cv_out <- calib_run_emp_tasks(cv_tasks, cv_shared, workers, calib_emp_cv_task)
+    cv_name <- vapply(cv_tasks, `[[`, '', 'x')
+    for (nm in names(challengers)) {
+      cv <- do.call(rbind, cv_out[cv_name == nm])
       b <- which.min(cv$cv_mlogloss)
       settings[[nm]] <- list(max_depth = cv$max_depth[b], min_child_weight = cv$min_child_weight[b],
                              n_rounds = cv$n_rounds[b])
