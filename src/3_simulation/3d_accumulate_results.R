@@ -2281,8 +2281,11 @@ read_tax_units_for_npv <- function(tax_file) {
   # Returns: (data.table) Columns TAX_UNITS_NPV_COLUMNS, rows in file order
   #----------------------------------------------------------------------------
 
-  cached_fiscal_npv_input('tax_units_file', list(tax_file),
-                          function() fread(tax_file, select = TAX_UNITS_NPV_COLUMNS))
+  cached_fiscal_npv_input('tax_units_file', list(tax_file), function() {
+    # A file without one of the columns is read with those it has (the table
+    # that needs the missing one then says so)
+    fread(tax_file, select = intersect(TAX_UNITS_NPV_COLUMNS, names(fread(tax_file, nrows = 0))))
+  })
 }
 
 
@@ -2511,12 +2514,18 @@ calculate_child_earnings <- function(baseline_result, policy_result, year, tax_d
     lapply(function(baseline_pu) {
       if (is.null(baseline_pu) || nrow(baseline_pu) == 0) return(NULL)
       
+      # Only the columns this function and its two readers
+      # (aggregate_child_earnings(), calculate_child_fiscal_npv()) use. The
+      # record-level table has about 150 columns, and carrying all of them
+      # through the reshape to one row per child cost about 10 GB at full
+      # sample
       baseline_pu %>%
         mutate(
           parent_unit_id = as.character(parent_unit_id),
-          child_category = as.character(child_category),
           hh_weight      = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
-        )
+        ) %>%
+        select(any_of(c('hh_id', 'parent_unit_id', 'epsilon_id', 'pseudofamily_id', 'agi', 'hh_weight')),
+               starts_with('child_age'), starts_with('child_weight'), starts_with('ecec'))
     }) %>%
     bind_rows()
   
