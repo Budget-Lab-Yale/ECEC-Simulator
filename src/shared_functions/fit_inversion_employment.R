@@ -612,7 +612,7 @@ calib_mlogit_design <- function(x) {
 
 calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), repeats = 3,
                                          challengers = CALIB_INVERSION_EMP_CHALLENGERS, retune = TRUE,
-                                         removals = list(), more_rounds = NULL) {
+                                         removals = list(), more_rounds = NULL, retuned_settings = NULL) {
 
   #----------------------------------------------------------------------------
   # Model check of the employment model (run on request; changes nothing in
@@ -643,6 +643,13 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
   #   - more_rounds (int): also score the base features at this many
   #       boosting rounds (NULL = skip), to see whether the CV's cap on
   #       rounds binds
+  #   - retuned_settings (list): settings already chosen for the feature
+  #       sets (named by challenger / removal; each max_depth,
+  #       min_child_weight, n_rounds), e.g. from an earlier run's log; the
+  #       CV is then skipped for those sets
+  #
+  # A feature set whose re-tuned settings equal the base's is fit once: its
+  # 're-tuned' row repeats the 'base settings' row.
   #
   # Returns: (list) learners (df), challengers (df: gain, both SEs, rule,
   #   settings, s, employment uncertainty on repeat-1 scores; change =
@@ -688,13 +695,17 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
                       rng_kind = RNGkind(), max_rounds = control$emp_max_rounds,
                       early_stopping = control$emp_early_stopping, cv_point = calib_emp_cv_point)
     cv_tasks <- list()
-    for (nm in names(variants)) for (g in seq_len(nrow(control$emp_grid))) {
+    for (nm in intersect(names(variants), names(retuned_settings))) {
+      settings[[nm]] <- retuned_settings[[nm]][c('max_depth', 'min_child_weight', 'n_rounds')]
+    }
+    to_tune <- setdiff(names(variants), names(retuned_settings))
+    for (nm in to_tune) for (g in seq_len(nrow(control$emp_grid))) {
       cv_tasks[[length(cv_tasks) + 1]] <- list(x = nm, g = g)
     }
-    cat('  employment check: re-tuning', length(variants), 'feature sets (', length(cv_tasks), 'CV runs )\n')
-    cv_out <- calib_run_emp_tasks(cv_tasks, cv_shared, workers, calib_emp_cv_task)
+    cat('  employment check: re-tuning', length(to_tune), 'feature sets (', length(cv_tasks), 'CV runs )\n')
+    cv_out <- if (length(cv_tasks) > 0) calib_run_emp_tasks(cv_tasks, cv_shared, workers, calib_emp_cv_task) else list()
     cv_name <- vapply(cv_tasks, `[[`, '', 'x')
-    for (nm in names(variants)) {
+    for (nm in to_tune) {
       cv <- do.call(rbind, cv_out[cv_name == nm])
       b <- which.min(cv$cv_mlogloss)
       settings[[nm]] <- list(max_depth = cv$max_depth[b], min_child_weight = cv$min_child_weight[b],
@@ -716,16 +727,23 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
   if (!is.null(more_rounds)) {
     models$more_rounds <- list(learner = 'xgboost', x = 'base', params = modifyList(emp$params, list(n_rounds = more_rounds)))
   }
+  # Re-tuned settings equal to the base's: the same fits, not run twice
+  same_as_base <- function(mn) {
+    grepl('\\|re-tuned$', mn) && isTRUE(all.equal(unlist(models[[mn]]$params[c('max_depth', 'min_child_weight', 'n_rounds')]),
+                                                   unlist(emp$params[c('max_depth', 'min_child_weight', 'n_rounds')])))
+  }
+  alias <- setNames(names(models), names(models))
+  for (mn in names(models)) if (same_as_base(mn)) alias[[mn]] <- sub('\\|re-tuned$', '|base settings', mn)
   tasks <- list()
-  for (mn in names(models)) for (fid in names(folds)) for (k in seq_len(K)) {
+  for (mn in unique(unname(alias))) for (fid in names(folds)) for (k in seq_len(K)) {
     tasks[[length(tasks) + 1]] <- c(models[[mn]], list(model = mn, fold_id = fid, k = k))
   }
-  cat('  employment check:', length(tasks), 'held-out fits (', length(models), 'models x', length(folds),
+  cat('  employment check:', length(tasks), 'held-out fits (', length(unique(unname(alias))), 'models x', length(folds),
       'repeats x', K, 'folds)\n')
   res <- calib_run_emp_tasks(tasks, a, workers)
   t_model <- vapply(tasks, `[[`, '', 'model'); t_fold <- vapply(tasks, `[[`, '', 'fold_id')
 
-  oof <- function(mn, fid, what = 'p') calib_assemble_oof(res[t_model == mn & t_fold == fid], n, what)
+  oof <- function(mn, fid, what = 'p') calib_assemble_oof(res[t_model == alias[[mn]] & t_fold == fid], n, what)
   ll_of <- function(mn) {
     sapply(names(folds), function(fid) {
       P <- oof(mn, fid)

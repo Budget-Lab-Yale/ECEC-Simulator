@@ -9,7 +9,7 @@
 # calibration's boosted trees on the same household-grouped folds.
 #
 # Usage (sbatch, from the repo root):
-#   Rscript tests/analyze_inversion_employment_check.R <estimation data dir> <year> <out rds> [repeats]
+#   Rscript tests/analyze_inversion_employment_check.R <estimation data dir> <year> <out rds> [repeats] [settings rds]
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -47,6 +47,11 @@ if (!identical(emp$fold, calib_grouped_folds(fam$hh, control$emp_folds, control$
 }
 scale_fit <- list(P = as.matrix(saved$family[, c('P.none', 'P.pt', 'P.ft')]))
 
+# Optional 5th argument: an rds with settings already chosen for the feature
+# sets (named list; each max_depth, min_child_weight, n_rounds), which skips
+# their re-tuning
+retuned <- if (length(args) >= 5) readRDS(args[5]) else NULL
+
 cat('Employment-model check:', length(fam$y), 'families,', repeats, 'repeats,', control$emp_cv_workers, 'workers\n')
 t0 <- Sys.time()
 # Besides the agreed checks: the base without the caregiver's hourly earnings
@@ -54,7 +59,8 @@ t0 <- Sys.time()
 # works), and the base at twice the CV's cap on boosting rounds
 check <- calib_employment_model_check(fam, emp, scale_fit, repeats = repeats,
                                       removals = list(without_hourly_earnings = 'pc_hourly_earnings'),
-                                      more_rounds = 2L * control$emp_max_rounds)
+                                      more_rounds = 2L * control$emp_max_rounds,
+                                      retuned_settings = retuned)
 check$minutes <- as.numeric(difftime(Sys.time(), t0, units = 'mins'))
 saveRDS(check, out_path)
 options(width = 220)

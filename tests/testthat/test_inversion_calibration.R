@@ -511,6 +511,19 @@ test_that('model check: learners and challengers on the same folds', {
   # Sharper predictions with the informative challenger: lower uncertainty
   expect_true(all(info$uncertainty < info$uncertainty_base))
   expect_equal(chk$uncertainty_base, sum(es$w * (sc$P[, 2] + sc$P[, 3]) * sc$P[, 1]) / sum(es$w), tolerance = 1e-12)
+  # Settings given in advance skip the re-tuning; settings equal to the
+  # base's reuse the base-settings fits (identical rows)
+  pre <- list(region = emp_fit$params, other_income = emp_fit$params)
+  chk2 <- calib_employment_model_check(fam, emp_fit, sc, control = emp_ctl, repeats = 2,
+                                       challengers = list(region = 'region', other_income = 'other_income'),
+                                       retune = TRUE, retuned_settings = pre)
+  expect_equal(length(chk2$cv_retuned), 0)
+  b2 <- chk2$challengers[chk2$challengers$settings == 'base settings', ]
+  r2 <- chk2$challengers[chk2$challengers$settings == 're-tuned', ]
+  expect_equal(r2$gain, b2$gain)
+  expect_equal(r2$uncertainty, b2$uncertainty)
+  base1 <- chk$challengers[chk$challengers$settings == 'base settings' & chk$challengers$change == 'added', ]
+  expect_equal(b2$gain, base1$gain, tolerance = 1e-12)
   # The multinomial logit design: race and education as dummies, no constant columns
   xm <- calib_mlogit_design(emp_fit$x)
   expect_true(all(c('pc_race_2', 'pc_educ_11', 'log_pc_hourly_earnings', 'pc_age_sq') %in% colnames(xm)))
