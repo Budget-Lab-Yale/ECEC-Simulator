@@ -153,11 +153,13 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
   if (fit$type == 'rfsrc') {
     x <- newdata[, features, drop = FALSE] %>%
       mutate(across(all_of(fit$char_features), factor))
-    n_threads <- getOption('ecec_num_threads', NULL)
-    if (!is.null(n_threads)) {
-      old_opt <- options(rf.cores = n_threads)
-      on.exit(options(old_opt), add = TRUE)
-    }
+    # Always one core: with several, rfsrc adds the trees' class frequencies
+    # in the order its threads finish, and the predicted probabilities then
+    # differ in the last digit from run to run (about 1e-15;
+    # hre2/v2dev_review/repro_enrollment). One core gives the same bits on
+    # every run and CPU count; the option is put back on exit
+    old_opt <- options(rf.cores = 1L)
+    on.exit(options(old_opt), add = TRUE)
     pr <- predict(fit$model, newdata = data.frame(x, check.names = FALSE))$predicted
     out[, fit$classes] <- pr[, fit$classes, drop = FALSE]
     return(out)
