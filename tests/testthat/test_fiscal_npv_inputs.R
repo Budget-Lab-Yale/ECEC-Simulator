@@ -188,6 +188,9 @@ test_that('fiscal NPV input tables equal the replaced code and are built once', 
   expect_identical(get_age27_earnings_by_rank(year, paths$tax_data_path, macro), old_27)
   expect_identical(get_mtr_by_parent_rank(year, 4, paths$tax_sim_path, paths$tax_data_path, 27, 31), old_mtr)
   expect_identical(get_earnings_path_by_parent_rank(year, 4, paths$tax_data_path, macro, 27, 31), old_path)
+  # Three tables and the five files they were read from, each read once
+  expect_length(ls(fiscal_npv_input_cache), 8)
+  clear_tax_units_for_npv()
   expect_length(ls(fiscal_npv_input_cache), 3)
 
   # Second call: the stored tables, without reading (the files are gone)

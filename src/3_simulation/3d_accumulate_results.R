@@ -2263,7 +2263,45 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
 fiscal_npv_input_cache <- new.env(parent = emptyenv())
 
 # Columns of a Tax-Data tax_units file the accounting reads (of about 135)
-TAX_UNITS_EARNINGS_COLUMNS <- c('parent_rank', 'weight', 'age1', 'age2', 'wages1', 'wages2')
+TAX_UNITS_NPV_COLUMNS <- c('id', 'parent_rank', 'weight', 'age1', 'age2', 'wages1', 'wages2')
+
+
+
+read_tax_units_for_npv <- function(tax_file) {
+
+  #----------------------------------------------------------------------------
+  # The columns of one Tax-Data tax_units file that the child-earnings and
+  # fiscal-NPV tables use. The same file feeds up to three tables (earnings at
+  # 27, earnings path, MTRs), so it is read once and kept until
+  # clear_tax_units_for_npv().
+  #
+  # Params:
+  #   - tax_file (chr): Path of a tax_units_<year>.csv file
+  #
+  # Returns: (data.table) Columns TAX_UNITS_NPV_COLUMNS, rows in file order
+  #----------------------------------------------------------------------------
+
+  cached_fiscal_npv_input('tax_units_file', list(tax_file),
+                          function() fread(tax_file, select = TAX_UNITS_NPV_COLUMNS))
+}
+
+
+
+clear_tax_units_for_npv <- function() {
+
+  #----------------------------------------------------------------------------
+  # Drops the tax_units files kept by read_tax_units_for_npv() (about 9 MB
+  # each); the tables built from them stay.
+  #
+  # Params: none
+  #
+  # Returns: NULL (invisible)
+  #----------------------------------------------------------------------------
+
+  keys <- ls(fiscal_npv_input_cache)
+  rm(list = keys[startsWith(keys, 'tax_units_file|')], envir = fiscal_npv_input_cache)
+  invisible(NULL)
+}
 
 
 
@@ -2364,9 +2402,8 @@ build_age27_earnings_by_rank <- function(year, tax_data_path, macro_projections)
       cpiu_future = 1.0
     }
 
-    tax_data <- fread(file.path(tax_data_path,
-                                paste0('tax_units_', year_age27, '.csv')),
-                      select = TAX_UNITS_EARNINGS_COLUMNS)
+    tax_data <- read_tax_units_for_npv(file.path(tax_data_path,
+                                                 paste0('tax_units_', year_age27, '.csv')))
 
     # Convert to individual-level: one row per 27-year-old
     # (tax unit wages combines both spouses; we need individual wages)
@@ -2797,7 +2834,7 @@ build_mtr_by_parent_rank <- function(simulation_year,
     }
 
     tax_sim <- fread(tax_sim_file, select = c('id', 'weight', 'age1', 'age2', 'mtr_wages1', 'mtr_wages2'))
-    tax_data <- fread(tax_data_file, select = c('id', 'parent_rank', 'wages1', 'wages2'))
+    tax_data <- read_tax_units_for_npv(tax_data_file)[, c('id', 'parent_rank', 'wages1', 'wages2')]
 
     # Require mtr_wages1/mtr_wages2 columns
     if (!all(c('mtr_wages1', 'mtr_wages2') %in% names(tax_sim))) {
@@ -2902,7 +2939,7 @@ build_earnings_path_by_parent_rank <- function(simulation_year,
       next
     }
 
-    tax_data <- fread(tax_file, select = TAX_UNITS_EARNINGS_COLUMNS)
+    tax_data <- read_tax_units_for_npv(tax_file)
 
     # Get CPI-U for deflation to 2025 dollars
     cpiu <- macro_projections %>%
@@ -3061,6 +3098,9 @@ calculate_child_fiscal_npv <- function(child_earnings_micro,
     start_work_age = start_work_age,
     end_work_age = end_work_age
   )
+
+  # Both tables are built: the files they were read from can go
+  clear_tax_units_for_npv()
 
   n_mtr_years <- length(unique(mtr_data$age))
   avg_mtr <- mean(mtr_data$mtr_wages)
