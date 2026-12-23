@@ -1633,7 +1633,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       ),
       max_evals             = if (exists('calib_max_evals') && !is.null(calib_max_evals)) calib_max_evals else 150,
       fixed_lambda          = if (exists('calib_lambda')) calib_lambda else NULL,
-      emp_check             = exists('calib_emp_check') && isTRUE(calib_emp_check)
+      emp_check             = exists('calib_emp_check') && isTRUE(calib_emp_check),
+      emp_features          = if (exists('calib_emp_features') && !is.null(calib_emp_features)) calib_emp_features else CALIB_INVERSION_EMP_FEATURES
     )
     cat('Calibration complete!\n')
     return(invisible(NULL))

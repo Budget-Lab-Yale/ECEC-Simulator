@@ -67,6 +67,7 @@ Rscript src/main.R --help
 | `--calib-grid` | | Pick the reference point from a coarse constants-only grid instead (adds about 20 minutes) |
 | `--calib-max-evals` | | Outer-loop evaluations (default 60) |
 | `--calib-method` | | `redesign` (default) or `inversion`. `inversion` turns on the inversion calibration (see Model Flow): ACS processing adds care probabilities with the caregiver in each work state, and calibration fits an employment model once and inverts every family's preferences. Give it to both the processing run and the calibration run |
+| `--calib-emp-features` | | Inversion calibration: comma-separated features of the employment model (default: the 13 of `CALIB_INVERSION_EMP_FEATURES`; e.g. the same list without `pc_hourly_earnings`) |
 | `--calib-emp-check` | | Inversion calibration: also run the employment-model check (other learners, feature challengers) |
 | `--nsece-year` | | NSECE survey year to calibrate on: `2024` (default, production) or `2019` (comparison). Sets the paired ACS year, which is the model base year (see Calibration year below). Pass the same value when reusing a run with `-N`, `-A`, or `-C` |
 | `--calib-target1-name` | | First calibration target (default: `part_cost`) |

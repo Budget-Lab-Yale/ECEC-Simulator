@@ -248,7 +248,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
                                       output_dir, data_dir, start = NULL, targets = NULL,
                                       control = list(), max_evals = 150, fixed_lambda = NULL,
                                       emp_check = FALSE, stop_tol = CALIB_OUTER_STOP_TOL,
-                                      bins_rule_z = 2) {
+                                      bins_rule_z = 2, emp_features = CALIB_INVERSION_EMP_FEATURES) {
 
   #----------------------------------------------------------------------------
   # Runs the inversion calibration and writes its outputs (same files as the
@@ -283,6 +283,9 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   #   - bins_rule_z (dbl): the bins of predicted employment are applied when
   #       some decile's predicted and actual employment differ by more than
   #       this many sampling standard errors
+  #   - emp_features (chr vec): features of the employment model, a subset
+  #       of CALIB_INVERSION_EMP_FEATURES (the default) and
+  #       CALIB_INVERSION_EMP_CHALLENGERS
   #
   # Returns: (list) search result (invisible)
   #----------------------------------------------------------------------------
@@ -300,6 +303,11 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     stop('run_calibration_inversion: fixed lambda must be in (0, 1].')
   }
   states <- c('none', 'pt', 'ft')
+  known_features <- unique(c(CALIB_INVERSION_EMP_FEATURES, unlist(CALIB_INVERSION_EMP_CHALLENGERS)))
+  if (length(emp_features) == 0 || anyDuplicated(emp_features) > 0 || !all(emp_features %in% known_features)) {
+    stop('run_calibration_inversion: employment features must be distinct names among ',
+         paste(known_features, collapse = ', '), '.')
+  }
   cat('Inversion calibration: targets', paste(names(targets), round(targets, 3), sep = ' = ', collapse = ', '), '\n')
 
   #--- Inner-loop data (as the default calibration builds it)
@@ -340,14 +348,13 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   #--- Employment model: fit once, money term off
   data <- calib_inversion_employment_features(data, processed_acs$parent_units, processed_acs$households)
   saveRDS(data, file.path(data_dir, paste0('calibration_inner_data_', calib_year, '.rds')))
-  fam <- calib_inversion_family_table(
-    data, unique(c(CALIB_INVERSION_EMP_FEATURES, unlist(CALIB_INVERSION_EMP_CHALLENGERS)))
-  )
+  fam <- calib_inversion_family_table(data, known_features)
   groups <- sort(unique(fam$group))
-  cat('Inversion calibration: employment model on', length(fam$y), 'families,',
-      length(CALIB_INVERSION_EMP_FEATURES), 'features\n')
+  cat('Inversion calibration: employment model on', length(fam$y), 'families,', length(emp_features),
+      'features', if (identical(emp_features, CALIB_INVERSION_EMP_FEATURES)) '(the default list)' else
+        paste0('(NOT the default list: ', paste(emp_features, collapse = ', '), ')'), '\n')
   t_emp <- Sys.time()
-  emp <- fit_inversion_employment(fam$Z, fam$y, fam$w, fam$hh, CALIB_INVERSION_EMP_FEATURES, control)
+  emp <- fit_inversion_employment(fam$Z, fam$y, fam$w, fam$hh, emp_features, control)
   sc <- calib_fit_employment_scale(emp$F, fam$y, fam$w, fam$group, groups)
   minutes_emp <- as.numeric(difftime(Sys.time(), t_emp, units = 'mins'))
   P_raw <- calib_softmax_rows(emp$F)$P
@@ -391,7 +398,10 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   if (emp_check) {
     cat('Inversion calibration: employment-model check\n')
     t_chk <- Sys.time()
-    check <- calib_employment_model_check(fam, emp, sc, control)
+    check <- calib_employment_model_check(
+      fam, emp, sc, control,
+      challengers = lapply(CALIB_INVERSION_EMP_CHALLENGERS, setdiff, emp_features) %>% purrr::keep(~ length(.x) > 0)
+    )
     check$minutes <- as.numeric(difftime(Sys.time(), t_chk, units = 'mins'))
     print(check$learners, digits = 5)
     print(check$challengers[, c('challenger', 'settings', 'gain', 'se_household', 'se_nb', 'meets_rule',
@@ -479,7 +489,8 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     targets_met = result$hit,
     achieved = list(center_participation = el$center_participation, center_hours = el$center_hours,
                     employment_cost = el$employment_cost, hours_income = el$hours_income),
-    employment_model = list(scale = sc$s, bins_applied = bins_needed, max_depth = emp$params$max_depth,
+    employment_model = list(features = paste(emp_features, collapse = ', '),
+                            scale = sc$s, bins_applied = bins_needed, max_depth = emp$params$max_depth,
                             min_child_weight = emp$params$min_child_weight, n_rounds = emp$params$n_rounds)
   )
   write_demand_params_full_precision(params, file.path(output_dir, paste0('demand_params_', calib_year, '.yaml')))
@@ -497,7 +508,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     err = result$err, hit = result$hit, binding = result$binding, method = result$method,
     result = strip(result), result_other = result_other,
     exactness = result$fit$exactness, floored = result$fit$floored,
-    employment = list(features = CALIB_INVERSION_EMP_FEATURES, cv = emp$cv, params = emp$params,
+    employment = list(features = emp_features, cv = emp$cv, params = emp$params,
                       loglik_heldout_raw = sc$loglik_raw, loglik_insample_raw = ll_in,
                       s = sc$s, s_at_bound = sc$at_bound, loglik = sc$loglik, loglik_s1 = sc$loglik_s1,
                       profile = sc$profile, delta = sc$delta, group_share_resid = sc$resid,

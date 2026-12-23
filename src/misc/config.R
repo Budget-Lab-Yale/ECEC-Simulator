@@ -46,6 +46,7 @@ parse_args <- function() {
   calib_max_evals         <- NULL  # Redesign: outer-loop evaluations (NULL = 60)
   calib_method            <- 'redesign'  # 'inversion': per-family inversion of preferences (care by work state in 1b, employment model fit once)
   calib_emp_check         <- FALSE # Inversion: also run the employment-model check (learners, feature challengers)
+  calib_emp_features      <- NULL  # Inversion: employment-model features (NULL = CALIB_INVERSION_EMP_FEATURES)
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
@@ -148,6 +149,9 @@ parse_args <- function() {
     } else if (arg == '--calib-method') {
       calib_method <- consume_arg('--calib-method')
       if (!calib_method %in% c('redesign', 'inversion')) stop('Error: --calib-method must be redesign or inversion')
+    } else if (arg == '--calib-emp-features') {
+      calib_emp_features <- trimws(strsplit(consume_arg('--calib-emp-features'), ',')[[1]])
+      if (length(calib_emp_features) == 0 || any(calib_emp_features == '')) stop('Error: --calib-emp-features needs a comma-separated list of feature names')
     } else if (arg == '--calib-emp-check') {
       calib_emp_check <- TRUE
       i <- i + 1
@@ -294,6 +298,7 @@ parse_args <- function() {
     calib_max_evals         = calib_max_evals,
     calib_method            = calib_method,
     calib_emp_check         = calib_emp_check,
+    calib_emp_features      = calib_emp_features,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
     slurm_year_index        = slurm_year_index,
@@ -365,6 +370,8 @@ print_usage <- function() {
   cat('  --calib-method <m>          redesign (default) or inversion. inversion: ACS processing adds care\n')
   cat('                              probabilities with the caregiver in each work state; calibration fits an\n')
   cat('                              employment model once and inverts every family\'s preferences\n')
+  cat('  --calib-emp-features <f,..> Inversion: features of the employment model, comma-separated (default: the\n')
+  cat('                              13 of CALIB_INVERSION_EMP_FEATURES)\n')
   cat('  --calib-emp-check           Inversion: also run the employment-model check (other learners,\n')
   cat('                              feature challengers) and save it with the calibration diagnostics\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')

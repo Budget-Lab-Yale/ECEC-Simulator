@@ -68,6 +68,7 @@ if (interactive()) {
   calib_max_evals          <- NULL  # Outer-loop evaluations (NULL = 60)
   calib_method             <- 'redesign'  # 'inversion': per-family inversion of preferences
   calib_emp_check          <- F     # Inversion: also run the employment-model check
+  calib_emp_features       <- NULL  # Inversion: employment-model features (NULL = the default 13)
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
