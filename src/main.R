@@ -55,6 +55,7 @@ if (interactive()) {
   expected_only            <- F  # Skip choice draws; probability-linear outputs only
   seed_offset              <- 0
   solver_workers           <- NULL  # Worker processes for the equilibrium solver (NULL = SLURM CPUs, else 1)
+  price_solver             <- 'lbfgsb'  # Equilibrium price solver: 'lbfgsb' or 'newton'
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
   calib_data_only          <- F  # Set to TRUE to save the calibration inner-loop data and stop
