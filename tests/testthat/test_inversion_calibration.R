@@ -10,7 +10,7 @@
 
 
 
-make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger') {
+make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger', production_families = FALSE) {
 
   #----------------------------------------------------------------------------
   # A small fitted chain (all six stages) whose care outcomes depend on the
@@ -21,6 +21,9 @@ make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger')
   #   - seed (int): random seed
   #   - n_pu (int): parent units
   #   - c1_family (chr): model family of stage C1 ('ranger' or 'rfsrc')
+  #   - production_families (logical): fit the other stages with the model
+  #       families of the production chain (A, BR, C2R xgboost seed
+  #       ensembles, B xgboost random forest, C2 glmnet), small
   #
   # Returns: (list) stages, cf (child features), pf (pair features),
   #   households, parent_units, cutpoints
@@ -69,7 +72,18 @@ make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger')
   } else {
     sp
   }
-  stages <- fit_ecec_chain(tr, list(A = sp, C1 = sp_c1, B = sp, C2 = sp, BR = sp, C2R = sp))
+  stage_specs <- list(A = sp, C1 = sp_c1, B = sp, C2 = sp, BR = sp, C2R = sp)
+  if (production_families) {
+    sp_xgb <- list(family = 'xgboost', max_depth = 2, eta = 0.3, min_child_weight = 1, max_rounds = 60,
+                   early_stopping_rounds = 10, n_seeds = 2, lambda = 0.1)
+    stage_specs <- list(
+      A = sp_xgb, C1 = sp_c1,
+      B = list(family = 'xgboost_rf', num_parallel_tree = 20, max_depth = 3, min_child_weight = 1,
+               colsample_bynode = 0.5, subsample = 0.632, nrounds = 1, lambda = 0.05),
+      C2 = list(family = 'glmnet', alpha = 1, lambda = 0.1), BR = sp_xgb, C2R = sp_xgb
+    )
+  }
+  stages <- fit_ecec_chain(tr, stage_specs)
   list(stages = stages, cf = cf, pf = pf, households = households, parent_units = parent_units,
        cutpoints = cutpoints)
 }
@@ -869,11 +883,18 @@ old_ecec_state_income_diagnostic <- function(stages, child_features, income_pcti
 
 
 
-for (c1_family in c('ranger', 'rfsrc')) {
+for (c1_family in c('ranger', 'rfsrc', 'rfsrc with the production families')) {
   test_that(paste0('per-state chain and diagnostic reuse known marginals with identical results (C1 = ',
                    c1_family, ')'), {
-    if (c1_family == 'rfsrc') skip_if_not_installed('randomForestSRC')
-    fx <- make_state_chain_fixture(n_pu = 180, c1_family = c1_family)
+    if (c1_family != 'ranger') skip_if_not_installed('randomForestSRC')
+    if (c1_family == 'rfsrc with the production families') {
+      skip_if_not_installed('xgboost')
+      skip_if_not_installed('glmnet')
+      # More than one prediction thread, as in a processing run
+      withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 2)
+    }
+    fx <- make_state_chain_fixture(n_pu = 180, c1_family = sub(' .*', '', c1_family),
+                                   production_families = c1_family == 'rfsrc with the production families')
     specs <- get_ecec_imputation_specs()
     pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
     chain <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40)
@@ -947,10 +968,13 @@ test_that('known marginals are reused only for rows whose features are all equal
 
 test_that('xgboost threads held for a whole chain prediction: same predictions, boosters left as they were', {
   skip_if_not_installed('xgboost')
-  fx <- make_state_chain_fixture(n_pu = 150)
+  skip_if_not_installed('glmnet')
+  skip_if_not_installed('randomForestSRC')
+  fx <- make_state_chain_fixture(n_pu = 150, c1_family = 'rfsrc', production_families = TRUE)
   pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+  # Two seed members in each of A, BR, C2R and the forest-mode booster of B
   boosters <- collect_xgb_boosters(fx$stages)
-  expect_gt(length(boosters), 5)
+  expect_length(boosters, 7)
   raw_before <- lapply(boosters, function(b) b$raw)
   saved_before <- lapply(boosters, xgboost::xgb.save.raw)
   nthread_of <- function(b) as.integer(xgboost::xgb.config(b)$learner$generic_param$nthread)
@@ -1010,13 +1034,10 @@ test_that('forest rows predicted on worker processes equal the in-process predic
   withr::local_options(ecec_rfsrc_workers = 2, ecec_rfsrc_min_rows = 10)
   on.exit(stop_rfsrc_cluster(), add = TRUE)
   expect_identical(rfsrc_predict_workers(), 2L)
-  seed_mid <- get0('.Random.seed', envir = globalenv())
   m_two <- predict_ecec_marginals(fx$stages, fx$cf, specs)
   skip_if(isTRUE(.rfsrc_pool$failed), 'worker processes cannot be started here')
   expect_false(is.null(.rfsrc_pool$cl))
   expect_identical(m_two, m_one)
-  # Starting the workers and predicting on them leaves R's random stream alone
-  expect_identical(get0('.Random.seed', envir = globalenv()), seed_mid)
   expect_identical(predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40), one)
 
   # The forest itself, rows in order, with a block boundary inside a family
@@ -1028,7 +1049,14 @@ test_that('forest rows predicted on worker processes equal the in-process predic
   old_opt <- options(rf.cores = 1L)
   direct <- predict(fx$stages$C1$fit$model, newdata = x)$predicted
   options(old_opt)
+  # Starting workers and predicting on them leaves R's random number stream
+  # alone (an in-process forest prediction draws from it)
+  stop_rfsrc_cluster()
+  set.seed(99)
+  seed_mid <- get('.Random.seed', envir = globalenv())
   expect_identical(unname(predict_rfsrc_rows(fx$stages$C1$fit$model, x)), unname(direct))
+  expect_false(is.null(.rfsrc_pool$cl))
+  expect_identical(get('.Random.seed', envir = globalenv()), seed_mid)
   expect_identical(unname(predict_rfsrc_rows(fx$stages$C1$fit$model, x[1:7, ])),
                    unname(direct[1:7, , drop = FALSE]))
 
