@@ -1,0 +1,518 @@
+#------------------------------------------------------------------------------
+# run_calibration_inversion.R
+#
+# The inversion calibration (--calib-method inversion). Every family gets
+# its own preference terms, solved in closed form so that the nested logit
+# reproduces given baseline probabilities exactly for any (beta, rho,
+# lambda):
+#
+#   care        alpha^C_f(c | e) = lambda log q_f(c | e) - V_f(e, c)
+#   employment  a_f(e) = log P_f(e) - log P_f(none)
+#
+# q_f(c | e): the imputation chain's care probabilities with the caregiver
+#   in work state e (1b with the same switch: p_enrollment.<e>, p_joint.<e>;
+#   the observed state is the chain's ordinary output).
+# P_f(e): the employment model of fit_inversion_employment.R, fit once
+#   before the search (out-of-fold boosted-tree scores, one scale, constants
+#   by targeting group).
+# V = beta u_rho(net income at baseline budgets). The family's money term is
+# absorbed by its care terms, so the inclusive values are the same for every
+# family at baseline and a_f(e) is the target log odds.
+#
+# (beta, rho, lambda) are then searched for the three elasticity targets
+# with nothing refit inside the search (calibrate_outer_inversion(), damped
+# Gauss-Newton; lambda at most 1).
+#
+# Called from: 2a (run_calibration), --calib-method inversion
+#------------------------------------------------------------------------------
+
+
+
+calib_inversion_care_targets <- function(data, enrollment, enrollment_joint, tolerance = 1e-12) {
+
+  #----------------------------------------------------------------------------
+  # Care probabilities within each work state, in choice-catalog order, from
+  # the enrollment tables' per-state columns.
+  #
+  # Params:
+  #   - data (list): build_calibration_inner_data() output (labels = the
+  #       chain's probabilities at the observed state)
+  #   - enrollment (df): child marginals with p_enrollment.none / .pt / .ft
+  #   - enrollment_joint (df): pair joints with p_joint.none / .pt / .ft
+  #   - tolerance (dbl): largest allowed gap between the observed-state
+  #       column and the labels
+  #
+  # Returns: (list) by type: q (n x K; each work state's block sums to 1)
+  #----------------------------------------------------------------------------
+
+  states <- c('none', 'pt', 'ft')
+  if (!all(paste0('p_enrollment.', states) %in% names(enrollment))) {
+    stop('--calib-method inversion needs an ACS interface processed with --calib-method inversion ',
+         '(the enrollment table has no p_enrollment.none / .pt / .ft columns). Rerun ACS processing ',
+         'with the switch, then pass that interface with -A.')
+  }
+  classes <- CHILD_CARE_CHOICES
+  class_key <- paste(classes$ecec_type, classes$hours_choice)
+  enrollment <- data.table::as.data.table(enrollment)
+  out <- list()
+  for (type in names(data)) {
+    d <- data[[type]]
+    pair <- !is.null(d$oop2)
+    catalog <- get_choice_catalog(if (pair) 2 else 1)
+    n <- nrow(d$NI)
+    q <- matrix(0, n, ncol(d$NI))
+    if (!pair) {
+      idx <- match(paste(enrollment$hh_id, enrollment$child_id), paste(d$units$hh_id, d$units$child_id.1))
+      cls <- match(paste(enrollment$ecec_choice, enrollment$ecec_hours_choice), class_key)
+      keep <- !is.na(idx)
+      for (e in states) {
+        block <- matrix(0, n, nrow(classes))
+        block[cbind(idx[keep], cls[keep])] <- enrollment[[paste0('p_enrollment.', e)]][keep]
+        q[, catalog$employment_choice == e] <- block
+      }
+    } else {
+      if (!all(paste0('p_joint.', states) %in% names(enrollment_joint))) {
+        stop('--calib-method inversion: the pair-joint enrollment table has no p_joint.none / .pt / .ft columns.')
+      }
+      ej <- data.table::as.data.table(enrollment_joint)
+      idx <- match(paste(ej$hh_id, ej$parent_unit_id, ej$child_id_1, ej$child_id_2),
+                   paste(d$units$hh_id, d$units$parent_unit_id, d$units$child_id.1, d$units$child_id.2))
+      cell <- (match(paste(ej$ecec_choice_1, ej$ecec_hours_choice_1), class_key) - 1L) * nrow(classes) +
+        match(paste(ej$ecec_choice_2, ej$ecec_hours_choice_2), class_key)
+      keep <- !is.na(idx)
+      for (e in states) {
+        block <- matrix(0, n, nrow(classes)^2)
+        block[cbind(idx[keep], cell[keep])] <- ej[[paste0('p_joint.', e)]][keep]
+        q[, catalog$employment_choice == e] <- block
+      }
+      rm(ej)
+    }
+    for (e in states) {
+      cols <- catalog$employment_choice == e
+      bad <- abs(rowSums(q[, cols, drop = FALSE]) - 1) > 1e-6
+      if (any(bad)) {
+        stop('calib_inversion_care_targets: ', sum(bad), ' ', type, ' rows have care probabilities at work state ',
+             e, ' that do not sum to 1 (e.g. hh_id ', d$units$hh_id[which(bad)[1]], ').')
+      }
+      r <- which(as.character(d$e_obs) == e)
+      gap <- if (length(r) > 0) max(abs(q[r, cols, drop = FALSE] - d$labels[r, , drop = FALSE])) else 0
+      if (gap > tolerance) {
+        stop('calib_inversion_care_targets: ', type, ' care probabilities at the observed work state (', e,
+             ') differ from the chain\'s output by up to ', signif(gap, 3), '.')
+      }
+    }
+    out[[type]] <- list(q = q)
+  }
+  out
+}
+
+
+
+calib_income_quintiles <- function(data) {
+
+  #----------------------------------------------------------------------------
+  # Income quintile of every row: family income net of taxes if the
+  # caregiver does not work, before care costs; quintile cutpoints over
+  # non-caregiver families (family weights). (As the calibration experiments'
+  # drivers, tests/analyze_calib_mle_experiments.R.)
+  #
+  # Params:
+  #   - data (list): inner-loop data
+  #
+  # Returns: (list) by type: quintile 1..5 per row
+  #----------------------------------------------------------------------------
+
+  y <- lapply(data, function(d) {
+    catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
+    B <- if (is.null(d$NI_raw)) 0 else d$NI_raw - d$NI
+    (d$NI + d$C + B)[, which(catalog$employment_choice == 'none')[1]]
+  })
+  yy <- unlist(lapply(names(data), function(t) y[[t]][!data[[t]]$caregiver]))
+  ww <- unlist(lapply(names(data), function(t) data[[t]]$w_emp[!data[[t]]$caregiver]))
+  o <- order(yy)
+  cw <- cumsum(ww[o]) / sum(ww)
+  breaks <- sapply(c(0.2, 0.4, 0.6, 0.8), function(q) yy[o][which(cw >= q)[1]])
+  lapply(y, function(v) findInterval(v, breaks, left.open = TRUE) + 1L)
+}
+
+
+
+calib_inversion_summary <- function(pred, data) {
+
+  #----------------------------------------------------------------------------
+  # Summary measures of a model's baseline probabilities (non-caregiver
+  # families, family weights), defined as in the calibration experiments'
+  # memos:
+  #   - employment uncertainty: mean of p (1 - p), p = the model's
+  #     probability that the caregiver works
+  #   - cost gap: expected out-of-pocket care cost (incl. the budget term of
+  #     3+ child families) if the caregiver works full time minus if she does
+  #     not, at the model's care probabilities within each state
+  #   - employment log-likelihood: mean log probability of the observed state
+  #   - employment rate by income quintile (calib_income_quintiles())
+  #
+  # Params:
+  #   - pred (list): predict_calibration_inner() output
+  #   - data (list): inner-loop data
+  #
+  # Returns: (list) uncertainty, employment, cost_gap (all, c1, c2plus),
+  #   emp_ll, p_obs_below_0.01, by_income (df), paid_care_by_state (df:
+  #   child-weighted share in paid care within each work state, by observed
+  #   state)
+  #----------------------------------------------------------------------------
+
+  states <- c('none', 'pt', 'ft')
+  paid_types <- c('High-Priced Center-Based', 'Low-Priced Center-Based', 'Home-Based', 'Other Paid')
+  q5 <- calib_income_quintiles(data)
+  fam <- list(); paid <- list()
+  for (type in setdiff(names(pred), 'margins')) {
+    d <- data[[type]]
+    pr <- pred[[type]]$probs
+    pair <- !is.null(d$oop2)
+    catalog <- get_choice_catalog(if (pair) 2 else 1)
+    keep <- !d$caregiver
+    B <- if (is.null(d$NI_raw)) 0 else d$NI_raw - d$NI
+    cost <- d$C + B
+    nest_cost <- sapply(states, function(e) {
+      cols <- catalog$employment_choice == e
+      rowSums(pr$p_care_given_emp[, cols, drop = FALSE] * cost[, cols, drop = FALSE])
+    })
+    e <- match(d$e_obs, states)
+    pw <- pr$p_emp[, 'pt'] + pr$p_emp[, 'ft']
+    fam[[type]] <- tibble(type = type, quintile = q5[[type]], w = d$w_emp, work_obs = d$e_obs != 'none',
+                          pw = pw, gap = nest_cost[, 'ft'] - nest_cost[, 'none'],
+                          p_obs = pr$p_emp[cbind(seq_along(e), e)])[keep, ]
+    wc <- cbind(d$w_child)
+    for (slot in seq_len(ncol(wc))) {
+      type_col <- if (slot == 1) catalog$child1_ecec_type else catalog$child2_ecec_type
+      share <- sapply(states, function(s) {
+        rowSums(pr$p_care_given_emp[, catalog$employment_choice == s & type_col %in% paid_types, drop = FALSE])
+      })
+      paid[[paste(type, slot)]] <- tibble(observed_state = d$e_obs, w = wc[, slot], none = share[, 'none'],
+                                          pt = share[, 'pt'], ft = share[, 'ft'])[keep, ]
+    }
+  }
+  fam <- bind_rows(fam)
+  list(uncertainty = weighted.mean(fam$pw * (1 - fam$pw), fam$w),
+       employment = weighted.mean(fam$pw, fam$w),
+       cost_gap = c(all = weighted.mean(fam$gap, fam$w),
+                    c1 = with(fam[fam$type == 'c1', ], weighted.mean(gap, w)),
+                    c2plus = with(fam[fam$type == 'c2plus', ], weighted.mean(gap, w))),
+       emp_ll = weighted.mean(log(pmax(fam$p_obs, 1e-300)), fam$w),
+       p_obs_below_0.01 = weighted.mean(fam$p_obs < 0.01, fam$w),
+       by_income = fam %>% group_by(quintile) %>%
+         summarise(families = sum(w), emp_data = weighted.mean(work_obs, w),
+                   emp_model = weighted.mean(pw, w), uncertainty = weighted.mean(pw * (1 - pw), w),
+                   cost_gap = weighted.mean(gap, w), .groups = 'drop'),
+       paid_care_by_state = bind_rows(paid) %>% group_by(observed_state) %>%
+         summarise(children = sum(w), paid_none = weighted.mean(none, w), paid_pt = weighted.mean(pt, w),
+                   paid_ft = weighted.mean(ft, w), .groups = 'drop'))
+}
+
+
+
+write_demand_params_full_precision <- function(params, path) {
+
+  #----------------------------------------------------------------------------
+  # Writes the demand parameter file with every number at 17 significant
+  # digits (enough to read a double back exactly). yaml::write_yaml()'s
+  # `precision` caps at 15, which is what the default calibration writes.
+  #
+  # Params:
+  #   - params (list): parameter list
+  #   - path (chr): output file
+  #
+  # Returns: (chr) path (invisible)
+  #----------------------------------------------------------------------------
+
+  full <- function(x) {
+    if (is.list(x)) return(lapply(x, full))
+    if (is.double(x)) {
+      out <- sprintf('%.17g', x)
+      # A float needs a decimal point or exponent to be read back as one
+      plain <- !grepl('[.eE]|Inf|NaN', out)
+      out[plain] <- paste0(out[plain], '.0')
+      class(out) <- 'verbatim'
+      return(out)
+    }
+    x
+  }
+  writeLines(yaml::as.yaml(full(params)), path, sep = '')
+  invisible(path)
+}
+
+
+
+run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, price_wedge_cache,
+                                      supply_prices, other_paid_base_price, policies, calib_year,
+                                      output_dir, data_dir, start = NULL, targets = NULL,
+                                      control = list(), max_evals = 150, fixed_lambda = NULL,
+                                      emp_check = FALSE, stop_tol = CALIB_OUTER_STOP_TOL,
+                                      bins_rule_z = 2) {
+
+  #----------------------------------------------------------------------------
+  # Runs the inversion calibration and writes its outputs (same files as the
+  # default calibration, so the simulation reads them unchanged, plus
+  # calibration_inversion_<year>.rds with the employment model, its check
+  # tables and the search).
+  #
+  # Params:
+  #   - processed_acs (list): ACS tables (households, household_members,
+  #       parent_units, children, enrollment, enrollment_joint), processed
+  #       with --calib-method inversion
+  #   - tax_shells (list): load_tax_shells() for the calibration year
+  #   - tax_shell_id (chr): validate_tax_shells() id, recorded in the output
+  #   - price_wedge_cache (df): compute_price_wedge_cache() output
+  #   - supply_prices (num vec): baseline prices by sector
+  #   - other_paid_base_price (dbl): Other Paid base price
+  #   - policies (list): baseline policies (load_scenario_policies())
+  #   - calib_year (int): calibration (ACS base) year
+  #   - output_dir (chr): estimation output folder (demand params, alphas)
+  #   - data_dir (chr): estimation data folder (diagnostics)
+  #   - start (num vec): named beta, rho, lambda starting point; NULL =
+  #       CALIB_DEFAULT_START
+  #   - targets (num vec): named center_participation (or center_hours),
+  #       employment_cost, hours_income; NULL = defaults from constants.R
+  #   - control (list): calib_inner_control() settings of the employment
+  #       model (emp_*)
+  #   - max_evals (int): cap on elasticity evaluations of one search
+  #   - fixed_lambda (dbl): hold lambda fixed (NULL = estimate it, at most 1)
+  #   - emp_check (lgl): also run calib_employment_model_check()
+  #   - stop_tol (dbl): the production stopping rule: the search stops once
+  #       the sum of squared relative target misses is below this
+  #   - bins_rule_z (dbl): the bins of predicted employment are applied when
+  #       some decile's predicted and actual employment differ by more than
+  #       this many sampling standard errors
+  #
+  # Returns: (list) search result (invisible)
+  #----------------------------------------------------------------------------
+
+  t_start <- Sys.time()
+  if (is.null(targets)) {
+    targets <- c(center_participation = DEFAULT_CARE_ELASTICITY_TARGET,
+                 employment_cost      = DEFAULT_CARE_COST_ELASTICITY_TARGET,
+                 hours_income         = DEFAULT_INCOME_ELASTICITY_TARGET)
+  }
+  stopifnot(length(targets) == 3,
+            names(targets)[1] %in% c('center_participation', 'center_hours'),
+            identical(names(targets)[2:3], c('employment_cost', 'hours_income')))
+  if (!is.null(fixed_lambda) && !(fixed_lambda > 0 && fixed_lambda <= 1)) {
+    stop('run_calibration_inversion: fixed lambda must be in (0, 1].')
+  }
+  states <- c('none', 'pt', 'ft')
+  cat('Inversion calibration: targets', paste(names(targets), round(targets, 3), sep = ' = ', collapse = ', '), '\n')
+
+  #--- Inner-loop data (as the default calibration builds it)
+  parent_units_by_type <- prepare_parent_units(
+    parent_units       = tibble(processed_acs$parent_units),
+    children           = tibble(processed_acs$children),
+    households         = tibble(processed_acs$households),
+    tax_shells         = tax_shells,
+    cached_price_wedge = price_wedge_cache
+  )
+  acs_income_pctiles <- compute_income_pctiles(processed_acs$children, processed_acs$households)
+  child_features <- build_ecec_features(
+    children          = processed_acs$children,
+    parent_units      = processed_acs$parent_units,
+    households        = processed_acs$households,
+    household_members = processed_acs$household_members,
+    enrollment        = NULL,
+    income_pctiles    = acs_income_pctiles,
+    source_label      = 'ACS (calibration)',
+    is_nsece          = FALSE
+  )
+  budget_fn <- function(units, n_children) {
+    units %>%
+      apply_tax_policies(policies, n_children, calib_year) %>%
+      compute_policy_components(supply_prices, n_children,
+                                list(other_paid_base_price = other_paid_base_price), policies)
+  }
+  data <- build_calibration_inner_data(parent_units_by_type, child_features,
+                                       processed_acs$enrollment, processed_acs$enrollment_joint,
+                                       budget_fn)
+  rm(parent_units_by_type, child_features)
+
+  #--- Care probabilities within each work state; budget term of 3+ child
+  # families from them (the inverted model's own care probabilities)
+  inv_targets <- calib_inversion_care_targets(data, processed_acs$enrollment, processed_acs$enrollment_joint)
+  data <- apply_budget_term(data, budget_term_B(data, expected_child_oop(data, lapply(inv_targets, `[[`, 'q'))))
+
+  #--- Employment model: fit once, money term off
+  data <- calib_inversion_employment_features(data, processed_acs$parent_units, processed_acs$households)
+  saveRDS(data, file.path(data_dir, paste0('calibration_inner_data_', calib_year, '.rds')))
+  fam <- calib_inversion_family_table(
+    data, unique(c(CALIB_INVERSION_EMP_FEATURES, unlist(CALIB_INVERSION_EMP_CHALLENGERS)))
+  )
+  groups <- sort(unique(fam$group))
+  cat('Inversion calibration: employment model on', length(fam$y), 'families,',
+      length(CALIB_INVERSION_EMP_FEATURES), 'features\n')
+  t_emp <- Sys.time()
+  emp <- fit_inversion_employment(fam$Z, fam$y, fam$w, fam$hh, CALIB_INVERSION_EMP_FEATURES, control)
+  sc <- calib_fit_employment_scale(emp$F, fam$y, fam$w, fam$group, groups)
+  minutes_emp <- as.numeric(difftime(Sys.time(), t_emp, units = 'mins'))
+  P_raw <- calib_softmax_rows(emp$F)$P
+  ll_in <- calib_emp_loglik(calib_softmax_rows(emp$F_insample)$P, fam$y, fam$w)
+  cat(sprintf(paste0('  boosted trees: depth %d, min child weight %g, %d rounds | held-out log-likelihood %.5f ',
+                     '(same-family %.5f)\n'),
+              emp$params$max_depth, emp$params$min_child_weight, emp$params$n_rounds, sc$loglik_raw, ll_in))
+  cat(sprintf('  scale s = %.4f%s | log-likelihood %.5f (s = 1 with group constants %.5f) | largest group share gap %.1e\n',
+              sc$s, if (sc$at_bound) ' (AT A BOUND of its search interval)' else '', sc$loglik, sc$loglik_s1,
+              sc$max_resid))
+
+  #--- Calibration tables on the held-out predictions, before and after the
+  # scale; the bins rule
+  q5 <- calib_income_quintiles(data)
+  fam_q5 <- unlist(lapply(names(data), function(type) {
+    q5[[type]][match(fam$family[fam$type == type], calib_inversion_rows(data[[type]], type)$family)]
+  }))
+  tabs <- function(P, label) {
+    rbind(
+      calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, calib_weighted_bins(P[, 2] + P[, 3], fam$w, 10),
+                                  paste(label, '| decile of predicted work')),
+      calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam$group, paste(label, '| targeting group')),
+      calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam_q5, paste(label, '| income quintile'))
+    )
+  }
+  tables <- list(raw = tabs(P_raw, 'held-out scores, no scale or constants'),
+                 scaled = tabs(sc$P, 'after scale and group constants'))
+  dec <- tables$scaled[grepl('decile', tables$scaled$table), ]
+  bins_needed <- any(abs(dec$z) > bins_rule_z)
+  cat(sprintf('  deciles of predicted work after the scale: largest |actual - predicted| / SE = %.2f -> bins %s\n',
+              max(abs(dec$z)), if (bins_needed) 'APPLIED (rule: > 2 SE)' else 'not applied (rule: > 2 SE)'))
+  bins <- calib_fit_employment_bins(emp$F, sc$s, fam$y, fam$w, fam$group, groups, sc$P[, 2] + sc$P[, 3])
+  tables$bins <- tabs(bins$P, 'after scale, group constants and bins')
+  # The bins table's own deciles are of its own predictions; also show the
+  # bins model on the deciles that define the bins
+  tables$bins_on_scaled_deciles <- calib_emp_calibration_table(
+    bins$P, fam$y, fam$w, fam$hh, bins$bin, 'bins model | decile of predicted work after the scale'
+  )
+
+  check <- NULL
+  if (emp_check) {
+    cat('Inversion calibration: employment-model check\n')
+    t_chk <- Sys.time()
+    check <- calib_employment_model_check(fam, emp, sc, control)
+    check$minutes <- as.numeric(difftime(Sys.time(), t_chk, units = 'mins'))
+    print(check$learners, digits = 5)
+    print(check$challengers[, c('challenger', 'settings', 'gain', 'se_household', 'se_nb', 'meets_rule',
+                                'uncertainty')], digits = 5)
+  }
+
+  #--- Search for (beta, rho, lambda)
+  if (is.null(start)) {
+    start <- CALIB_DEFAULT_START
+    cat('Inversion calibration: default starting point (CALIB_DEFAULT_START)\n')
+  }
+  rows_P <- function(P) {
+    # Family probabilities on every row of the family (caregiver rows get
+    # placeholders: their state is pinned)
+    out <- list()
+    for (type in names(data)) {
+      idx <- match(calib_inversion_rows(data[[type]], type)$family, fam$family)
+      p <- P[idx, , drop = FALSE]
+      p[is.na(idx), ] <- 1 / 3
+      if (anyNA(p[!data[[type]]$caregiver, ])) {
+        stop('run_calibration_inversion: non-caregiver rows of ', type, ' without employment probabilities.')
+      }
+      out[[type]] <- unname(p)
+    }
+    out
+  }
+  search <- function(P, label) {
+    tg <- inv_targets
+    rp <- rows_P(P)
+    for (type in names(tg)) tg[[type]]$p_emp <- rp[[type]]
+    cat('Inversion calibration: search for beta, rho, lambda (', label, ')\n', sep = '')
+    t0 <- Sys.time()
+    res <- calibrate_outer_inversion(data, tg, targets, start, max_evals = max_evals, tol = stop_tol,
+                                     fixed_lambda = fixed_lambda)
+    res$minutes <- as.numeric(difftime(Sys.time(), t0, units = 'mins'))
+    got <- unlist(res$elasticities[names(targets)])
+    res$hit <- res$err < stop_tol
+    cat(sprintf('  %s: beta %.6g rho %.5f lambda %.5f | (a) %.4f (b) %.4f (c) %.4f | err %.3g | %s | %s | binding: %s\n',
+                label, res$par[['beta']], res$par[['rho']], res$par[['lambda']], got[1], got[2], got[3], res$err,
+                if (res$hit) 'targets met (production stopping rule)' else 'TARGETS NOT MET',
+                res$method, if (length(res$binding) == 0) 'none' else paste(res$binding, collapse = ', ')))
+
+    # (b) / (a) at lambda = 1 (at the solution's beta and rho)
+    f1 <- invert_calibration_alphas(data, tg, res$par[['beta']], res$par[['rho']], 1)
+    e1 <- unlist(calib_elasticities(f1, data)[names(targets)])
+    res$at_lambda_1 <- c(e1, b_over_a = e1[[2]] / e1[[1]])
+    rm(f1)
+    cat(sprintf('  at lambda = 1 (same beta, rho): (a) %.4f (b) %.4f (c) %.4f | (b)/(a) %.4f (targets: %.4f)\n',
+                e1[1], e1[2], e1[3], e1[[2]] / e1[[1]], targets[[2]] / targets[[1]]))
+
+    # Targets not jointly reachable: the two-target solutions at lambda = 1
+    res$two_target_solutions <- list()
+    if (!res$hit) {
+      for (drop in names(targets)[2:1]) {
+        r2 <- calibrate_outer_inversion(data, tg, targets[setdiff(names(targets), drop)], res$par,
+                                        max_evals = max_evals, tol = 1e-10, fixed_lambda = 1)
+        e2 <- unlist(r2$elasticities[names(targets)])
+        res$two_target_solutions[[paste('free', drop)]] <- c(r2$par, e2, err_two = r2$err)
+        cat(sprintf('  two targets exact at lambda = 1 (%s free): beta %.6g rho %.5f | (a) %.4f (b) %.4f (c) %.4f\n',
+                    drop, r2$par[['beta']], r2$par[['rho']], e2[1], e2[2], e2[3]))
+        rm(r2)
+      }
+    }
+    res$summary <- calib_inversion_summary(predict_calibration_inner(res$fit, data), data)
+    res$inv_targets <- tg
+    res
+  }
+  result <- search(if (bins_needed) bins$P else sc$P, if (bins_needed) 'with bins' else 'scale and group constants')
+  # Bins applied: also the result without them (reported, not used)
+  result_other <- NULL
+  if (bins_needed) {
+    result_other <- search(sc$P, 'scale and group constants, without bins')
+    result_other$fit <- NULL; result_other$inv_targets <- NULL
+  }
+
+  #--- Outputs
+  el <- result$elasticities
+  params <- list(
+    year = as.numeric(calib_year), tax_shells = tax_shell_id, model = 'nested_logit',
+    calib_method = 'inversion', per_family_preferences = TRUE,
+    beta = unname(result$par[['beta']]), rho = unname(result$par[['rho']]),
+    lambda = unname(result$par[['lambda']]),
+    targets = as.list(targets),
+    lambda_fixed = !is.null(fixed_lambda),
+    targets_met = result$hit,
+    achieved = list(center_participation = el$center_participation, center_hours = el$center_hours,
+                    employment_cost = el$employment_cost, hours_income = el$hours_income),
+    employment_model = list(scale = sc$s, bins_applied = bins_needed, max_depth = emp$params$max_depth,
+                            min_child_weight = emp$params$min_child_weight, n_rounds = emp$params$n_rounds)
+  )
+  write_demand_params_full_precision(params, file.path(output_dir, paste0('demand_params_', calib_year, '.yaml')))
+  rows <- export_nested_demand(result$fit, data)
+  for (type in names(rows)) {
+    saveRDS(rows[[type]], file.path(output_dir, paste0('alpha_', type, '_', calib_year, '.rds')))
+  }
+  readr::write_csv(result$trace, file.path(data_dir, paste0('calibration_outer_trace_', calib_year, '.csv')))
+  saveRDS(result$inv_targets, file.path(data_dir, paste0('calibration_inversion_targets_', calib_year, '.rds')))
+
+  minutes_total <- as.numeric(difftime(Sys.time(), t_start, units = 'mins'))
+  strip <- function(r) { r$fit <- NULL; r$inv_targets <- NULL; r$elasticities$margins <- NULL; r }
+  saveRDS(list(
+    par = result$par, targets = targets, elasticities = unlist(el[names(targets)]), center_hours = el$center_hours,
+    err = result$err, hit = result$hit, binding = result$binding, method = result$method,
+    result = strip(result), result_other = result_other,
+    exactness = result$fit$exactness, floored = result$fit$floored,
+    employment = list(features = CALIB_INVERSION_EMP_FEATURES, cv = emp$cv, params = emp$params,
+                      loglik_heldout_raw = sc$loglik_raw, loglik_insample_raw = ll_in,
+                      s = sc$s, s_at_bound = sc$at_bound, loglik = sc$loglik, loglik_s1 = sc$loglik_s1,
+                      profile = sc$profile, delta = sc$delta, group_share_resid = sc$resid,
+                      max_group_share_resid = sc$max_resid,
+                      bins_applied = bins_needed, bins_rule_z = bins_rule_z,
+                      bins = bins[c('breaks', 'delta', 'delta_bin', 'resid', 'max_resid', 'resid_bin', 'loglik')],
+                      tables = tables, check = check,
+                      family = data.frame(family = fam$family, type = fam$type, group = fam$group, hh = fam$hh,
+                                          y = fam$y, w = fam$w, fold = emp$fold, F = emp$F, P = sc$P,
+                                          P_bins = bins$P)),
+    minutes = c(employment_model = minutes_emp, search = result$minutes, total = minutes_total)
+  ), file.path(data_dir, paste0('calibration_inversion_', calib_year, '.rds')))
+
+  cat(sprintf('Inversion calibration: beta %.6g rho %.5f lambda %.5f | (a) %.4f (b) %.4f (c) %.4f | exactness care %.1e employment %.1e | %.1f min\n',
+              params$beta, params$rho, params$lambda, el$center_participation, el$employment_cost,
+              el$hours_income, result$fit$exactness[['care']], result$fit$exactness[['employment']], minutes_total))
+  invisible(result)
+}

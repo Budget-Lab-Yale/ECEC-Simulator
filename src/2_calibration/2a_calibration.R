@@ -1609,6 +1609,36 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
 
+  # --calib-method inversion (off by default): per-family inversion of
+  # preferences on an ACS interface processed with the same switch (care
+  # probabilities with the caregiver in each work state)
+  if (exists('calib_method') && identical(calib_method, 'inversion')) {
+    run_calibration_inversion(
+      processed_acs         = processed_acs_2019,
+      tax_shells            = tax_shells,
+      tax_shell_id          = tax_shell_id,
+      price_wedge_cache     = price_wedge_cache,
+      supply_prices         = supply_prices,
+      other_paid_base_price = other_paid_base_price,
+      policies              = policies,
+      calib_year            = calib_year,
+      output_dir            = estimation_info$paths$output,
+      data_dir              = estimation_info$paths$data,
+      start                 = if (exists('calib_start')) calib_start else NULL,
+      targets               = build_redesign_targets(
+        care_target  = if (exists('calib_care_target')) calib_care_target else NULL,
+        care_measure = if (exists('calib_care_measure') && !is.null(calib_care_measure)) calib_care_measure else 'participation',
+        emp_target   = if (exists('calib_emp_target')) calib_emp_target else NULL,
+        hours_target = if (exists('calib_hours_target')) calib_hours_target else NULL
+      ),
+      max_evals             = if (exists('calib_max_evals') && !is.null(calib_max_evals)) calib_max_evals else 150,
+      fixed_lambda          = if (exists('calib_lambda')) calib_lambda else NULL,
+      emp_check             = exists('calib_emp_check') && isTRUE(calib_emp_check)
+    )
+    cat('Calibration complete!\n')
+    return(invisible(NULL))
+  }
+
   # Redesigned calibration (docs/calibration_redesign_memo.md) when the ACS
   # enrollment tables come from the care-choice chain (actual care given
   # observed employment, one p_enrollment / p_joint column)
