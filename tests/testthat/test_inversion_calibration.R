@@ -977,7 +977,11 @@ test_that('xgboost threads held for a whole chain prediction: same predictions, 
   expect_length(boosters, 7)
   raw_before <- lapply(boosters, function(b) b$raw)
   saved_before <- lapply(boosters, xgboost::xgb.save.raw)
-  nthread_of <- function(b) as.integer(xgboost::xgb.config(b)$learner$generic_param$nthread)
+  nthread_of <- function(b) {
+    cfg <- xgboost::xgb.config(b)
+    if (is.character(cfg)) cfg <- jsonlite::fromJSON(cfg)
+    as.integer(cfg$learner$generic_param$nthread)
+  }
 
   # One thread throughout: no setting is ever changed
   withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 1)
