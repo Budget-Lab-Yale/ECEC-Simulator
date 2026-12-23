@@ -609,7 +609,9 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   # Distributional impact runs at first year of full phase-in (or year 1 if no phase-in)
   dist_idx <- which(scenario_info$phase_in >= 1.0)[1]
   distributional_year <- years_to_run[dist_idx]
-  is_distributional_year <- (year == distributional_year)
+  # A run that ends before full phase-in has no such year (NA): no
+  # distributional table, as in any other year
+  is_distributional_year <- isTRUE(year == distributional_year)
 
   # Run full equilibrium (use INITIAL_PRICES - no warm-starting in parallel)
   result <- run_scenario(
