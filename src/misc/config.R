@@ -44,6 +44,8 @@ parse_args <- function() {
   calib_start             <- NULL  # Redesign: reference point c(beta, rho, lambda) (NULL = CALIB_DEFAULT_START)
   calib_grid              <- FALSE # Redesign: pick the reference point from a coarse grid
   calib_max_evals         <- NULL  # Redesign: outer-loop evaluations (NULL = 60)
+  calib_method            <- 'redesign'  # 'inversion': per-family inversion of preferences (care by work state in 1b, employment model fit once)
+  calib_emp_check         <- FALSE # Inversion: also run the employment-model check (learners, feature challengers)
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
@@ -143,6 +145,12 @@ parse_args <- function() {
     } else if (arg == '--calib-max-evals') {
       calib_max_evals <- as.integer(consume_arg('--calib-max-evals'))
       if (is.na(calib_max_evals) || calib_max_evals < 1) stop('Error: --calib-max-evals must be a positive integer')
+    } else if (arg == '--calib-method') {
+      calib_method <- consume_arg('--calib-method')
+      if (!calib_method %in% c('redesign', 'inversion')) stop('Error: --calib-method must be redesign or inversion')
+    } else if (arg == '--calib-emp-check') {
+      calib_emp_check <- TRUE
+      i <- i + 1
     } else if (arg == '--calib-data-only') {
       calib_data_only <- TRUE
       i <- i + 1
@@ -284,6 +292,8 @@ parse_args <- function() {
     calib_start             = calib_start,
     calib_grid              = calib_grid,
     calib_max_evals         = calib_max_evals,
+    calib_method            = calib_method,
+    calib_emp_check         = calib_emp_check,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
     slurm_year_index        = slurm_year_index,
@@ -352,6 +362,11 @@ print_usage <- function() {
   cat('  --calib-start <b,r,l>       Redesign: reference point beta,rho,lambda (default: CALIB_DEFAULT_START)\n')
   cat('  --calib-grid                Redesign: pick the reference point from a coarse grid instead\n')
   cat('  --calib-max-evals <n>       Redesign: outer-loop evaluations (default 60)\n')
+  cat('  --calib-method <m>          redesign (default) or inversion. inversion: ACS processing adds care\n')
+  cat('                              probabilities with the caregiver in each work state; calibration fits an\n')
+  cat('                              employment model once and inverts every family\'s preferences\n')
+  cat('  --calib-emp-check           Inversion: also run the employment-model check (other learners,\n')
+  cat('                              feature challengers) and save it with the calibration diagnostics\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
   cat('  --expected-only             Skip the Monte Carlo choice draws: outputs linear in choice\n')

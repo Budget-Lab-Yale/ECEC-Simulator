@@ -1,39 +1,139 @@
 #------------------------------------------------------------------------------
 # predict_ecec_chain_by_state.R
 #
-# Legacy-calibration fallback (--calib-method legacy): the fitted ECEC
+# Inversion calibration (--calib-method inversion): the fitted ECEC
 # imputation chain predicted with the primary caregiver in each work state
-# (none / pt / ft), for the per-family alpha inversion of 2a, which needs
-# P(care | work state) in all three states.
+# (none / pt / ft). The per-family inversion needs P(care | work state) in
+# all three states; the chain's ordinary output gives it in the observed one.
 #
-# What "predicted at a state" means: the chain's only feature that depends on
-# the caregiver's work is the factor employment_choice_pc (features_core in
-# get_ecec_imputation_specs(), so it enters all six stages A, C1, B, C2, BR,
-# C2R). It is set to the state for every child, the pair tables are rebuilt
-# from the changed child table, and the whole chain is predicted again:
-# marginals A x C1, pair joints as the symmetric average of the older-first
-# (A, C1, B, C2) and younger-first (A, C1, BR, C2R) chains. Prediction has no
-# random draws. Everything else is held at its observed value: the identity
-# of the primary caregiver, household income percentile (it is not moved to
-# the earnings the budget side gives the state), the partner's work status,
-# and all demographics. At a family's observed state the feature table is
-# the one 1b predicts with, so the result is the chain's ordinary output.
+# What "predicted at a state" means. Two of the chain's features depend on
+# the caregiver's work:
+#   - employment_choice_pc, the caregiver's work status (features_core, so it
+#     enters all six stages A, C1, B, C2, BR, C2R): set to the state
+#   - income_pctile, the household income percentile: household income is
+#     moved by the caregiver's earnings change,
+#       adjusted income = household income - caregiver's observed earnings
+#                         + caregiver's earnings in the state,
+#     and the percentile is re-assigned against the SAME cutpoints
+#     (assign_income_pctile(); incomes at or below the lowest cutpoint,
+#     negative ones included, are percentile 1)
+# The pair tables are rebuilt from the changed child table and the whole
+# chain is predicted again: marginals A x C1, pair joints as the symmetric
+# average of the older-first and younger-first chains. Prediction has no
+# random draws. Everything else is held at its observed value: who the
+# primary caregiver is, the partner's work status, all demographics. In a
+# household with several parent units only this unit's caregiver's earnings
+# move. At a family's observed state neither feature changes, so the result
+# is the chain's ordinary output.
 #
-# Called from: 1b (ECEC imputation, legacy calibration only)
+# Called from: 1b (ECEC imputation, inversion calibration only)
 #------------------------------------------------------------------------------
 
 
 
-predict_ecec_chain_by_state <- function(stages, child_features, states = ECEC_EMPLOYMENT_LEVELS,
-                                        chunk_size = 5000) {
+ecec_state_income_pctiles <- function(state_earnings, households, income_pctiles,
+                                      states = ECEC_EMPLOYMENT_LEVELS) {
 
   #----------------------------------------------------------------------------
-  # Marginals and pair joints of the chain with the caregiver's work status
-  # set to each state in turn.
+  # Household income percentile of every parent unit with its caregiver in
+  # each work state.
+  #
+  # Params:
+  #   - state_earnings (df): one row per parent unit and work state: hh_id,
+  #       parent_unit_id, state (none / pt / ft), observed (lgl: the unit's
+  #       observed state), earnings_observed (caregiver's observed annual
+  #       earnings, 1b's earnings_pc; NA = 0), earnings_state (caregiver's
+  #       annual earnings in the state, 1b's earnings_choice; NA = 0)
+  #   - households (df): hh_id, income (ACS HHINCOME)
+  #   - income_pctiles (num vec): the 99 ACS cutpoints the chain's features
+  #       were built with (compute_income_pctiles())
+  #   - states (chr vec): work states
+  #
+  # Returns: (df) hh_id, parent_unit_id, state, observed, income (household
+  #   income as observed), income_adjusted, income_pctile_observed (the
+  #   chain's feature), income_pctile (at the state; equal to
+  #   income_pctile_observed at the observed state, where income is left as
+  #   it is)
+  #----------------------------------------------------------------------------
+
+  need <- c('hh_id', 'parent_unit_id', 'state', 'observed', 'earnings_observed', 'earnings_state')
+  if (!all(need %in% names(state_earnings))) {
+    stop('ecec_state_income_pctiles: state_earnings needs columns ', paste(need, collapse = ', '), '.')
+  }
+  if (!all(state_earnings$state %in% states)) {
+    stop('ecec_state_income_pctiles: unknown work state(s) in state_earnings.')
+  }
+  n_obs <- state_earnings %>%
+    group_by(hh_id, parent_unit_id) %>%
+    summarise(n = n(), n_observed = sum(observed), .groups = 'drop')
+  if (any(n_obs$n != length(states)) || any(n_obs$n_observed != 1)) {
+    stop('ecec_state_income_pctiles: every parent unit needs one row per work state, exactly one of them observed.')
+  }
+
+  out <- state_earnings %>%
+    select(all_of(need)) %>%
+    left_join(households %>% select(hh_id, income), by = 'hh_id') %>%
+    mutate(
+      # The observed state keeps household income as it is (the chain's
+      # ordinary feature); the other two move it by the earnings change
+      income_adjusted = if_else(observed, income,
+                                income - coalesce(earnings_observed, 0) + coalesce(earnings_state, 0)),
+      income_pctile_observed = assign_income_pctile(income, income_pctiles),
+      income_pctile = assign_income_pctile(income_adjusted, income_pctiles)
+    )
+  if (anyNA(out$income_pctile)) {
+    stop('ecec_state_income_pctiles: ', sum(is.na(out$income_pctile)), ' unit-states have no income percentile ',
+         '(missing household income). Check households$income.')
+  }
+  out %>%
+    select(hh_id, parent_unit_id, state, observed, income, income_adjusted, income_pctile_observed, income_pctile)
+}
+
+
+
+ecec_features_at_state <- function(child_features, state, income_pctile_by_state = NULL) {
+
+  #----------------------------------------------------------------------------
+  # The chain's child feature table with the caregiver in one work state.
+  #
+  # Params:
+  #   - child_features (df): build_ecec_features() output
+  #   - state (chr): work state
+  #   - income_pctile_by_state (df): ecec_state_income_pctiles() output, or
+  #       NULL to leave the income percentile as observed
+  #
+  # Returns: (df) child_features with employment_choice_pc (and
+  #   income_pctile) at the state
+  #----------------------------------------------------------------------------
+
+  out <- child_features
+  out$employment_choice_pc <- factor(state, levels = ECEC_EMPLOYMENT_LEVELS)
+  if (!is.null(income_pctile_by_state)) {
+    at <- income_pctile_by_state[income_pctile_by_state$state == state, ]
+    idx <- match(paste(out$hh_id, out$parent_unit_id), paste(at$hh_id, at$parent_unit_id))
+    if (anyNA(idx)) {
+      stop('ecec_features_at_state: ', sum(is.na(idx)), ' children belong to parent units without an income ',
+           'percentile at work state ', state, '.')
+    }
+    out$income_pctile <- at$income_pctile[idx]
+  }
+  out
+}
+
+
+
+predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by_state = NULL,
+                                        states = ECEC_EMPLOYMENT_LEVELS, chunk_size = 5000) {
+
+  #----------------------------------------------------------------------------
+  # Marginals and pair joints of the chain with the caregiver in each work
+  # state in turn.
   #
   # Params:
   #   - stages (list): fitted stages (fit_ecec_chain())
   #   - child_features (df): build_ecec_features() output (complete rows)
+  #   - income_pctile_by_state (df): ecec_state_income_pctiles() output; NULL
+  #       switches the work status only
   #   - states (chr vec): work states to predict at
   #   - chunk_size (int): pairs per prediction chunk
   #
@@ -65,8 +165,7 @@ predict_ecec_chain_by_state <- function(stages, child_features, states = ECEC_EM
 
   for (state in states) {
     cat('    care chain with the caregiver\'s work state set to', state, '\n')
-    features_s <- child_features
-    features_s$employment_choice_pc <- factor(state, levels = ECEC_EMPLOYMENT_LEVELS)
+    features_s <- ecec_features_at_state(child_features, state, income_pctile_by_state)
     pairs_s <- build_ecec_pairs(features_s)
     chain_s <- predict_ecec_chain(stages, features_s, pairs_s, chunk_size = chunk_size)
 
@@ -104,23 +203,31 @@ attach_ecec_state_probabilities <- function(enrollment, enrollment_joint, by_sta
                                             tolerance = 1e-12) {
 
   #----------------------------------------------------------------------------
-  # Adds the per-state columns to the chain's enrollment tables and checks
-  # that, at each family's observed work state, they equal the probabilities
-  # the chain wrote (p_enrollment, p_joint).
+  # Adds the per-state columns (p_enrollment.<state>, p_joint.<state>) to the
+  # enrollment tables. The original columns are not touched.
+  #   - Rows of the chain: the per-state predictions, matched by key. At the
+  #     unit's observed state the prediction must agree with the chain's own
+  #     output within `tolerance` (same features, so it is the same
+  #     prediction); the stored value is then the original probability
+  #     itself, so the observed-state column equals p_enrollment / p_joint
+  #     exactly.
+  #   - Rows outside the chain (caregiver units: their care distribution
+  #     does not depend on the work state and their work is held at
+  #     observed): the original probability in every state.
   #
   # Params:
-  #   - enrollment (df): chain marginals (hh_id, child_id, parent_unit_id,
-  #       child_weight, ecec_choice, ecec_hours_choice, p_enrollment), rows
-  #       as predict_ecec_chain() returned them
-  #   - enrollment_joint (df): chain pair joints (..., p_joint), likewise
+  #   - enrollment (df): hh_id, child_id, parent_unit_id, child_weight,
+  #       ecec_choice, ecec_hours_choice, p_enrollment
+  #   - enrollment_joint (df): pair joints (..., p_joint); may have no rows
   #   - by_state (list): predict_ecec_chain_by_state() output
   #   - observed_state (df): hh_id, parent_unit_id, employment_observed
-  #       (chr), one row per parent unit
+  #       (chr), one row per parent unit of the chain
   #   - tolerance (dbl): largest allowed absolute difference at the observed
-  #       state
+  #       state before the original value is stored
   #
-  # Returns: (list) enrollment, enrollment_joint with p_enrollment.<state> /
-  #   p_joint.<state> added, and max_diff (largest differences found)
+  # Returns: (list) enrollment, enrollment_joint with the per-state columns,
+  #   max_diff (largest observed-state differences found, marginal / joint),
+  #   n_outside (rows outside the chain, marginal / joint)
   #----------------------------------------------------------------------------
 
   states <- sub('^p_enrollment\\.', '', grep('^p_enrollment\\.', names(by_state$marginals), value = TRUE))
@@ -131,34 +238,39 @@ attach_ecec_state_probabilities <- function(enrollment, enrollment_joint, by_sta
   }
 
   attach_one <- function(tab, add, keys, p_col) {
-    if (nrow(tab) == 0) return(list(tab = tab, max_diff = 0))
-    # Both tables come from predict_ecec_chain() on the same children, so
-    # their rows are in the same order
-    same_rows <- nrow(tab) == nrow(add) &&
-      all(vapply(keys, function(k) all(as.character(tab[[k]]) == as.character(add[[k]])), logical(1)))
-    if (!same_rows) {
-      stop('attach_ecec_state_probabilities: the chain\'s ', p_col, ' table and the per-state predictions ',
-           'do not have the same rows in the same order. Predict both from the same feature table.')
+    if (nrow(tab) == 0) return(list(tab = tab, max_diff = 0, n_outside = 0L))
+    row_key <- function(df) do.call(paste, c(lapply(keys, function(k) as.character(df[[k]])), sep = '\r'))
+    idx <- if (nrow(add) > 0) match(row_key(tab), row_key(add)) else rep(NA_integer_, nrow(tab))
+    inside <- !is.na(idx)
+    if (nrow(add) > 0 && (anyDuplicated(idx[inside]) > 0 || sum(inside) != nrow(add))) {
+      stop('attach_ecec_state_probabilities: the ', p_col, ' table and the per-state predictions do not ',
+           'have the same chain rows. Predict both from the same feature table.')
     }
     obs <- as.character(observed_state$employment_observed)[match(unit_key(tab), obs_key)]
-    if (anyNA(obs) || !all(obs %in% states)) {
-      stop('attach_ecec_state_probabilities: ', sum(is.na(obs) | !obs %in% states), ' rows of the ', p_col,
-           ' table belong to parent units without an observed work state among ',
+    if (anyNA(obs[inside]) || !all(obs[inside] %in% states)) {
+      stop('attach_ecec_state_probabilities: ', sum(inside & (is.na(obs) | !obs %in% states)), ' rows of the ',
+           p_col, ' table belong to parent units without an observed work state among ',
            paste(states, collapse = ', '), '.')
     }
-    at_observed <- rep(NA_real_, nrow(tab))
+    max_diff <- 0
     for (state in states) {
       col <- paste0(p_col, '.', state)
-      tab[[col]] <- add[[col]]
-      at_observed[obs == state] <- tab[[col]][obs == state]
+      v <- tab[[p_col]]
+      v[inside] <- add[[col]][idx[inside]]
+      at_obs <- inside & obs == state
+      if (any(at_obs)) {
+        max_diff <- max(max_diff, max(abs(v[at_obs] - tab[[p_col]][at_obs])))
+        v[at_obs] <- tab[[p_col]][at_obs]
+      }
+      tab[[col]] <- v
     }
-    max_diff <- max(abs(at_observed - tab[[p_col]]))
     if (!is.finite(max_diff) || max_diff > tolerance) {
       stop('attach_ecec_state_probabilities: at the observed work state the per-state ', p_col,
            ' differs from the chain\'s by up to ', signif(max_diff, 3), ' (tolerance ', tolerance, '). ',
-           'The feature table\'s employment_choice_pc must equal the parent unit\'s observed work state.')
+           'The feature table\'s employment_choice_pc must equal the parent unit\'s observed work state, ',
+           'and the income percentile must be unchanged there.')
     }
-    list(tab = tab, max_diff = max_diff)
+    list(tab = tab, max_diff = max_diff, n_outside = sum(!inside))
   }
 
   marg <- attach_one(enrollment, by_state$marginals,
@@ -168,5 +280,58 @@ attach_ecec_state_probabilities <- function(enrollment, enrollment_joint, by_sta
                       'ecec_hours_choice_1', 'ecec_choice_2', 'ecec_hours_choice_2'), 'p_joint')
 
   list(enrollment = marg$tab, enrollment_joint = jnt$tab,
-       max_diff = c(marginal = marg$max_diff, joint = jnt$max_diff))
+       max_diff = c(marginal = marg$max_diff, joint = jnt$max_diff),
+       n_outside = c(marginal = marg$n_outside, joint = jnt$n_outside))
+}
+
+
+
+ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_by_state,
+                                         states = ECEC_EMPLOYMENT_LEVELS) {
+
+  #----------------------------------------------------------------------------
+  # What the income adjustment does to the care probabilities of the
+  # unobserved work states: child marginals (stages A x C1; no pair stages)
+  # predicted at each state with the income percentile adjusted and with it
+  # left as observed, summarized by the caregiver's observed state.
+  #
+  # Params:
+  #   - stages (list): fitted stages
+  #   - child_features (df): build_ecec_features() output
+  #   - income_pctile_by_state (df): ecec_state_income_pctiles() output
+  #   - states (chr vec): work states
+  #
+  # Returns: (df) one row per observed state x predicted state x care class:
+  #   observed_state, state, ecec_choice, ecec_hours_choice, children
+  #   (weighted), share_adjusted, share_unadjusted (child-weighted mean
+  #   probabilities), mean_pctile_observed, mean_pctile_adjusted,
+  #   share_pctile_moved (child-weighted)
+  #----------------------------------------------------------------------------
+
+  specs <- get_ecec_imputation_specs()
+  classes <- specs$classes
+  obs <- as.character(child_features$employment_choice_pc)
+  w <- child_features$child_weight
+  rows <- list()
+  for (state in states) {
+    f_adj <- ecec_features_at_state(child_features, state, income_pctile_by_state)
+    f_raw <- ecec_features_at_state(child_features, state, NULL)
+    m_adj <- predict_ecec_marginals(stages, f_adj, specs)
+    m_raw <- predict_ecec_marginals(stages, f_raw, specs)
+    for (o in states) {
+      r <- which(obs == o)
+      if (length(r) == 0) next
+      rows[[length(rows) + 1]] <- tibble(
+        observed_state = o, state = state,
+        ecec_choice = as.character(classes$ecec_type), ecec_hours_choice = as.character(classes$hours_choice),
+        children = sum(w[r]),
+        share_adjusted = colSums(w[r] * m_adj[r, , drop = FALSE]) / sum(w[r]),
+        share_unadjusted = colSums(w[r] * m_raw[r, , drop = FALSE]) / sum(w[r]),
+        mean_pctile_observed = weighted.mean(f_raw$income_pctile[r], w[r]),
+        mean_pctile_adjusted = weighted.mean(f_adj$income_pctile[r], w[r]),
+        share_pctile_moved = weighted.mean(f_adj$income_pctile[r] != f_raw$income_pctile[r], w[r])
+      )
+    }
+  }
+  bind_rows(rows)
 }

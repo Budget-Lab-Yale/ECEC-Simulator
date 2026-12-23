@@ -1154,6 +1154,17 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
 
+  # --calib-method inversion (off by default): the enrollment tables also get
+  # the chain's care probabilities with the caregiver in each work state
+  # (p_enrollment.<state>, p_joint.<state>), which the per-family inversion
+  # of 2a reads. They are added after the work-state expansion below, which
+  # gives the caregiver's earnings in each state
+  inversion_calibration <- exists('calib_method') && identical(calib_method, 'inversion')
+  if (inversion_calibration && calib_sample < 100) {
+    stop('--calib-method inversion needs the full ACS sample in processing (-a 100): the caregiver\'s ',
+         'earnings by work state are not rebuilt on a sub-sample. Sub-sample the simulation with --sim-sample.')
+  }
+
   ecec_result <- {
 
     set.seed(random_seed_base + 1)
@@ -1427,7 +1438,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       enrollment       = enrollment,
       enrollment_joint = enrollment_joint,
       consumed         = consumed_long,
-      nsece_training   = training$A
+      nsece_training   = training$A,
+      # Inversion calibration: what the per-state predictions need
+      by_state_inputs  = if (inversion_calibration) {
+        list(stages = stages, child_features = acs_child_features, income_pctiles = acs_income_pctiles)
+      }
     )
   }
 
@@ -1729,6 +1744,62 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           primary_caregiver == 2    ~ earnings_choice
         )
       )
+
+    # Inversion calibration: care probabilities with the caregiver in each
+    # work state, as extra columns of the enrollment tables
+    if (inversion_calibration) {
+      cat('ECEC imputation (inversion calibration): predicting the chain at every work state...\n')
+      # Forest predictions draw a seed from R's random number stream; put the
+      # stream back afterwards so every later step is as without the switch
+      rng_state <- get0('.Random.seed', envir = .GlobalEnv)
+      by_state_inputs <- ecec_result$by_state_inputs
+      chain_units <- by_state_inputs$child_features %>%
+        transmute(hh_id, parent_unit_id, employment_observed = as.character(employment_choice_pc)) %>%
+        distinct()
+      state_earnings <- expanded_work_states %>%
+        transmute(hh_id, parent_unit_id, state = employment_choice, observed = p_employment == 1,
+                  earnings_observed = earnings_pc, earnings_state = earnings_choice)
+      # The imputation's work-status feature must be the observed state of
+      # the expansion, or the per-state columns would sit at the wrong state
+      state_check <- chain_units %>%
+        left_join(state_earnings %>% filter(observed) %>% select(hh_id, parent_unit_id, observed_1b = state),
+                  by = c('hh_id', 'parent_unit_id'))
+      n_state_diff <- sum(is.na(state_check$observed_1b) | state_check$observed_1b != state_check$employment_observed)
+      if (n_state_diff > 0) {
+        stop('Inversion calibration: for ', n_state_diff, ' parent units the care imputation\'s caregiver work ',
+             'status differs from the observed state of the work-state expansion. Check ',
+             'derive_employment_choice() against employment_choice_observed.')
+      }
+      state_pctiles <- ecec_state_income_pctiles(
+        state_earnings %>% semi_join(chain_units, by = c('hh_id', 'parent_unit_id')),
+        processed_acs_2019$households, by_state_inputs$income_pctiles
+      )
+      attached <- attach_ecec_state_probabilities(
+        processed_acs_2019$enrollment, processed_acs_2019$enrollment_joint,
+        predict_ecec_chain_by_state(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles),
+        chain_units
+      )
+      processed_acs_2019$enrollment <- attached$enrollment
+      processed_acs_2019$enrollment_joint <- attached$enrollment_joint
+      cat('  Largest difference from the chain\'s output at the observed work state (before the original ',
+          'value is stored): marginals ', signif(attached$max_diff[['marginal']], 3), ' | pair joints ',
+          signif(attached$max_diff[['joint']], 3), '\n', sep = '')
+      cat('  Rows outside the chain (caregiver units; same probabilities in every state): marginals',
+          attached$n_outside[['marginal']], '| pair joints', attached$n_outside[['joint']], '\n')
+      moved <- state_pctiles %>% filter(!observed)
+      cat('  Unobserved unit-states:', nrow(moved), '| income percentile moved in',
+          sum(moved$income_pctile != moved$income_pctile_observed), '| adjusted income <= 0 in',
+          sum(moved$income_adjusted <= 0), '(percentile 1) | observed household income <= 0 in',
+          sum(moved$income <= 0), '\n')
+      # What the income adjustment does to the unobserved states (marginals)
+      write_csv(
+        ecec_state_income_diagnostic(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles),
+        file.path(estimation_info$paths$output, 'models', paste0('ecec_state_income_adjustment_', acs_year, '.csv'))
+      )
+      rm(attached, by_state_inputs, state_pctiles, state_earnings, chain_units, state_check, moved)
+      ecec_result$by_state_inputs <- NULL
+      if (!is.null(rng_state)) assign('.Random.seed', rng_state, envir = .GlobalEnv)
+    }
 
     # Caregiver's earnings in each work state, input to the tax-shell build
     # (src/tax_shells/). pt_101, ft_101: same state, caregiver wages 1% higher

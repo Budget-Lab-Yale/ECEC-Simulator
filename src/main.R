@@ -66,6 +66,8 @@ if (interactive()) {
   calib_start              <- NULL  # Reference point c(beta = , rho = , lambda = ) (NULL = CALIB_DEFAULT_START)
   calib_grid               <- F     # Pick the reference point from a coarse grid instead
   calib_max_evals          <- NULL  # Outer-loop evaluations (NULL = 60)
+  calib_method             <- 'redesign'  # 'inversion': per-family inversion of preferences
+  calib_emp_check          <- F     # Inversion: also run the employment-model check
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
