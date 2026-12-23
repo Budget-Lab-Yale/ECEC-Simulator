@@ -990,3 +990,51 @@ test_that('xgboost threads held for a whole chain prediction: same predictions, 
   expect_identical(lapply(collect_xgb_boosters(fx$stages), function(b) b$raw), raw_before)
   expect_identical(lapply(collect_xgb_boosters(fx$stages), xgboost::xgb.save.raw), saved_before)
 })
+
+
+
+test_that('forest rows predicted on worker processes equal the in-process prediction', {
+  skip_if_not_installed('randomForestSRC')
+  fx <- make_state_chain_fixture(n_pu = 200, c1_family = 'rfsrc')
+  specs <- get_ecec_imputation_specs()
+  pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+  seed_before <- get0('.Random.seed', envir = globalenv())
+
+  # In this process (no option): as before
+  withr::local_options(ecec_num_threads = NULL, ecec_rfsrc_workers = NULL, ecec_rfsrc_min_rows = NULL)
+  expect_identical(rfsrc_predict_workers(), 1L)
+  one <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40)
+  m_one <- predict_ecec_marginals(fx$stages, fx$cf, specs)
+
+  # Two workers, every call large enough to be split
+  withr::local_options(ecec_rfsrc_workers = 2, ecec_rfsrc_min_rows = 10)
+  on.exit(stop_rfsrc_cluster(), add = TRUE)
+  expect_identical(rfsrc_predict_workers(), 2L)
+  seed_mid <- get0('.Random.seed', envir = globalenv())
+  m_two <- predict_ecec_marginals(fx$stages, fx$cf, specs)
+  skip_if(isTRUE(.rfsrc_pool$failed), 'worker processes cannot be started here')
+  expect_false(is.null(.rfsrc_pool$cl))
+  expect_identical(m_two, m_one)
+  # Starting the workers and predicting on them leaves R's random stream alone
+  expect_identical(get0('.Random.seed', envir = globalenv()), seed_mid)
+  expect_identical(predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40), one)
+
+  # The forest itself, rows in order, with a block boundary inside a family
+  nd <- fx$cf
+  nd$ecec_type <- factor(specs$hours_types[1], levels = specs$hours_types)
+  x <- nd[, fx$stages$C1$features, drop = FALSE] %>%
+    mutate(across(all_of(fx$stages$C1$fit$char_features), factor))
+  x <- data.frame(x, check.names = FALSE)
+  old_opt <- options(rf.cores = 1L)
+  direct <- predict(fx$stages$C1$fit$model, newdata = x)$predicted
+  options(old_opt)
+  expect_identical(unname(predict_rfsrc_rows(fx$stages$C1$fit$model, x)), unname(direct))
+  expect_identical(unname(predict_rfsrc_rows(fx$stages$C1$fit$model, x[1:7, ])),
+                   unname(direct[1:7, , drop = FALSE]))
+
+  # ecec_num_threads = 1 (the harness inside forked workers): never workers
+  withr::local_options(ecec_num_threads = 1)
+  expect_identical(rfsrc_predict_workers(), 1L)
+  stop_rfsrc_cluster()
+  expect_null(.rfsrc_pool$cl)
+})

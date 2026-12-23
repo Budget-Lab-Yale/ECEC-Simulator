@@ -1790,6 +1790,12 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         state_earnings %>% semi_join(chain_units, by = c('hh_id', 'parent_unit_id')),
         processed_acs_2019$households, by_state_inputs$income_pctiles
       )
+      # The forest's rows are predicted on worker processes, one core each,
+      # from here to the end of this block (same values; predict_rfsrc_rows()).
+      # Not for the chain's own prediction above: an in-process forest
+      # prediction also advances R's random number stream, which later steps
+      # read, while this block puts the stream back whatever it does
+      old_rfsrc_workers <- options(ecec_rfsrc_workers = ecec_predict_threads())
       # Children at their caregiver's observed state keep the chain's own
       # marginals (same features, same prediction); the rest are predicted
       by_state <- predict_ecec_chain_by_state(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
@@ -1815,6 +1821,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
                                      adjusted_marginals = by_state$marginal_matrices),
         file.path(estimation_info$paths$output, 'models', paste0('ecec_state_income_adjustment_', acs_year, '.csv'))
       )
+      options(old_rfsrc_workers)
+      stop_rfsrc_cluster()
       rm(attached, by_state, by_state_inputs, state_pctiles, state_earnings, chain_units, state_check, moved)
       ecec_result$by_state_inputs <- NULL
       if (!is.null(rng_state)) assign('.Random.seed', rng_state, envir = .GlobalEnv)
