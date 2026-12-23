@@ -96,6 +96,24 @@ initialize_simulation <- function() {
   }
 
 
+  # Per-family preferences (inversion calibration: demand_params has
+  # per_family_preferences) hold each family's own calibration price wedges:
+  # care_alpha = lambda log q - beta u(NI at those wedges). The wedges are
+  # random draws over the rows of the tables passed to
+  # compute_price_wedge_cache(), so a sub-sample would give every family new
+  # draws, and families whose new draw is low would crowd into paid care.
+  # With such demand files the wedges are drawn on the full tables, as in
+  # calibration, and then cut to the sample. Fitted preferences (the default
+  # calibration) do not depend on a family's own draw; those runs are
+  # unchanged
+  wedge_tables_full <- NULL
+  if (sim_sample < calib_sample) {
+    demand_file <- file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
+    if (file.exists(demand_file) && isTRUE(read_yaml(demand_file)$per_family_preferences)) {
+      wedge_tables_full <- sim_base_hh[c('parent_units', 'children', 'households')]
+    }
+  }
+
   # Sub-sample households for simulation if sim_sample < calib_sample
   if (sim_sample < calib_sample) {
     sampling_fraction <- sim_sample / calib_sample
@@ -360,12 +378,24 @@ initialize_simulation <- function() {
     list(price_qrf_models = price_qrf_models)
   }
 
-  cached_price_wedge <- compute_price_wedge_cache(
-    parent_units = sim_base_hh$parent_units,
-    children     = sim_base_hh$children,
-    households   = sim_base_hh$households,
-    qrf_models   = price_models$price_qrf_models
-  )
+  if (is.null(wedge_tables_full)) {
+    cached_price_wedge <- compute_price_wedge_cache(
+      parent_units = sim_base_hh$parent_units,
+      children     = sim_base_hh$children,
+      households   = sim_base_hh$households,
+      qrf_models   = price_models$price_qrf_models
+    )
+  } else {
+    cat('  Per-family preferences with a sub-sample: price wedges drawn on the full tables, as in calibration\n')
+    cached_price_wedge <- compute_price_wedge_cache(
+      parent_units = wedge_tables_full$parent_units,
+      children     = wedge_tables_full$children,
+      households   = wedge_tables_full$households,
+      qrf_models   = price_models$price_qrf_models
+    ) %>%
+      semi_join(distinct(sim_base_hh$parent_units, hh_id, parent_unit_id), by = c('hh_id', 'parent_unit_id'))
+    rm(wedge_tables_full)
+  }
 
   # Optionally disable price wedge heterogeneity (set all wedges to 1.0)
   if (exists('disable_price_wedge') && isTRUE(disable_price_wedge)) {
