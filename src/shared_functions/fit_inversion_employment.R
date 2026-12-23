@@ -21,9 +21,13 @@
 #      group, so s is profiled: the constants are solved exactly for each s
 #      (calib_solve_employment_constants()) and s maximizes the profile
 #      likelihood.
-#   4. Reserve option (applied by rule only): constants for 10 bins of the
-#      predicted probability of working, additive with the group constants
-#      (calib_solve_employment_cell_constants(); groups stay exact).
+#   4. Constants by income quintile (family income after taxes if the
+#      caregiver does not work), additive with the group constants and
+#      estimated jointly with them and with s
+#      (calib_fit_employment_scale_cells()): shares exact by group AND by
+#      quintile. (Constants for 10 bins of the predicted probability of
+#      working, calib_fit_employment_bins(), were tried in the first builds
+#      and dropped Dec 23, 2026; the function remains, unused.)
 #
 # Also here: the model check (other learners and feature challengers on the
 # same folds; calibration tables).
@@ -36,10 +40,11 @@
 # Named feature sets (--calib-emp-features <name>). Caregiver and partner
 # features as v1's extract_pc_features(); children features as
 # CALIB_EMP_FEATURES.
-#   base (the default, 13 features): the caregiver's hourly earnings enter
-#     as the wage model's noiseless prediction (pc_hourly_earnings_pred, 1b's
+#   plus (the default, 16 features; adopted Dec 23, 2026): base + region,
+#     household size, other household income
+#   base (13): the caregiver's hourly earnings enter as the wage model's
+#     noiseless prediction (pc_hourly_earnings_pred, 1b's
 #     hourly_earnings_pred1/2), available for workers and non-workers alike
-#   plus (16): base + region, household size, other household income
 #   stored_wage (13): the first build's list, with hourly earnings as stored
 #     (reported for workers, imputed for non-workers). Kept to reproduce
 #     that build only: the stored value reveals who works
@@ -51,7 +56,7 @@ CALIB_INVERSION_EMP_FEATURE_SETS <- local({
        plus = c(base, 'region', 'n_members', 'other_income'),
        stored_wage = sub('^pc_hourly_earnings_pred$', 'pc_hourly_earnings', base))
 })
-CALIB_INVERSION_EMP_FEATURES <- CALIB_INVERSION_EMP_FEATURE_SETS$base
+CALIB_INVERSION_EMP_FEATURES <- CALIB_INVERSION_EMP_FEATURE_SETS$plus
 
 # Every feature the employment model can be given
 CALIB_INVERSION_EMP_KNOWN_FEATURES <- c(CALIB_INVERSION_EMP_FEATURE_SETS$plus, 'pc_hourly_earnings',
@@ -452,6 +457,64 @@ calib_fit_employment_scale <- function(F, y, w, group, groups = sort(unique(grou
        loglik = best$ll, loglik_s1 = at(1)$ll, loglik_raw = calib_emp_loglik(calib_softmax_rows(F)$P, y, w),
        at_bound = min(abs(s - s_range)) < 1e-4 * diff(s_range),
        profile = data.frame(s = grid, loglik = vapply(grid, function(v) at(v)$ll, numeric(1))))
+}
+
+
+
+calib_fit_employment_scale_cells <- function(F, y, w, group, groups = sort(unique(group)), cell, n_cells,
+                                             s_range = c(0.02, 5), tol = 1e-12, share_tol = 1e-10) {
+
+  #----------------------------------------------------------------------------
+  # The scale s on the scores together with constants that are additive in
+  # the targeting group and in a second classification of families (cells;
+  # the inversion calibration uses income quintiles):
+  #   P_f(e) = exp(s F_f(e) + delta_{g(f),e} + gamma_{k(f),e}) / sum_e' exp(...)
+  # by weighted maximum likelihood. For given s the likelihood equations of
+  # the constants are "model share = observed share" in every group AND in
+  # every cell, part time and full time (solved exactly by
+  # calib_solve_employment_cell_constants(), no shrinkage; one cell per
+  # connected set is the reference, gamma = 0, its equations being implied
+  # by the others). s is profiled as in calib_fit_employment_scale().
+  #
+  # Params:
+  #   - F (dbl matrix): n x 3 scores, none = 0
+  #   - y (int vec): observed state (1..3)
+  #   - w (dbl vec): family weights
+  #   - group (chr vec): targeting group of each family
+  #   - groups (chr vec): groups (row names of delta)
+  #   - cell (int vec): cell of each family, in 1..n_cells
+  #   - n_cells (int): number of cells
+  #   - s_range (num vec): search interval of s
+  #   - tol (dbl): tolerance of the constants' solver
+  #   - share_tol (dbl): largest allowed gap between model and observed
+  #       shares, groups and cells
+  #
+  # Returns: (list) s, delta (groups x 3), delta_cell (n_cells x 3), P (n x
+  #   3), resid (groups x 3), resid_cell (n_cells x 3; model minus observed
+  #   share), max_resid (groups and cells), loglik, loglik_s1 (s = 1 with its
+  #   own exact constants), at_bound, cells (df: sizes, reference)
+  #----------------------------------------------------------------------------
+
+  cell <- as.integer(cell)
+  gi <- match(group, groups)
+  at <- function(s) {
+    ec <- calib_solve_employment_cell_constants(s * F, y, w, group, groups, cell, n_cells,
+                                                min_n = 0, pseudo_n = 0, tol = tol)
+    P <- calib_softmax_rows(s * F + ec$delta[gi, , drop = FALSE] + ec$delta_cell[cell, , drop = FALSE])$P
+    list(ec = ec, P = P, ll = calib_emp_loglik(P, y, w))
+  }
+  opt <- optimize(function(s) at(s)$ll, s_range, maximum = TRUE, tol = 1e-8)
+  s <- opt$maximum
+  best <- at(s)
+  max_resid <- max(abs(best$ec$resid), abs(best$ec$resid_cell))
+  if (!is.finite(max_resid) || max_resid > share_tol || any(best$ec$cells$thin)) {
+    stop('calib_fit_employment_scale_cells: employment shares by group or cell are off by ', signif(max_resid, 3),
+         ' (tolerance ', share_tol, '). Check for groups or cells in which a work state is never observed.')
+  }
+  colnames(best$P) <- c('none', 'pt', 'ft')
+  list(s = s, delta = best$ec$delta, delta_cell = best$ec$delta_cell, P = best$P, resid = best$ec$resid,
+       resid_cell = best$ec$resid_cell, max_resid = max_resid, loglik = best$ll, loglik_s1 = at(1)$ll,
+       at_bound = min(abs(s - s_range)) < 1e-4 * diff(s_range), cells = best$ec$cells)
 }
 
 

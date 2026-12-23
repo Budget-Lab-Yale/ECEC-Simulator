@@ -14,7 +14,7 @@
 #   the observed state is the chain's ordinary output).
 # P_f(e): the employment model of fit_inversion_employment.R, fit once
 #   before the search (out-of-fold boosted-tree scores, one scale, constants
-#   by targeting group).
+#   by targeting group and by income quintile).
 # V = beta u_rho(net income at baseline budgets). The family's money term is
 # absorbed by its care terms, so the inclusive values are the same for every
 # family at baseline and a_f(e) is the target log odds.
@@ -342,7 +342,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
                                       output_dir, data_dir, start = NULL, targets = NULL,
                                       control = list(), max_evals = 150, fixed_lambda = NULL,
                                       emp_check = FALSE, stop_tol = CALIB_OUTER_STOP_TOL,
-                                      bins_rule_z = 2, emp_features = CALIB_INVERSION_EMP_FEATURES,
+                                      emp_features = CALIB_INVERSION_EMP_FEATURES,
                                       emp_reuse = NULL) {
 
   #----------------------------------------------------------------------------
@@ -375,11 +375,8 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   #   - emp_check (lgl): also run calib_employment_model_check()
   #   - stop_tol (dbl): the production stopping rule: the search stops once
   #       the sum of squared relative target misses is below this
-  #   - bins_rule_z (dbl): the bins of predicted employment are applied when
-  #       some decile's predicted and actual employment differ by more than
-  #       this many sampling standard errors
   #   - emp_features (chr vec): features of the employment model, among
-  #       CALIB_INVERSION_EMP_KNOWN_FEATURES (default: the 'base' set)
+  #       CALIB_INVERSION_EMP_KNOWN_FEATURES (default: the 'plus' set)
   #   - emp_reuse (chr): path to an earlier run's
   #       calibration_employment_fit_<year>.rds. The employment model does
   #       not depend on the elasticity targets, so runs that differ only in
@@ -502,39 +499,43 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
         calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam_q5, paste(label, '| income quintile'))
       )
     }
+    # Scale, group constants and income-quintile constants, jointly: the
+    # model the calibration uses. (sc, without the quintile constants, is
+    # kept for the tables only.)
+    qc <- calib_fit_employment_scale_cells(emp$F, fam$y, fam$w, fam$group, groups, fam_q5, 5)
     tables <- list(raw = tabs(calib_softmax_rows(emp$F)$P, 'held-out scores, no scale or constants'),
-                   scaled = tabs(sc$P, 'after scale and group constants'))
-    dec <- tables$scaled[grepl('decile', tables$scaled$table), ]
-    bins <- calib_fit_employment_bins(emp$F, sc$s, fam$y, fam$w, fam$group, groups, sc$P[, 2] + sc$P[, 3])
-    tables$bins <- tabs(bins$P, 'after scale, group constants and bins')
-    # The bins table's own deciles are of its own predictions; also show the
-    # bins model on the deciles that define the bins
-    tables$bins_on_scaled_deciles <- calib_emp_calibration_table(
-      bins$P, fam$y, fam$w, fam$hh, bins$bin, 'bins model | decile of predicted work after the scale'
-    )
-    E <- list(features = emp_features, family = fam$family, w = fam$w, y = fam$y,
-              emp = emp[setdiff(names(emp), 'x')], sc = sc, bins = bins, tables = tables,
-              bins_needed = any(abs(dec$z) > bins_rule_z), max_decile_z = max(abs(dec$z)),
+                   scaled = tabs(sc$P, 'after scale and group constants'),
+                   quintile = tabs(qc$P, 'after scale, group and income-quintile constants'))
+    dec <- tables$quintile[grepl('decile', tables$quintile$table), ]
+    E <- list(features = emp_features, family = fam$family, w = fam$w, y = fam$y, quintile = fam_q5,
+              emp = emp[setdiff(names(emp), 'x')], sc = sc, qc = qc, tables = tables,
+              max_decile_z = max(abs(dec$z)),
               ll_in = calib_emp_loglik(calib_softmax_rows(emp$F_insample)$P, fam$y, fam$w),
               rounds_at_cap = emp$params$n_rounds >= calib_inner_control(control)$emp_max_rounds,
               minutes_emp = as.numeric(difftime(Sys.time(), t_emp, units = 'mins')), reused_from = NULL)
     saveRDS(E, fit_path)
-    rm(emp, sc, bins, tables, dec)
+    rm(emp, sc, qc, tables, dec)
   }
-  emp <- E$emp; sc <- E$sc; bins <- E$bins; tables <- E$tables; bins_needed <- E$bins_needed
+  if (is.null(E$qc) || !identical(E$quintile, fam_q5)) {
+    stop('run_calibration_inversion: the employment fit to reuse has no income-quintile constants for these ',
+         'families (it was made before they were added, or on other budgets). Fit it again.')
+  }
+  emp <- E$emp; sc <- E$sc; qc <- E$qc; tables <- E$tables
   ll_in <- E$ll_in; minutes_emp <- E$minutes_emp
   cat(sprintf(paste0('  boosted trees: depth %d, min child weight %g, %d rounds%s | held-out log-likelihood %.5f ',
                      '(same-family %.5f)\n'),
               emp$params$max_depth, emp$params$min_child_weight, emp$params$n_rounds,
               if (isTRUE(E$rounds_at_cap)) ' (THE CAP: the cross-validation did not stop early)' else '',
               sc$loglik_raw, ll_in))
-  cat(sprintf('  scale s = %.4f%s | log-likelihood %.5f (s = 1 with group constants %.5f) | largest group share gap %.1e\n',
-              sc$s, if (sc$at_bound) ' (AT A BOUND of its search interval)' else '', sc$loglik, sc$loglik_s1,
-              sc$max_resid))
-  cat(sprintf('  deciles of predicted work after the scale: largest |actual - predicted| / SE = %.2f -> bins %s\n',
-              E$max_decile_z, if (bins_needed) 'APPLIED (rule: > 2 SE)' else 'not applied (rule: > 2 SE)'))
+  cat(sprintf('  scale and group constants only: s = %.4f | log-likelihood %.5f\n', sc$s, sc$loglik))
+  cat(sprintf(paste0('  with income-quintile constants (used): s = %.4f%s | log-likelihood %.5f | largest share gap, ',
+                     'groups and quintiles %.1e\n'),
+              qc$s, if (qc$at_bound) ' (AT A BOUND of its search interval)' else '', qc$loglik, qc$max_resid))
+  cat(sprintf('  deciles of predicted work: largest |actual - predicted| / SE = %.2f (no correction by decile is applied)\n',
+              E$max_decile_z))
   uncertainty_of <- function(P) sum(fam$w * (P[, 2] + P[, 3]) * P[, 1]) / sum(fam$w)
-  cat(sprintf('  employment uncertainty: after the scale %.4f | with bins %.4f\n', uncertainty_of(sc$P), uncertainty_of(bins$P)))
+  cat(sprintf('  employment uncertainty: scale and groups %.4f | with quintile constants %.4f\n',
+              uncertainty_of(sc$P), uncertainty_of(qc$P)))
 
   check <- NULL
   if (emp_check) {
@@ -542,7 +543,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     t_chk <- Sys.time()
     if (is.null(emp$x)) emp$x <- calib_build_design(fam$Z, emp_features)$x
     check <- calib_employment_model_check(
-      fam, emp, sc, control,
+      fam, emp, qc, control,
       challengers = lapply(CALIB_INVERSION_EMP_CHALLENGERS, setdiff, emp_features) %>% purrr::keep(~ length(.x) > 0)
     )
     check$minutes <- as.numeric(difftime(Sys.time(), t_chk, units = 'mins'))
@@ -615,13 +616,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     res$inv_targets <- tg
     res
   }
-  result <- search(if (bins_needed) bins$P else sc$P, if (bins_needed) 'with bins' else 'scale and group constants')
-  # Bins applied: also the result without them (reported, not used)
-  result_other <- NULL
-  if (bins_needed) {
-    result_other <- search(sc$P, 'scale and group constants, without bins')
-    result_other$fit <- NULL; result_other$inv_targets <- NULL
-  }
+  result <- search(qc$P, 'scale, group and income-quintile constants')
 
   #--- Outputs
   el <- result$elasticities
@@ -637,7 +632,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
                     employment_cost = el$employment_cost, hours_income = el$hours_income),
     employment_model = list(features = paste(emp_features, collapse = ', '),
                             reused_from = if (is.null(E$reused_from)) 'fit in this run' else E$reused_from,
-                            scale = sc$s, bins_applied = bins_needed, max_depth = emp$params$max_depth,
+                            scale = qc$s, income_quintile_constants = TRUE, max_depth = emp$params$max_depth,
                             min_child_weight = emp$params$min_child_weight, n_rounds = emp$params$n_rounds)
   )
   write_demand_params_full_precision(params, file.path(output_dir, paste0('demand_params_', calib_year, '.yaml')))
@@ -655,21 +650,20 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   saveRDS(list(
     par = result$par, targets = targets, elasticities = unlist(el[names(targets)]), center_hours = el$center_hours,
     err = result$err, hit = result$hit, binding = result$binding, method = result$method,
-    result = strip(result), result_other = result_other,
+    result = strip(result),
     exactness = result$fit$exactness, floored = result$fit$floored,
     employment = list(features = emp_features, cv = emp$cv, params = emp$params,
                       loglik_heldout_raw = sc$loglik_raw, loglik_insample_raw = ll_in,
-                      s = sc$s, s_at_bound = sc$at_bound, loglik = sc$loglik, loglik_s1 = sc$loglik_s1,
-                      profile = sc$profile, delta = sc$delta, group_share_resid = sc$resid,
-                      max_group_share_resid = sc$max_resid,
-                      bins_applied = bins_needed, bins_rule_z = bins_rule_z, max_decile_z = E$max_decile_z,
-                      rounds_at_cap = E$rounds_at_cap, reused_from = E$reused_from,
-                      uncertainty_scaled = uncertainty_of(sc$P), uncertainty_bins = uncertainty_of(bins$P),
-                      bins = bins[c('breaks', 'delta', 'delta_bin', 'resid', 'max_resid', 'resid_bin', 'loglik')],
+                      s = qc$s, s_at_bound = qc$at_bound, loglik = qc$loglik, loglik_s1 = qc$loglik_s1,
+                      delta = qc$delta, delta_quintile = qc$delta_cell, group_share_resid = qc$resid,
+                      quintile_share_resid = qc$resid_cell, max_share_resid = qc$max_resid, cells = qc$cells,
+                      groups_only = sc[c('s', 'loglik', 'loglik_s1', 'delta', 'max_resid', 'profile')],
+                      max_decile_z = E$max_decile_z, rounds_at_cap = E$rounds_at_cap, reused_from = E$reused_from,
+                      uncertainty_groups_only = uncertainty_of(sc$P), uncertainty = uncertainty_of(qc$P),
                       tables = tables, check = check,
                       family = data.frame(family = fam$family, type = fam$type, group = fam$group, hh = fam$hh,
-                                          y = fam$y, w = fam$w, fold = emp$fold, F = emp$F, P = sc$P,
-                                          P_bins = bins$P)),
+                                          quintile = fam_q5, y = fam$y, w = fam$w, fold = emp$fold, F = emp$F,
+                                          P_groups_only = sc$P, P = qc$P)),
     minutes = c(employment_model = minutes_emp, search = result$minutes, total = minutes_total)
   ), file.path(data_dir, paste0('calibration_inversion_', calib_year, '.rds')))
 

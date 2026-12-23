@@ -323,15 +323,16 @@ make_employment_sample <- function(seed = 21, n = 3000) {
 emp_ctl <- list(emp_grid = expand.grid(max_depth = c(2, 3), min_child_weight = 5), emp_max_rounds = 150,
                 emp_early_stopping = 15, emp_cv_workers = 1, emp_folds = 4)
 es <- make_employment_sample()
-emp_fit <- fit_inversion_employment(es$Z, es$y, es$w, es$hh, control = emp_ctl)
+emp_fit <- fit_inversion_employment(es$Z, es$y, es$w, es$hh, CALIB_INVERSION_EMP_FEATURE_SETS$base, control = emp_ctl)
 
 
 
 test_that('employment model: household-grouped folds, out-of-fold scores, CV choice', {
-  expect_identical(emp_fit$features, CALIB_INVERSION_EMP_FEATURES)
-  expect_equal(length(CALIB_INVERSION_EMP_FEATURES), 13)
+  expect_identical(emp_fit$features, CALIB_INVERSION_EMP_FEATURE_SETS$base)
+  expect_equal(length(CALIB_INVERSION_EMP_FEATURE_SETS$base), 13)
+  expect_equal(length(CALIB_INVERSION_EMP_FEATURES), 16)
   # Named sets: base has the predicted wage and not the stored one; plus adds three
-  expect_identical(CALIB_INVERSION_EMP_FEATURES, CALIB_INVERSION_EMP_FEATURE_SETS$base)
+  expect_identical(CALIB_INVERSION_EMP_FEATURES, CALIB_INVERSION_EMP_FEATURE_SETS$plus)
   expect_true('pc_hourly_earnings_pred' %in% CALIB_INVERSION_EMP_FEATURE_SETS$base)
   expect_false('pc_hourly_earnings' %in% CALIB_INVERSION_EMP_FEATURE_SETS$plus)
   expect_identical(setdiff(CALIB_INVERSION_EMP_FEATURE_SETS$plus, CALIB_INVERSION_EMP_FEATURE_SETS$base),
@@ -409,6 +410,55 @@ test_that('scale and group constants: group shares exact to 1e-10, s maximizes t
   sc2 <- calib_fit_employment_scale(0.5 * F_true, es$y, rep(1, length(es$y)), rep('all', length(es$y)))
   expect_equal(sc2$s, 2, tolerance = 0.25)
   expect_lt(max(abs(sc2$delta)), 0.25)
+})
+
+
+
+test_that('scale with group and income-quintile constants: both sets of shares exact, s at the maximum', {
+  groups <- sort(unique(es$group))
+  set.seed(31)
+  # A second classification that matters for the outcome and cuts across the groups
+  q <- as.integer(cut(es$Z$partner_earnings + rnorm(length(es$y), 0, 2e4), c(-Inf, 1e4, 4e4, 7e4, 1e5, Inf)))
+  expect_equal(sort(unique(q)), 1:5)
+  qc <- calib_fit_employment_scale_cells(emp_fit$F, es$y, es$w, es$group, groups, q, 5)
+  expect_lt(qc$max_resid, 1e-10)
+  for (k in 1:3) {
+    for (g in groups) {
+      r <- es$group == g
+      expect_lt(abs(sum(es$w[r] * qc$P[r, k]) / sum(es$w[r]) - sum(es$w[r] * (es$y[r] == k)) / sum(es$w[r])), 1e-10)
+    }
+    for (c5 in 1:5) {
+      r <- q == c5
+      expect_lt(abs(sum(es$w[r] * qc$P[r, k]) / sum(es$w[r]) - sum(es$w[r] * (es$y[r] == k)) / sum(es$w[r])), 1e-10)
+    }
+  }
+  expect_equal(rowSums(qc$P), rep(1, nrow(qc$P)), tolerance = 1e-12)
+  # P is the stated model; one reference quintile has zero constants; no shrinkage
+  gi <- match(es$group, groups)
+  expect_equal(unname(qc$P), unname(calib_softmax_rows(qc$s * emp_fit$F + qc$delta[gi, ] + qc$delta_cell[q, ])$P),
+               tolerance = 1e-12)
+  expect_equal(sum(qc$cells$reference), 1)
+  expect_equal(unname(qc$delta_cell[qc$cells$reference, ]), c(0, 0, 0))
+  expect_false(any(qc$cells$thin))
+  # s maximizes the profile likelihood (constants re-solved at each s)
+  ll_at <- function(s) {
+    ec <- calib_solve_employment_cell_constants(s * emp_fit$F, es$y, es$w, es$group, groups, q, 5, min_n = 0, pseudo_n = 0)
+    calib_emp_loglik(calib_softmax_rows(s * emp_fit$F + ec$delta[gi, ] + ec$delta_cell[q, ])$P, es$y, es$w)
+  }
+  expect_equal(qc$loglik, ll_at(qc$s), tolerance = 1e-12)
+  expect_gte(qc$loglik, ll_at(qc$s * 1.05))
+  expect_gte(qc$loglik, ll_at(qc$s * 0.95))
+  expect_false(qc$at_bound)
+  # More constants cannot lower the likelihood below the groups-only model's
+  sc <- calib_fit_employment_scale(emp_fit$F, es$y, es$w, es$group, groups)
+  expect_gte(qc$loglik, sc$loglik - 1e-10)
+  # Reproducible
+  qc2 <- calib_fit_employment_scale_cells(emp_fit$F, es$y, es$w, es$group, groups, q, 5)
+  expect_identical(qc2$P, qc$P)
+  expect_identical(qc2$s, qc$s)
+  # The calibration table by the cells shows no gap, part time and full time
+  tab <- calib_emp_calibration_table(qc$P, es$y, es$w, es$hh, q)
+  expect_lt(max(abs(tab$gap), abs(tab$pt_pred - tab$pt_obs), abs(tab$ft_pred - tab$ft_obs)), 1e-10)
 })
 
 
