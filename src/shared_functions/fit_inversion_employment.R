@@ -33,19 +33,36 @@
 
 
 
-# The 13 agreed features. Caregiver and partner features as v1's
-# extract_pc_features(); children features as CALIB_EMP_FEATURES
-CALIB_INVERSION_EMP_FEATURES <- c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married',
-                                  'pc_hourly_earnings', 'has_partner', 'partner_earnings', 'partner_hours',
-                                  'n_under5', 'youngest_age', 'oldest_age')
+# Named feature sets (--calib-emp-features <name>). Caregiver and partner
+# features as v1's extract_pc_features(); children features as
+# CALIB_EMP_FEATURES.
+#   base (the default, 13 features): the caregiver's hourly earnings enter
+#     as the wage model's noiseless prediction (pc_hourly_earnings_pred, 1b's
+#     hourly_earnings_pred1/2), available for workers and non-workers alike
+#   plus (16): base + region, household size, other household income
+#   stored_wage (13): the first build's list, with hourly earnings as stored
+#     (reported for workers, imputed for non-workers). Kept to reproduce
+#     that build only: the stored value reveals who works
+CALIB_INVERSION_EMP_FEATURE_SETS <- local({
+  base <- c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married',
+            'pc_hourly_earnings_pred', 'has_partner', 'partner_earnings', 'partner_hours',
+            'n_under5', 'youngest_age', 'oldest_age')
+  list(base = base,
+       plus = c(base, 'region', 'n_members', 'other_income'),
+       stored_wage = sub('^pc_hourly_earnings_pred$', 'pc_hourly_earnings', base))
+})
+CALIB_INVERSION_EMP_FEATURES <- CALIB_INVERSION_EMP_FEATURE_SETS$base
+
+# Every feature the employment model can be given
+CALIB_INVERSION_EMP_KNOWN_FEATURES <- c(CALIB_INVERSION_EMP_FEATURE_SETS$plus, 'pc_hourly_earnings',
+                                        'partner_employment')
 
 # Feature challengers of the model check (not used by the calibration)
 CALIB_INVERSION_EMP_CHALLENGERS <- list(
-  region             = 'region',
-  n_members          = 'n_members',
-  partner_employment = 'partner_employment',
-  other_income       = 'other_income',
-  all_four           = c('region', 'n_members', 'partner_employment', 'other_income')
+  region       = 'region',
+  n_members    = 'n_members',
+  other_income = 'other_income',
+  all_three    = c('region', 'n_members', 'other_income')
 )
 
 
@@ -54,10 +71,12 @@ calib_inversion_employment_features <- function(data, parent_units, households) 
 
   #----------------------------------------------------------------------------
   # Replaces each type's employment feature frame Z by the inversion
-  # calibration's: the 13 features plus the challenger features of the model
-  # check.
+  # calibration's: every feature of CALIB_INVERSION_EMP_KNOWN_FEATURES
+  # (pc_hourly_earnings_pred only when the parent units carry
+  # hourly_earnings_pred1/2, i.e. were processed with the switch after the
+  # noiseless wage prediction was added).
   #
-  # other_income (challenger only) = household income (households$income, ACS
+  # other_income = household income (households$income, ACS
   # HHINCOME) - the caregiver's observed annual earnings - the partner's
   # annual earnings (0 without a partner; missing earnings count as 0). It
   # is not floored: negative values (business losses, or household income
@@ -77,14 +96,20 @@ calib_inversion_employment_features <- function(data, parent_units, households) 
   pu <- tibble(parent_units) %>%
     filter(employment_choice == employment_observed) %>%
     extract_pc_features() %>%
-    mutate(pc_earnings_observed = coalesce(if_else(primary_caregiver == 1, baseline_earnings1, baseline_earnings2), 0)) %>%
+    mutate(pc_earnings_observed = coalesce(if_else(primary_caregiver == 1, baseline_earnings1, baseline_earnings2), 0),
+           pc_hourly_earnings_pred = if (all(c('hourly_earnings_pred1', 'hourly_earnings_pred2') %in% names(.))) {
+             if_else(primary_caregiver == 1, hourly_earnings_pred1, hourly_earnings_pred2)
+           } else {
+             NULL
+           }) %>%
     left_join(tibble(households) %>% select(hh_id, income), by = 'hh_id') %>%
     mutate(other_income = income - pc_earnings_observed - partner_earnings)
   if (anyDuplicated(pu[, c('hh_id', 'parent_unit_id')]) > 0) {
     stop('calib_inversion_employment_features: more than one observed-state row for a parent unit.')
   }
-  from_pu <- c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married', 'pc_hourly_earnings',
-               'has_partner', 'partner_earnings', 'partner_hours', 'other_income')
+  from_pu <- intersect(c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married', 'pc_hourly_earnings',
+                         'pc_hourly_earnings_pred', 'has_partner', 'partner_earnings', 'partner_hours', 'other_income'),
+                       names(pu))
   from_z <- c('n_under5', 'youngest_age', 'oldest_age', 'region', 'n_members', 'partner_employment')
 
   for (type in names(data)) {
@@ -598,7 +623,7 @@ calib_mlogit_design <- function(x) {
     lv <- sort(unique(df[[v]]))
     for (l in lv[-1]) out[[paste0(v, '_', l)]] <- as.numeric(df[[v]] == l)
   }
-  for (v in intersect(c('pc_hourly_earnings', 'partner_earnings', 'other_income'), names(df))) {
+  for (v in intersect(c('pc_hourly_earnings', 'pc_hourly_earnings_pred', 'partner_earnings', 'other_income'), names(df))) {
     out[[paste0('log_', v)]] <- log1p(pmax(df[[v]], 0))
   }
   if ('pc_age' %in% names(df)) out$pc_age_sq <- df$pc_age^2

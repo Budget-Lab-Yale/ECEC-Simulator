@@ -304,14 +304,14 @@ make_employment_sample <- function(seed = 21, n = 3000) {
   Z <- data.frame(
     pc_male = rbinom(n, 1, 0.15), pc_age = sample(18:50, n, TRUE), pc_educ = sample(c(2, 6, 7, 8, 10, 11), n, TRUE),
     pc_race = sample(1:4, n, TRUE), pc_hispanic = rbinom(n, 1, 0.2), pc_married = has_partner * rbinom(n, 1, 0.8),
-    pc_hourly_earnings = exp(rnorm(n, 3, 0.5)), has_partner = has_partner,
+    pc_hourly_earnings_pred = exp(rnorm(n, 3, 0.5)), has_partner = has_partner,
     partner_earnings = has_partner * runif(n, 0, 1.2e5), partner_hours = has_partner * sample(c(0, 40, 50), n, TRUE),
     n_under5 = factor(sample(c('1', '2', '3+'), n, TRUE, prob = c(0.6, 0.3, 0.1)), levels = c('1', '2', '3+')),
     youngest_age = sample(0:4, n, TRUE)
   )
   Z$oldest_age <- pmin(4L, Z$youngest_age + sample(0:2, n, TRUE))
-  lin <- cbind(0, -0.6 + 0.03 * (Z$pc_hourly_earnings - 20) - 4e-6 * Z$partner_earnings + 0.1 * Z$youngest_age,
-               -0.2 + 0.06 * (Z$pc_hourly_earnings - 20) - 8e-6 * Z$partner_earnings + 0.2 * Z$youngest_age +
+  lin <- cbind(0, -0.6 + 0.03 * (Z$pc_hourly_earnings_pred - 20) - 4e-6 * Z$partner_earnings + 0.1 * Z$youngest_age,
+               -0.2 + 0.06 * (Z$pc_hourly_earnings_pred - 20) - 8e-6 * Z$partner_earnings + 0.2 * Z$youngest_age +
                  0.5 * Z$pc_male)
   P <- exp(lin) / rowSums(exp(lin))
   y <- apply(P, 1, function(p) sample(1:3, 1, prob = p))
@@ -330,6 +330,15 @@ emp_fit <- fit_inversion_employment(es$Z, es$y, es$w, es$hh, control = emp_ctl)
 test_that('employment model: household-grouped folds, out-of-fold scores, CV choice', {
   expect_identical(emp_fit$features, CALIB_INVERSION_EMP_FEATURES)
   expect_equal(length(CALIB_INVERSION_EMP_FEATURES), 13)
+  # Named sets: base has the predicted wage and not the stored one; plus adds three
+  expect_identical(CALIB_INVERSION_EMP_FEATURES, CALIB_INVERSION_EMP_FEATURE_SETS$base)
+  expect_true('pc_hourly_earnings_pred' %in% CALIB_INVERSION_EMP_FEATURE_SETS$base)
+  expect_false('pc_hourly_earnings' %in% CALIB_INVERSION_EMP_FEATURE_SETS$plus)
+  expect_identical(setdiff(CALIB_INVERSION_EMP_FEATURE_SETS$plus, CALIB_INVERSION_EMP_FEATURE_SETS$base),
+                   c('region', 'n_members', 'other_income'))
+  expect_identical(setdiff(CALIB_INVERSION_EMP_FEATURE_SETS$stored_wage, CALIB_INVERSION_EMP_FEATURE_SETS$base),
+                   'pc_hourly_earnings')
+  expect_true(all(unlist(CALIB_INVERSION_EMP_FEATURE_SETS) %in% CALIB_INVERSION_EMP_KNOWN_FEATURES))
   # Folds keep a household's families together
   expect_true(all(tapply(emp_fit$fold, es$hh, function(f) length(unique(f))) == 1))
   expect_equal(sort(unique(emp_fit$fold)), 1:4)
@@ -487,7 +496,7 @@ test_that('model check: learners and challengers on the same folds', {
   sc <- calib_fit_employment_scale(emp_fit$F, es$y, es$w, es$group, groups)
   chk <- calib_employment_model_check(fam, emp_fit, sc, control = emp_ctl, repeats = 2,
                                       challengers = list(region = 'region', other_income = 'other_income'),
-                                      retune = TRUE, removals = list(no_wage = 'pc_hourly_earnings'),
+                                      retune = TRUE, removals = list(no_wage = 'pc_hourly_earnings_pred'),
                                       more_rounds = 30L)
   expect_equal(chk$learners$learner, c('mlogit', 'ranger'))
   expect_true(all(is.finite(as.matrix(chk$learners[, c('loglik', 'diff_vs_xgboost', 'se_household', 'se_nb')]))))
@@ -526,7 +535,7 @@ test_that('model check: learners and challengers on the same folds', {
   expect_equal(b2$gain, base1$gain, tolerance = 1e-12)
   # The multinomial logit design: race and education as dummies, no constant columns
   xm <- calib_mlogit_design(emp_fit$x)
-  expect_true(all(c('pc_race_2', 'pc_educ_11', 'log_pc_hourly_earnings', 'pc_age_sq') %in% colnames(xm)))
+  expect_true(all(c('pc_race_2', 'pc_educ_11', 'log_pc_hourly_earnings_pred', 'pc_age_sq') %in% colnames(xm)))
   expect_false(any(c('pc_race', 'pc_educ') %in% colnames(xm)))
 })
 
@@ -542,6 +551,7 @@ test_that('employment features: v1 caregiver and partner definitions, other inco
     married1 = c(1L, 0L, 1L), married2 = c(1L, NA, 1L), race1 = c(1, 2, 1), race2 = c(4, NA, 1),
     hispanic1 = c(0, 1, 0), hispanic2 = c(1, NA, 0), male1 = c(1, 0, 0), male2 = c(0, NA, 1),
     hourly_earnings1 = c(50, 18, 20), hourly_earnings2 = c(30, NA, 25),
+    hourly_earnings_pred1 = c(41, 17, 22), hourly_earnings_pred2 = c(28, NA, 26),
     baseline_earnings1 = c(90000, 12000, NA), baseline_earnings2 = c(20000, NA, 40000),
     hours1 = c(45, 20, 0), hours2 = c(15, NA, 40), employment_observed = c('pt', 'pt', 'none')
   ) %>%
@@ -553,8 +563,13 @@ test_that('employment features: v1 caregiver and partner definitions, other inco
   data <- list(c1 = list(units = tibble(hh_id = c(1, 2, 3), parent_unit_id = c('1_2', '1', '1_2')),
                          Z = z_old, caregiver = c(FALSE, FALSE, TRUE)))
   out <- calib_inversion_employment_features(data, pu, hh)$c1$Z
-  expect_true(all(CALIB_INVERSION_EMP_FEATURES %in% names(out)))
-  expect_true(all(unlist(CALIB_INVERSION_EMP_CHALLENGERS) %in% names(out)))
+  expect_true(all(CALIB_INVERSION_EMP_KNOWN_FEATURES %in% names(out)))
+  # Predicted hourly earnings: the caregiver's (parent 2 in unit 1, parent 1 in unit 2)
+  expect_equal(out$pc_hourly_earnings_pred[1:2], c(28, 17))
+  # Parent units without the prediction columns: the feature is absent, the others are there
+  out_old <- calib_inversion_employment_features(data, pu %>% select(-hourly_earnings_pred1, -hourly_earnings_pred2), hh)$c1$Z
+  expect_false('pc_hourly_earnings_pred' %in% names(out_old))
+  expect_true(all(CALIB_INVERSION_EMP_FEATURE_SETS$stored_wage %in% names(out_old)))
   # Unit 1: caregiver is parent 2; partner is parent 1
   expect_equal(unlist(out[1, c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married',
                                'pc_hourly_earnings', 'has_partner', 'partner_earnings', 'partner_hours')],
@@ -773,4 +788,33 @@ test_that('summary measures: uncertainty, cost gap, paid care by state', {
   expect_equal(s$cost_gap[['c1']], weighted.mean(gap[free], d$w_emp[free]), tolerance = 1e-8)
   expect_equal(nrow(s$paid_care_by_state), 3)
   expect_true(all(s$paid_care_by_state$paid_ft >= 0 & s$paid_care_by_state$paid_ft <= 1))
+})
+
+
+
+test_that('wage elasticity: budgets at wages +1% raise employment; zero change gives zero', {
+  tg <- calib_inversion_care_targets(et$data, et$enrollment, et$enrollment_joint)
+  d0 <- apply_budget_term(et$data, budget_term_B(et$data, expected_child_oop(et$data, lapply(tg, `[[`, 'q'))))
+  for (type in names(tg)) tg[[type]]$p_emp <- matrix(c(0.4, 0.2, 0.4), nrow(d0[[type]]$NI), 3, byrow = TRUE)
+  for (type in names(d0)) {
+    cat1 <- get_choice_catalog(if (type == 'c1') 1 else 2)
+    bump <- c(none = 0, pt = 150, ft = 400)[cat1$employment_choice]
+    d0[[type]]$NI_wage_raw <- d0[[type]]$NI_raw + matrix(bump, nrow(d0[[type]]$NI), length(bump), byrow = TRUE)
+    d0[[type]]$Z$pc_male <- rep(c(0, 1), length.out = nrow(d0[[type]]$NI))
+  }
+  fit <- invert_calibration_alphas(d0, tg, 2e-4, 0.1, 0.8)
+  w <- calib_wage_elasticity(fit, d0)
+  expect_gt(w[['employment']], 0)
+  expect_gt(w[['hours']], 0)
+  expect_gt(w[['employment_female']], 0)
+  expect_equal(w[['dni_pt']], 150, tolerance = 1e-8)
+  expect_equal(w[['dni_ft']], 400, tolerance = 1e-8)
+  for (type in names(d0)) d0[[type]]$NI_wage_raw <- d0[[type]]$NI_raw
+  w0 <- calib_wage_elasticity(fit, d0)
+  expect_equal(unname(w0[c('employment', 'hours')]), c(0, 0), tolerance = 1e-10)
+  # The +1% states of the tax shells replace the base states
+  pu <- tibble(agi.pt = 1, agi.ft = 2, agi.pt_101 = 3, agi.ft_101 = 4, agi.none = 0, x = 9)
+  r <- raise_caregiver_wages(pu)
+  expect_equal(c(r$agi.pt, r$agi.ft, r$agi.none, r$x), c(3, 4, 0, 9))
+  expect_error(raise_caregiver_wages(tibble(agi.pt = 1)), 'no pt_101 state')
 })

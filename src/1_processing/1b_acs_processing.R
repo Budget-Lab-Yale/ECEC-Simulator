@@ -193,7 +193,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     #     cover all rows
     #
     # Returns: (list) With elements 'model' (sampleSelection object) and
-    #   'fitted_values' (num vec of predicted hourly earnings in levels)
+    #   'fitted_values' (num vec of predicted hourly earnings in levels, with
+    #   a normal draw added to the log prediction) and 'fitted_noiseless' (the
+    #   same prediction without the draw)
     #--------------------------------------------------------------------------
 
     model_data <- data %>%
@@ -235,7 +237,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
     list(
       model = model,
-      fitted_values = exp(predictions_with_variance)
+      fitted_values = exp(predictions_with_variance),
+      fitted_noiseless = exp(predictions)
     )
   }
 
@@ -1009,6 +1012,18 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     # Assign fitted values
     parent_units$hourly_earnings1_hat <- heckman_model1$fitted_values
     parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings2_hat'] <- heckman_model2$fitted_values
+
+    # --calib-method inversion: the wage model's prediction WITHOUT the draw,
+    # for every parent, workers and non-workers alike
+    # (hourly_earnings_pred1/2). The inversion calibration's employment model
+    # uses it in place of hourly_earnings1/2, whose values are reported for
+    # workers and imputed (prediction plus draw) for non-workers and so
+    # reveal who works. Nothing else changes: no random number is drawn
+    if (exists('calib_method') && identical(calib_method, 'inversion')) {
+      parent_units$hourly_earnings_pred1 <- unname(heckman_model1$fitted_noiseless)
+      parent_units$hourly_earnings_pred2 <- NA_real_
+      parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings_pred2'] <- unname(heckman_model2$fitted_noiseless)
+    }
 
     # Replace values for nonworkers
     parent_units %>%

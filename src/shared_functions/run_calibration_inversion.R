@@ -243,12 +243,107 @@ write_demand_params_full_precision <- function(params, path) {
 
 
 
+raise_caregiver_wages <- function(parent_units_wide) {
+
+  #----------------------------------------------------------------------------
+  # Parent units with the caregiver's earnings 1% higher in part-time and
+  # full-time work: the tax shells' pt_101 and ft_101 states take the place
+  # of pt and ft (as the legacy calibration's wage elasticity did).
+  #
+  # Params:
+  #   - parent_units_wide (df): prepare_parent_units() output of one type
+  #
+  # Returns: (df) same columns
+  #----------------------------------------------------------------------------
+
+  for (emp in c('pt', 'ft')) {
+    from <- grep(paste0('\\.', emp, '_101$'), names(parent_units_wide), value = TRUE)
+    if (length(from) == 0) {
+      stop('raise_caregiver_wages: the tax shells have no ', emp, '_101 state. ',
+           'Rebuild them with src/tax_shells/build_year.py.')
+    }
+    parent_units_wide[sub('_101$', '', from)] <- parent_units_wide[from]
+  }
+  parent_units_wide
+}
+
+
+
+calib_wage_elasticity <- function(fit, data, pert = 0.01) {
+
+  #----------------------------------------------------------------------------
+  # Response of caregiver employment and expected annual work hours to the
+  # caregiver's wage: budgets with her earnings 1% higher in the part-time
+  # and full-time states (data$NI_wage_raw, after taxes and credits, less
+  # the 3+ child budget term), hours per state unchanged. Non-caregiver
+  # families, family weights, as targets (b) and (c). Not a calibration
+  # target.
+  #
+  # Params:
+  #   - fit (calib_inner_fit or calib_inversion_fit): model
+  #   - data (list): inner-loop data with NI_wage_raw
+  #   - pert (dbl): the earnings change the data carry
+  #
+  # Returns: (num vec) employment (elasticity of the employment rate), hours
+  #   (of expected hours), employment_female, hours_female (female
+  #   caregivers), dni_pt, dni_ft (mean change in net income in the two
+  #   working states, dollars)
+  #----------------------------------------------------------------------------
+
+  base <- predict_calibration_inner(fit, data)
+  types <- setdiff(names(base), 'margins')
+  ni_w <- lapply(types, function(type) {
+    d <- data[[type]]
+    if (is.null(d$NI_wage_raw)) stop('calib_wage_elasticity: the data have no NI_wage_raw (', type, ').')
+    B <- if (is.null(d$NI_raw)) 0 else d$NI_raw - d$NI
+    d$NI_wage_raw - B
+  })
+  names(ni_w) <- types
+  up <- predict_calibration_inner(fit, data, NI = ni_w, margins = base$margins)
+  agg <- function(pred, female_only) {
+    emp <- 0; hours <- 0; w <- 0
+    for (type in types) {
+      d <- data[[type]]
+      keep <- !d$caregiver & (!female_only | d$Z$pc_male == 0)
+      p <- pred[[type]]$probs$p[keep, , drop = FALSE]
+      catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
+      emp <- emp + sum(d$w_emp[keep] * rowSums(p[, catalog$employment_choice != 'none', drop = FALSE]))
+      hours <- hours + sum(d$w_emp[keep] * rowSums(p * d$work_hours[keep, , drop = FALSE]))
+      w <- w + sum(d$w_emp[keep])
+    }
+    c(emp = emp / w, hours = hours / w)
+  }
+  out <- c()
+  for (fo in c(FALSE, TRUE)) {
+    a0 <- agg(base, fo); a1 <- agg(up, fo)
+    e <- c(employment = log(a1[['emp']] / a0[['emp']]) / log(1 + pert),
+           hours = (a1[['hours']] / a0[['hours']] - 1) / pert)
+    if (fo) names(e) <- paste0(names(e), '_female')
+    out <- c(out, e)
+  }
+  dni <- sapply(c('pt', 'ft'), function(e) {
+    num <- 0; den <- 0
+    for (type in types) {
+      d <- data[[type]]
+      catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
+      col <- which(catalog$employment_choice == e)[1]
+      keep <- !d$caregiver
+      num <- num + sum((d$w_emp * (ni_w[[type]][, col] - d$NI[, col]))[keep]); den <- den + sum(d$w_emp[keep])
+    }
+    num / den
+  })
+  c(out, dni_pt = dni[['pt']], dni_ft = dni[['ft']])
+}
+
+
+
 run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, price_wedge_cache,
                                       supply_prices, other_paid_base_price, policies, calib_year,
                                       output_dir, data_dir, start = NULL, targets = NULL,
                                       control = list(), max_evals = 150, fixed_lambda = NULL,
                                       emp_check = FALSE, stop_tol = CALIB_OUTER_STOP_TOL,
-                                      bins_rule_z = 2, emp_features = CALIB_INVERSION_EMP_FEATURES) {
+                                      bins_rule_z = 2, emp_features = CALIB_INVERSION_EMP_FEATURES,
+                                      emp_reuse = NULL) {
 
   #----------------------------------------------------------------------------
   # Runs the inversion calibration and writes its outputs (same files as the
@@ -283,9 +378,15 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   #   - bins_rule_z (dbl): the bins of predicted employment are applied when
   #       some decile's predicted and actual employment differ by more than
   #       this many sampling standard errors
-  #   - emp_features (chr vec): features of the employment model, a subset
-  #       of CALIB_INVERSION_EMP_FEATURES (the default) and
-  #       CALIB_INVERSION_EMP_CHALLENGERS
+  #   - emp_features (chr vec): features of the employment model, among
+  #       CALIB_INVERSION_EMP_KNOWN_FEATURES (default: the 'base' set)
+  #   - emp_reuse (chr): path to an earlier run's
+  #       calibration_employment_fit_<year>.rds. The employment model does
+  #       not depend on the elasticity targets, so runs that differ only in
+  #       the targets can share one fit: it is read instead of fit again
+  #       (it must be on the same families and features). The inner-loop
+  #       data and inversion targets, identical to the earlier run's, are
+  #       then not saved again
   #
   # Returns: (list) search result (invisible)
   #----------------------------------------------------------------------------
@@ -303,7 +404,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     stop('run_calibration_inversion: fixed lambda must be in (0, 1].')
   }
   states <- c('none', 'pt', 'ft')
-  known_features <- unique(c(CALIB_INVERSION_EMP_FEATURES, unlist(CALIB_INVERSION_EMP_CHALLENGERS)))
+  known_features <- CALIB_INVERSION_EMP_KNOWN_FEATURES
   if (length(emp_features) == 0 || anyDuplicated(emp_features) > 0 || !all(emp_features %in% known_features)) {
     stop('run_calibration_inversion: employment features must be distinct names among ',
          paste(known_features, collapse = ', '), '.')
@@ -338,6 +439,16 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   data <- build_calibration_inner_data(parent_units_by_type, child_features,
                                        processed_acs$enrollment, processed_acs$enrollment_joint,
                                        budget_fn)
+  # Net income with the caregiver's earnings 1% higher in the working states
+  # (tax shells' pt_101 / ft_101 rows), for the wage elasticity reported
+  # beside the targets; not used by the calibration
+  for (i in seq_along(PARENT_UNIT_NAMES)) {
+    type <- PARENT_UNIT_NAMES[i]
+    if (is.null(data[[type]])) next
+    data[[type]]$NI_wage_raw <- budget_fn(raise_caregiver_wages(parent_units_by_type[[type]]),
+                                          PARENT_UNIT_N_CHILDREN[i])$net_income_matrix
+    stopifnot(identical(dim(data[[type]]$NI_wage_raw), dim(data[[type]]$NI)))
+  }
   rm(parent_units_by_type, child_features)
 
   #--- Care probabilities within each work state; budget term of 3+ child
@@ -347,57 +458,89 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
 
   #--- Employment model: fit once, money term off
   data <- calib_inversion_employment_features(data, processed_acs$parent_units, processed_acs$households)
-  saveRDS(data, file.path(data_dir, paste0('calibration_inner_data_', calib_year, '.rds')))
-  fam <- calib_inversion_family_table(data, known_features)
+  if (is.null(emp_reuse)) {
+    saveRDS(data, file.path(data_dir, paste0('calibration_inner_data_', calib_year, '.rds')))
+  }
+  have_features <- intersect(known_features, names(data[[1]]$Z))
+  if (!all(emp_features %in% have_features)) {
+    stop('run_calibration_inversion: the ACS interface lacks the employment feature(s) ',
+         paste(setdiff(emp_features, have_features), collapse = ', '), '. pc_hourly_earnings_pred needs ',
+         'hourly_earnings_pred1/2 in the parent units: rerun ACS processing with --calib-method inversion.')
+  }
+  fam <- calib_inversion_family_table(data, have_features)
   groups <- sort(unique(fam$group))
   cat('Inversion calibration: employment model on', length(fam$y), 'families,', length(emp_features),
       'features', if (identical(emp_features, CALIB_INVERSION_EMP_FEATURES)) '(the default list)' else
         paste0('(NOT the default list: ', paste(emp_features, collapse = ', '), ')'), '\n')
-  t_emp <- Sys.time()
-  emp <- fit_inversion_employment(fam$Z, fam$y, fam$w, fam$hh, emp_features, control)
-  sc <- calib_fit_employment_scale(emp$F, fam$y, fam$w, fam$group, groups)
-  minutes_emp <- as.numeric(difftime(Sys.time(), t_emp, units = 'mins'))
-  P_raw <- calib_softmax_rows(emp$F)$P
-  ll_in <- calib_emp_loglik(calib_softmax_rows(emp$F_insample)$P, fam$y, fam$w)
-  cat(sprintf(paste0('  boosted trees: depth %d, min child weight %g, %d rounds | held-out log-likelihood %.5f ',
-                     '(same-family %.5f)\n'),
-              emp$params$max_depth, emp$params$min_child_weight, emp$params$n_rounds, sc$loglik_raw, ll_in))
-  cat(sprintf('  scale s = %.4f%s | log-likelihood %.5f (s = 1 with group constants %.5f) | largest group share gap %.1e\n',
-              sc$s, if (sc$at_bound) ' (AT A BOUND of its search interval)' else '', sc$loglik, sc$loglik_s1,
-              sc$max_resid))
-
-  #--- Calibration tables on the held-out predictions, before and after the
-  # scale; the bins rule
+  # Income quintile of each family (calibration tables)
   q5 <- calib_income_quintiles(data)
   fam_q5 <- unlist(lapply(names(data), function(type) {
     q5[[type]][match(fam$family[fam$type == type], calib_inversion_rows(data[[type]], type)$family)]
   }))
-  tabs <- function(P, label) {
-    rbind(
-      calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, calib_weighted_bins(P[, 2] + P[, 3], fam$w, 10),
-                                  paste(label, '| decile of predicted work')),
-      calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam$group, paste(label, '| targeting group')),
-      calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam_q5, paste(label, '| income quintile'))
+  fit_path <- file.path(data_dir, paste0('calibration_employment_fit_', calib_year, '.rds'))
+  if (!is.null(emp_reuse)) {
+    if (!file.exists(emp_reuse)) stop('run_calibration_inversion: employment fit to reuse not found: ', emp_reuse)
+    E <- readRDS(emp_reuse)
+    if (!identical(E$features, emp_features)) {
+      stop('run_calibration_inversion: the employment fit to reuse has other features (',
+           paste(E$features, collapse = ', '), ').')
+    }
+    if (!identical(E$family, fam$family) || !isTRUE(all.equal(E$w, fam$w)) || !identical(E$y, fam$y)) {
+      stop('run_calibration_inversion: the employment fit to reuse is not on this interface\'s families.')
+    }
+    cat('  employment model READ from', emp_reuse, '(not fit again)\n')
+    E$reused_from <- emp_reuse
+  } else {
+    t_emp <- Sys.time()
+    emp <- fit_inversion_employment(fam$Z, fam$y, fam$w, fam$hh, emp_features, control)
+    sc <- calib_fit_employment_scale(emp$F, fam$y, fam$w, fam$group, groups)
+    tabs <- function(P, label) {
+      rbind(
+        calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, calib_weighted_bins(P[, 2] + P[, 3], fam$w, 10),
+                                    paste(label, '| decile of predicted work')),
+        calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam$group, paste(label, '| targeting group')),
+        calib_emp_calibration_table(P, fam$y, fam$w, fam$hh, fam_q5, paste(label, '| income quintile'))
+      )
+    }
+    tables <- list(raw = tabs(calib_softmax_rows(emp$F)$P, 'held-out scores, no scale or constants'),
+                   scaled = tabs(sc$P, 'after scale and group constants'))
+    dec <- tables$scaled[grepl('decile', tables$scaled$table), ]
+    bins <- calib_fit_employment_bins(emp$F, sc$s, fam$y, fam$w, fam$group, groups, sc$P[, 2] + sc$P[, 3])
+    tables$bins <- tabs(bins$P, 'after scale, group constants and bins')
+    # The bins table's own deciles are of its own predictions; also show the
+    # bins model on the deciles that define the bins
+    tables$bins_on_scaled_deciles <- calib_emp_calibration_table(
+      bins$P, fam$y, fam$w, fam$hh, bins$bin, 'bins model | decile of predicted work after the scale'
     )
+    E <- list(features = emp_features, family = fam$family, w = fam$w, y = fam$y,
+              emp = emp[setdiff(names(emp), 'x')], sc = sc, bins = bins, tables = tables,
+              bins_needed = any(abs(dec$z) > bins_rule_z), max_decile_z = max(abs(dec$z)),
+              ll_in = calib_emp_loglik(calib_softmax_rows(emp$F_insample)$P, fam$y, fam$w),
+              rounds_at_cap = emp$params$n_rounds >= calib_inner_control(control)$emp_max_rounds,
+              minutes_emp = as.numeric(difftime(Sys.time(), t_emp, units = 'mins')), reused_from = NULL)
+    saveRDS(E, fit_path)
+    rm(emp, sc, bins, tables, dec)
   }
-  tables <- list(raw = tabs(P_raw, 'held-out scores, no scale or constants'),
-                 scaled = tabs(sc$P, 'after scale and group constants'))
-  dec <- tables$scaled[grepl('decile', tables$scaled$table), ]
-  bins_needed <- any(abs(dec$z) > bins_rule_z)
+  emp <- E$emp; sc <- E$sc; bins <- E$bins; tables <- E$tables; bins_needed <- E$bins_needed
+  ll_in <- E$ll_in; minutes_emp <- E$minutes_emp
+  cat(sprintf(paste0('  boosted trees: depth %d, min child weight %g, %d rounds%s | held-out log-likelihood %.5f ',
+                     '(same-family %.5f)\n'),
+              emp$params$max_depth, emp$params$min_child_weight, emp$params$n_rounds,
+              if (isTRUE(E$rounds_at_cap)) ' (THE CAP: the cross-validation did not stop early)' else '',
+              sc$loglik_raw, ll_in))
+  cat(sprintf('  scale s = %.4f%s | log-likelihood %.5f (s = 1 with group constants %.5f) | largest group share gap %.1e\n',
+              sc$s, if (sc$at_bound) ' (AT A BOUND of its search interval)' else '', sc$loglik, sc$loglik_s1,
+              sc$max_resid))
   cat(sprintf('  deciles of predicted work after the scale: largest |actual - predicted| / SE = %.2f -> bins %s\n',
-              max(abs(dec$z)), if (bins_needed) 'APPLIED (rule: > 2 SE)' else 'not applied (rule: > 2 SE)'))
-  bins <- calib_fit_employment_bins(emp$F, sc$s, fam$y, fam$w, fam$group, groups, sc$P[, 2] + sc$P[, 3])
-  tables$bins <- tabs(bins$P, 'after scale, group constants and bins')
-  # The bins table's own deciles are of its own predictions; also show the
-  # bins model on the deciles that define the bins
-  tables$bins_on_scaled_deciles <- calib_emp_calibration_table(
-    bins$P, fam$y, fam$w, fam$hh, bins$bin, 'bins model | decile of predicted work after the scale'
-  )
+              E$max_decile_z, if (bins_needed) 'APPLIED (rule: > 2 SE)' else 'not applied (rule: > 2 SE)'))
+  uncertainty_of <- function(P) sum(fam$w * (P[, 2] + P[, 3]) * P[, 1]) / sum(fam$w)
+  cat(sprintf('  employment uncertainty: after the scale %.4f | with bins %.4f\n', uncertainty_of(sc$P), uncertainty_of(bins$P)))
 
   check <- NULL
   if (emp_check) {
     cat('Inversion calibration: employment-model check\n')
     t_chk <- Sys.time()
+    if (is.null(emp$x)) emp$x <- calib_build_design(fam$Z, emp_features)$x
     check <- calib_employment_model_check(
       fam, emp, sc, control,
       challengers = lapply(CALIB_INVERSION_EMP_CHALLENGERS, setdiff, emp_features) %>% purrr::keep(~ length(.x) > 0)
@@ -466,6 +609,9 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
       }
     }
     res$summary <- calib_inversion_summary(predict_calibration_inner(res$fit, data), data)
+    res$wage <- calib_wage_elasticity(res$fit, data)
+    cat(sprintf('  wage elasticity of caregiver employment %.3f (expected hours %.3f) | uncertainty %.4f | cost gap $%.0f\n',
+                res$wage[['employment']], res$wage[['hours']], res$summary$uncertainty, res$summary$cost_gap[['all']]))
     res$inv_targets <- tg
     res
   }
@@ -490,6 +636,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     achieved = list(center_participation = el$center_participation, center_hours = el$center_hours,
                     employment_cost = el$employment_cost, hours_income = el$hours_income),
     employment_model = list(features = paste(emp_features, collapse = ', '),
+                            reused_from = if (is.null(E$reused_from)) 'fit in this run' else E$reused_from,
                             scale = sc$s, bins_applied = bins_needed, max_depth = emp$params$max_depth,
                             min_child_weight = emp$params$min_child_weight, n_rounds = emp$params$n_rounds)
   )
@@ -499,7 +646,9 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
     saveRDS(rows[[type]], file.path(output_dir, paste0('alpha_', type, '_', calib_year, '.rds')))
   }
   readr::write_csv(result$trace, file.path(data_dir, paste0('calibration_outer_trace_', calib_year, '.csv')))
-  saveRDS(result$inv_targets, file.path(data_dir, paste0('calibration_inversion_targets_', calib_year, '.rds')))
+  if (is.null(emp_reuse)) {
+    saveRDS(result$inv_targets, file.path(data_dir, paste0('calibration_inversion_targets_', calib_year, '.rds')))
+  }
 
   minutes_total <- as.numeric(difftime(Sys.time(), t_start, units = 'mins'))
   strip <- function(r) { r$fit <- NULL; r$inv_targets <- NULL; r$elasticities$margins <- NULL; r }
@@ -513,7 +662,9 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
                       s = sc$s, s_at_bound = sc$at_bound, loglik = sc$loglik, loglik_s1 = sc$loglik_s1,
                       profile = sc$profile, delta = sc$delta, group_share_resid = sc$resid,
                       max_group_share_resid = sc$max_resid,
-                      bins_applied = bins_needed, bins_rule_z = bins_rule_z,
+                      bins_applied = bins_needed, bins_rule_z = bins_rule_z, max_decile_z = E$max_decile_z,
+                      rounds_at_cap = E$rounds_at_cap, reused_from = E$reused_from,
+                      uncertainty_scaled = uncertainty_of(sc$P), uncertainty_bins = uncertainty_of(bins$P),
                       bins = bins[c('breaks', 'delta', 'delta_bin', 'resid', 'max_resid', 'resid_bin', 'loglik')],
                       tables = tables, check = check,
                       family = data.frame(family = fam$family, type = fam$type, group = fam$group, hh = fam$hh,
