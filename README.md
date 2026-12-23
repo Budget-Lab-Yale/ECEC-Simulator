@@ -48,7 +48,8 @@ Rscript src/main.R --help
 | `--expected-only` | | Skip the Monte Carlo choice draws. Outputs linear in the choice probabilities are computed exactly; poverty, distributional tables and switch counts are not produced (see Expected-only mode below). Cannot be combined with `-b`; `-n` is ignored |
 | `--seed` | `-s` | Seed offset for Gumbel epsilon draws (default: 0) |
 | `--solver-workers` | | Worker processes that evaluate demand for the equilibrium solver (default: the CPUs of the SLURM allocation; 1 = main process only). See Equilibrium below |
-| `--fiscal-npv` | `-f` | Enable child fiscal NPV calculations (requires Tax-Simulator-Full-MTR) |
+| `--price-solver` | | Equilibrium price solver: `lbfgsb` (default) or `newton` (Newton steps with Broyden updates on the three sector gaps; about a fifth of the demand evaluations; prices agree with the default within its stopping error). See Equilibrium below |
+| `--fiscal-npv` | `-f` | Enable child fiscal NPV calculations (requires Tax-Simulator-Full-MTR). The Tax-Data and Tax-Simulator tables it needs are read once per run and shared by all counterfactuals |
 | `--reference` | `-R` | Timestamp of prior run for regression comparison |
 | `--no-price-wedge` | | Disable price wedge heterogeneity (set all wedges to 1.0) |
 | `--no-labor-cost-multipliers` | | Drop the employer labor-cost multipliers, which are on by default (alias: `--no-stanford-multipliers`; see Equilibrium below) |
@@ -222,7 +223,9 @@ Labor cost uses employer cost multipliers hardcoded in `constants.R` (`LABOR_COS
 
 ### ECEC Enrollment Imputation
 
-**Reproducibility of processing.** The chain's `rfsrc` forest stage always predicts on one core (`predict_ecec_stage.R`): with several, its probabilities differed in the last digit (about 1e-15) from run to run. Run ACS processing (`--acs-only` or any run that rebuilds the ACS interface) on **8 CPUs**: the regressions that fill counterfactual hours and weeks use a threaded linear-algebra library, and their last digits, and so the `acs_tax_states` table the tax shells are validated against, depend on the CPU count. All 8-CPU runs reproduce the tax-state table the current shells were built on byte for byte; a 1-CPU run passes only the shells' numeric check (`hre2/v2dev_review/repro_enrollment/repro_enrollment.md`).
+**Price solver (option).** `--price-solver newton` (`src/shared_functions/solve_prices_newton.R`; `launch_array.sh --price-solver newton`) solves the three paid sectors' gap equations as a system: one finite-difference Jacobian at the start (three evaluations), then Newton steps with Broyden's update, one evaluation each, until the largest gap is below 1e-7 $/hour. A solve takes 6 to 9 demand evaluations instead of 35 to 49. If it does not reach the tolerance within 40 evaluations, the run says so and solves with L-BFGS-B from the prices it reached. The default is unchanged (`lbfgsb`). The two do not give identical files: L-BFGS-B stops with gaps up to about 1e-4 $/hour, so prices differ by up to that much (at full sample on the 2024 data: at most 5.6e-5 $/hour, budget effects equal to 1e-6 $ billion), and a few choice draws can change.
+
+**Reproducibility of processing.** The chain's `rfsrc` forest stage always predicts on one core per forest evaluation (`predict_ecec_stage.R`, `predict_rfsrc_rows.R`): with several, its probabilities differed in the last digit (about 1e-15) from run to run. Rows are predicted independently of each other, so under `--calib-method inversion` the per-state predictions split the rows over worker processes, one core each, with the same values (option `ecec_rfsrc_workers`, set by 1b for that block only). The chain's xgboost stages predict on all CPUs with their thread setting held for the length of a chain prediction, and child marginals already predicted for the same feature row are reused (`predict_ecec_marginals_reusing()`); neither changes a value. Run ACS processing (`--acs-only` or any run that rebuilds the ACS interface) on **8 CPUs**: the regressions that fill counterfactual hours and weeks use a threaded linear-algebra library, and their last digits, and so the `acs_tax_states` table the tax shells are validated against, depend on the CPU count. All 8-CPU runs reproduce the tax-state table the current shells were built on byte for byte; a 1-CPU run passes only the shells' numeric check (`hre2/v2dev_review/repro_enrollment/repro_enrollment.md`).
 
 
 ACS households have no observed child care, so 1b imputes care probabilities from NSECE. The imputation predicts **actual** care given each family's observed employment; it no longer produces care under counterfactual employment states, and the ACS employment-probability random forest has been removed (`p_employment` is now the observed-state indicator). **Calibration (2a) has not yet been redesigned for this change and stops with an explanatory error on interfaces built by this code.**
@@ -364,7 +367,7 @@ Not all columns are required. A runscript can omit columns that have defaults, s
             └── deltas/         # Differences from baseline
 ```
 
-Each scenario also gets an Excel workbook with formatted summary tables.
+Each scenario also gets an Excel workbook with formatted summary tables. Cell styles are applied in batches (`src/shared_functions/excel_style_queue.R`), which gives the same workbook as styling cell by cell in a fraction of the time.
 
 The distributional impact tables (`aggregate_all_groups()` in `3d_accumulate_results.R`) break families out by income quintile (tax-filer and parent cutoffs), AGI bracket, marital status, number of children, and the primary caregiver's age, race and ethnicity, and education. Race and ethnicity: Hispanic first, then White, Black, Asian or Pacific Islander, and other or multiple (ACS `HISPAN`, `RACE`). Education: less than high school, high school, some college, bachelor's or more (ACS `EDUC`, with `EDUCD` moving 12th grade with no diploma to less than high school and less than one year of college to some college, so the groups match the NSECE within 2 points). These groups are for reporting only. The care-choice model does not use them.
 
@@ -380,7 +383,7 @@ Simulation years can be processed in parallel via SLURM job arrays:
 ./slurm/launch_array.sh -r report_runs -n 20 -C 202602052017 --sim-sample 20 -f
 ```
 
-To keep a test out of the shared folders, add `--output-root`, `--tax-shells-dir`, `--scratch-dir`, and `--log-dir`. `--job-prefix` starts each job's name. `--year-cpus <n>` gives each year job n CPUs, which the equilibrium solver uses for its demand evaluations (see Solver workers above); the default is 1.
+To keep a test out of the shared folders, add `--output-root`, `--tax-shells-dir`, `--scratch-dir`, and `--log-dir`. `--job-prefix` starts each job's name. `--price-solver newton` selects the optional price solver for every year job. `--year-cpus <n>` gives each year job n CPUs, which the equilibrium solver uses for its demand evaluations (see Solver workers above); the default is 1.
 
 The launcher takes `--expected-only` and `-b`, and passes anything after `--` to `main.R`. Year jobs cannot warm-start from the previous year's prices, so each starts its solve from fixed prices: the first year matches a single-process run exactly, and later years match to solver tolerance (prices within about $0.0005 per hour at 1%), which can move a few drawn choices.
 
