@@ -21,7 +21,10 @@
 #                        + A(y) C1(y) BR(o | y) C2R(o | y)]
 # (symmetric average of the older-first and younger-first chains, adopted
 # Nov 12, 2026 after the harness's D3 challenger; see
-# docs/ecec_imputation_2024_rerun_prompt.md). BR / C2R use the same feature
+# docs/ecec_imputation_2024_rerun_prompt.md. Kept Dec 23, 2026 on the locked
+# 2024 tables: older-first was 0.42 household SE worse; the rule is now to
+# revert only if older-first beats the average by more than 1 household SE).
+# BR / C2R use the same feature
 # names as B / C2 on a reversed pair table (reverse_ecec_pairs()): the Stage
 # A vector and older_type / older_hours describe the conditioning child, and
 # age_y / male_y / ecec_type_y / ecec_hours_y describe the predicted child.
