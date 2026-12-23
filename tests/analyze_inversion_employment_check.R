@@ -49,10 +49,16 @@ scale_fit <- list(P = as.matrix(saved$family[, c('P.none', 'P.pt', 'P.ft')]))
 
 cat('Employment-model check:', length(fam$y), 'families,', repeats, 'repeats,', control$emp_cv_workers, 'workers\n')
 t0 <- Sys.time()
-check <- calib_employment_model_check(fam, emp, scale_fit, repeats = repeats)
+# Besides the agreed checks: the base without the caregiver's hourly earnings
+# (for non-workers that feature is imputed, so it may tell the model who
+# works), and the base at twice the CV's cap on boosting rounds
+check <- calib_employment_model_check(fam, emp, scale_fit, repeats = repeats,
+                                      removals = list(without_hourly_earnings = 'pc_hourly_earnings'),
+                                      more_rounds = 2L * control$emp_max_rounds)
 check$minutes <- as.numeric(difftime(Sys.time(), t0, units = 'mins'))
 saveRDS(check, out_path)
 options(width = 220)
 print(check$learners, digits = 5)
 print(check$challengers, digits = 5)
+print(check$more_rounds, digits = 5)
 cat(sprintf('Done in %.1f minutes\n', check$minutes))

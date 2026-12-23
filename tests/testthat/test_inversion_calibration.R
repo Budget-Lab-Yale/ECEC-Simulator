@@ -487,11 +487,19 @@ test_that('model check: learners and challengers on the same folds', {
   sc <- calib_fit_employment_scale(emp_fit$F, es$y, es$w, es$group, groups)
   chk <- calib_employment_model_check(fam, emp_fit, sc, control = emp_ctl, repeats = 2,
                                       challengers = list(region = 'region', other_income = 'other_income'),
-                                      retune = TRUE)
+                                      retune = TRUE, removals = list(no_wage = 'pc_hourly_earnings'),
+                                      more_rounds = 30L)
   expect_equal(chk$learners$learner, c('mlogit', 'ranger'))
   expect_true(all(is.finite(as.matrix(chk$learners[, c('loglik', 'diff_vs_xgboost', 'se_household', 'se_nb')]))))
   expect_equal(chk$learners$loglik - chk$learners$loglik_xgboost, chk$learners$diff_vs_xgboost, tolerance = 1e-10)
-  expect_equal(nrow(chk$challengers), 4)
+  expect_equal(nrow(chk$challengers), 6)
+  # Removing a feature the outcome depends on lowers the held-out fit
+  gone <- chk$challengers[chk$challengers$challenger == 'no_wage', ]
+  expect_equal(gone$change, c('removed', 'removed'))
+  expect_true(all(gone$gain < 0))
+  expect_false(any(gone$meets_rule))
+  expect_equal(chk$more_rounds$n_rounds, 30)
+  expect_equal(chk$more_rounds$loglik - chk$more_rounds$loglik_base, chk$more_rounds$gain, tolerance = 1e-10)
   expect_setequal(chk$challengers$settings, c('base settings', 're-tuned'))
   info <- chk$challengers[chk$challengers$challenger == 'other_income', ]
   noise <- chk$challengers[chk$challengers$challenger == 'region', ]

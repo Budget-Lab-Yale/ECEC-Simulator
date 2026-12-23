@@ -611,7 +611,8 @@ calib_mlogit_design <- function(x) {
 
 
 calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), repeats = 3,
-                                         challengers = CALIB_INVERSION_EMP_CHALLENGERS, retune = TRUE) {
+                                         challengers = CALIB_INVERSION_EMP_CHALLENGERS, retune = TRUE,
+                                         removals = list(), more_rounds = NULL) {
 
   #----------------------------------------------------------------------------
   # Model check of the employment model (run on request; changes nothing in
@@ -636,9 +637,16 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
   #   - repeats (int): repeats of the K folds
   #   - challengers (list): named feature sets added to the base
   #   - retune (lgl): also re-choose the booster's settings per challenger
+  #   - removals (list): named feature sets REMOVED from the base, scored
+  #       like the challengers (a negative gain = the features help);
+  #       diagnostics, e.g. of a feature suspected of leaking the outcome
+  #   - more_rounds (int): also score the base features at this many
+  #       boosting rounds (NULL = skip), to see whether the CV's cap on
+  #       rounds binds
   #
   # Returns: (list) learners (df), challengers (df: gain, both SEs, rule,
-  #   settings, s, employment uncertainty on repeat-1 scores), folds
+  #   settings, s, employment uncertainty on repeat-1 scores; change =
+  #   'added' or 'removed'), more_rounds (df or NULL), folds
   #----------------------------------------------------------------------------
 
   control <- calib_inner_control(control)
@@ -658,6 +666,13 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
   for (nm in names(challengers)) {
     x[[nm]] <- calib_build_design(fam$Z, c(emp$features, challengers[[nm]]))$x
   }
+  for (nm in names(removals)) {
+    x[[nm]] <- calib_build_design(fam$Z, setdiff(emp$features, removals[[nm]]))$x
+  }
+  if (anyDuplicated(c(names(challengers), names(removals), 'base', 'mlogit')) > 0) {
+    stop('calib_employment_model_check: challenger and removal names must be distinct.')
+  }
+  variants <- c(challengers, removals)
   a <- list(x = x, y = y, w = wn, folds = folds, base_params = emp$base_params, seed = control$seed,
             rng_kind = RNGkind(), threads = 1L)
   workers <- control$emp_cv_workers
@@ -673,19 +688,19 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
                       rng_kind = RNGkind(), max_rounds = control$emp_max_rounds,
                       early_stopping = control$emp_early_stopping, cv_point = calib_emp_cv_point)
     cv_tasks <- list()
-    for (nm in names(challengers)) for (g in seq_len(nrow(control$emp_grid))) {
+    for (nm in names(variants)) for (g in seq_len(nrow(control$emp_grid))) {
       cv_tasks[[length(cv_tasks) + 1]] <- list(x = nm, g = g)
     }
-    cat('  employment check: re-tuning', length(challengers), 'challengers (', length(cv_tasks), 'CV runs )\n')
+    cat('  employment check: re-tuning', length(variants), 'feature sets (', length(cv_tasks), 'CV runs )\n')
     cv_out <- calib_run_emp_tasks(cv_tasks, cv_shared, workers, calib_emp_cv_task)
     cv_name <- vapply(cv_tasks, `[[`, '', 'x')
-    for (nm in names(challengers)) {
+    for (nm in names(variants)) {
       cv <- do.call(rbind, cv_out[cv_name == nm])
       b <- which.min(cv$cv_mlogloss)
       settings[[nm]] <- list(max_depth = cv$max_depth[b], min_child_weight = cv$min_child_weight[b],
                              n_rounds = cv$n_rounds[b])
       cv_tabs[[nm]] <- cv
-      cat(sprintf('  employment check: challenger %s re-tuned to depth %d, min child weight %g, %d rounds\n',
+      cat(sprintf('  employment check: feature set %s re-tuned to depth %d, min child weight %g, %d rounds\n',
                   nm, settings[[nm]]$max_depth, settings[[nm]]$min_child_weight, settings[[nm]]$n_rounds))
     }
   }
@@ -694,9 +709,12 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
   models <- list(xgboost = list(learner = 'xgboost', x = 'base', params = emp$params),
                  mlogit  = list(learner = 'mlogit', x = 'mlogit', params = NULL),
                  ranger  = list(learner = 'ranger', x = 'base', params = NULL))
-  for (nm in names(challengers)) {
+  for (nm in names(variants)) {
     models[[paste0(nm, '|base settings')]] <- list(learner = 'xgboost', x = nm, params = emp$params)
     if (retune) models[[paste0(nm, '|re-tuned')]] <- list(learner = 'xgboost', x = nm, params = settings[[nm]])
+  }
+  if (!is.null(more_rounds)) {
+    models$more_rounds <- list(learner = 'xgboost', x = 'base', params = modifyList(emp$params, list(n_rounds = more_rounds)))
   }
   tasks <- list()
   for (mn in names(models)) for (fid in names(folds)) for (k in seq_len(K)) {
@@ -725,7 +743,15 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
   }))
 
   base_unc <- uncertainty(scale_fit$P)
-  chall <- do.call(rbind, lapply(setdiff(names(models), c('xgboost', 'mlogit', 'ranger')), function(mn) {
+  rounds_tab <- NULL
+  if (!is.null(more_rounds)) {
+    d <- calib_paired_ll_diff(ll$more_rounds, ll$xgboost, hh, w, fold_list)
+    sf <- calib_fit_employment_scale(oof('more_rounds', 'f1', 'margin'), y, w, fam$group, groups)
+    rounds_tab <- data.frame(n_rounds = more_rounds, n_rounds_base = emp$params$n_rounds, loglik = d$ll_a,
+                             loglik_base = d$ll_b, gain = d$diff, se_household = d$se_household, se_nb = d$se_nb,
+                             s = sf$s, uncertainty = uncertainty(sf$P))
+  }
+  chall <- do.call(rbind, lapply(setdiff(names(models), c('xgboost', 'mlogit', 'ranger', 'more_rounds')), function(mn) {
     d <- calib_paired_ll_diff(ll[[mn]], ll$xgboost, hh, w, fold_list)
     # Employment uncertainty with the challenger: scale and group constants
     # on its repeat-1 held-out scores, as the calibration does for the base
@@ -733,7 +759,8 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
     nm <- sub('\\|.*', '', mn)
     st <- if (grepl('re-tuned', mn)) settings[[nm]] else emp$params
     data.frame(challenger = nm, settings = sub('.*\\|', '', mn),
-               features_added = paste(challengers[[nm]], collapse = ' + '),
+               change = if (nm %in% names(removals)) 'removed' else 'added',
+               features_added = paste(variants[[nm]], collapse = ' + '),
                max_depth = st$max_depth, min_child_weight = st$min_child_weight, n_rounds = st$n_rounds,
                loglik = d$ll_a, loglik_base = d$ll_b, gain = d$diff, se_household = d$se_household,
                se_nb = d$se_nb, gain_over_se_household = d$diff / d$se_household,
@@ -743,6 +770,7 @@ calib_employment_model_check <- function(fam, emp, scale_fit, control = list(), 
                loglik_scaled_repeat1 = sf$loglik)
   }))
 
-  list(learners = learners, challengers = chall, cv_retuned = cv_tabs, repeats = repeats, folds_per_repeat = K,
+  list(learners = learners, challengers = chall, more_rounds = rounds_tab, cv_retuned = cv_tabs,
+       repeats = repeats, folds_per_repeat = K,
        loglik_xgboost = sum(w * rowMeans(ll$xgboost)) / sum(w), uncertainty_base = base_unc)
 }
