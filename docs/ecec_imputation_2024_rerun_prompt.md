@@ -276,6 +276,7 @@ Memo: `/nfs/roberts/project/pi_nrs36/hre2/cps_benchmark/cps_benchmark.md` (IPUMS
 >   - Adopt a structural challenger only if it beats the default by more than 2 household SEs **and** more than 1 NB SE. Present it to me before adopting.
 >   - Sibling-age features: add them back only if they beat the default by the same margin.
 >   - Symmetric average: revert to older-first only if older-first is better or the gain falls below 1 household SE.
+>     - *Amended Dec 23, 2026 (Harris):* revert to older-first only if older-first beats the symmetric average by more than 1 household SE. On the locked 2024 tables older-first minus symmetric was -0.0070 (0.42 household SE; -1.73 and -0.27 SE on the Dec 17 and Dec 19 tables): symmetric was never worse, so it stays. The average also keeps a pair's joint from depending on which child is modeled first.
 > - Boosting already chooses its rounds by household-grouped K-fold CV (Nov 12, 2026), and production boosted stages are 5-seed ensembles (Nov 20, 2026). If boosting wins any stage, still report seed-to-seed noise between independent ensembles in the downstream check (Step 3); the 2019 value was 0.009–0.012 per child.
 > - Compare against the v4 results (memo 1.3a), the latest 2019 baseline.
 >
