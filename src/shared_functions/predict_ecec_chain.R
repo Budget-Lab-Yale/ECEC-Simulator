@@ -18,7 +18,8 @@
 
 
 predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size = 5000,
-                               symmetric = !is.null(stages$BR) && !is.null(stages$C2R)) {
+                               symmetric = !is.null(stages$BR) && !is.null(stages$C2R),
+                               marginal_matrix = NULL) {
 
   #----------------------------------------------------------------------------
   # Predict marginals for every child and joints for every pair.
@@ -31,6 +32,9 @@ predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size
   #   - chunk_size (int): pairs per prediction chunk (bounds memory)
   #   - symmetric (logical): average the older-first and younger-first
   #     chains (requires stages BR and C2R); default TRUE when they exist
+  #   - marginal_matrix (matrix): the children's A x C1 marginals when the
+  #     caller already has them (predict_ecec_marginals() of these stages on
+  #     child_features, rows in its order); NULL = predict them here
   #
   # Returns: (list) With elements:
   #   - marginals (data.table): hh_id, parent_unit_id, child_id,
@@ -59,7 +63,12 @@ predict_ecec_chain <- function(stages, child_features, pair_features, chunk_size
   # Child marginals: A x C1
   #--------------------------
 
-  marginal_matrix <- predict_ecec_marginals(stages, child_features, specs)
+  if (is.null(marginal_matrix)) {
+    marginal_matrix <- predict_ecec_marginals(stages, child_features, specs)
+  } else if (!identical(dim(marginal_matrix), c(nrow(child_features), K))) {
+    stop('predict_ecec_chain: marginal_matrix is ', nrow(marginal_matrix), ' x ', ncol(marginal_matrix),
+         '; expected one row per child and one column per care class (', nrow(child_features), ' x ', K, ').')
+  }
 
   marginals <- data.table::data.table(
     hh_id          = rep(child_features$hh_id, times = K),
@@ -170,6 +179,65 @@ predict_ecec_marginals <- function(stages, child_features, specs) {
     out[, k] <- pA[, tp]
   }
 
+  out
+}
+
+
+
+predict_ecec_marginals_reusing <- function(stages, child_features, specs, known_features = NULL,
+                                           known_marginals = NULL) {
+
+  #----------------------------------------------------------------------------
+  # predict_ecec_marginals(), predicting only the rows that are not already
+  # known. A child's marginal depends on its own row of features and on
+  # nothing else (stages A and C1 predict row by row), so a row whose features
+  # all equal the same row of known_features has known_marginals' row as its
+  # prediction. Features compared: everything stages A and C1 read (their
+  # feature lists and baseline groups), except the care type that
+  # predict_ecec_marginals() sets itself.
+  #
+  # Params:
+  #   - stages (list): fitted stages (A, C1 used)
+  #   - child_features (df): child feature rows to predict
+  #   - specs (list): get_ecec_imputation_specs() output
+  #   - known_features (df): child feature rows, same children in the same
+  #       order, at which the marginals are known; NULL = predict every row
+  #   - known_marginals (matrix): predict_ecec_marginals() of these stages on
+  #       known_features
+  #
+  # Returns: (matrix) n_children x n_classes, as predict_ecec_marginals()
+  #----------------------------------------------------------------------------
+
+  if (is.null(known_features) || is.null(known_marginals)) {
+    return(predict_ecec_marginals(stages, child_features, specs))
+  }
+  n <- nrow(child_features)
+  if (nrow(known_features) != n || nrow(known_marginals) != n) {
+    stop('predict_ecec_marginals_reusing: known_features (', nrow(known_features), ' rows) and known_marginals (',
+         nrow(known_marginals), ' rows) must have one row per row of child_features (', n, ').')
+  }
+
+  cols <- setdiff(unique(c(stages$A$features, stages$C1$features, stages$A$baseline_by, stages$C1$baseline_by)),
+                  'ecec_type')
+  same <- rep(TRUE, n)
+  for (col in cols) {
+    a <- child_features[[col]]
+    b <- known_features[[col]]
+    if (is.null(a) || is.null(b)) {
+      stop('predict_ecec_marginals_reusing: feature ', col, ' is missing from a feature table.')
+    }
+    if (is.factor(a)) a <- as.character(a)
+    if (is.factor(b)) b <- as.character(b)
+    equal <- (a == b) | (is.na(a) & is.na(b))
+    equal[is.na(equal)] <- FALSE
+    same <- same & equal
+  }
+
+  out <- known_marginals
+  predict_rows <- which(!same)
+  if (length(predict_rows) > 0) {
+    out[predict_rows, ] <- predict_ecec_marginals(stages, child_features[predict_rows, , drop = FALSE], specs)
+  }
   out
 }
 

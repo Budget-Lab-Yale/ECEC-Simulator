@@ -818,3 +818,127 @@ test_that('wage elasticity: budgets at wages +1% raise employment; zero change g
   expect_equal(c(r$agi.pt, r$agi.ft, r$agi.none, r$x), c(3, 4, 0, 9))
   expect_error(raise_caregiver_wages(tibble(agi.pt = 1)), 'no pt_101 state')
 })
+
+
+
+#------------------------------------------------------------------------------
+# Per-state prediction without repeated work (runtime audit 3): child
+# marginals already known are reused, with results identical to predicting
+# every row every time
+#------------------------------------------------------------------------------
+
+old_ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_by_state,
+                                             states = ECEC_EMPLOYMENT_LEVELS) {
+
+  #----------------------------------------------------------------------------
+  # ecec_state_income_diagnostic() as it was at 9ca1db5 (every marginal
+  # predicted in full, six predictions), verbatim.
+  #
+  # Params: as ecec_state_income_diagnostic()
+  #
+  # Returns: (df) as ecec_state_income_diagnostic()
+  #----------------------------------------------------------------------------
+
+  specs <- get_ecec_imputation_specs()
+  classes <- specs$classes
+  obs <- as.character(child_features$employment_choice_pc)
+  w <- child_features$child_weight
+  rows <- list()
+  for (state in states) {
+    f_adj <- ecec_features_at_state(child_features, state, income_pctile_by_state)
+    f_raw <- ecec_features_at_state(child_features, state, NULL)
+    m_adj <- predict_ecec_marginals(stages, f_adj, specs)
+    m_raw <- predict_ecec_marginals(stages, f_raw, specs)
+    for (o in states) {
+      r <- which(obs == o)
+      if (length(r) == 0) next
+      rows[[length(rows) + 1]] <- tibble(
+        observed_state = o, state = state,
+        ecec_choice = as.character(classes$ecec_type), ecec_hours_choice = as.character(classes$hours_choice),
+        children = sum(w[r]),
+        share_adjusted = colSums(w[r] * m_adj[r, , drop = FALSE]) / sum(w[r]),
+        share_unadjusted = colSums(w[r] * m_raw[r, , drop = FALSE]) / sum(w[r]),
+        mean_pctile_observed = weighted.mean(f_raw$income_pctile[r], w[r]),
+        mean_pctile_adjusted = weighted.mean(f_adj$income_pctile[r], w[r]),
+        share_pctile_moved = weighted.mean(f_adj$income_pctile[r] != f_raw$income_pctile[r], w[r])
+      )
+    }
+  }
+  bind_rows(rows)
+}
+
+
+
+for (c1_family in c('ranger', 'rfsrc')) {
+  test_that(paste0('per-state chain and diagnostic reuse known marginals with identical results (C1 = ',
+                   c1_family, ')'), {
+    if (c1_family == 'rfsrc') skip_if_not_installed('randomForestSRC')
+    fx <- make_state_chain_fixture(n_pu = 180, c1_family = c1_family)
+    specs <- get_ecec_imputation_specs()
+    pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+    chain <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40)
+
+    # The chain with its marginals handed in is the chain
+    again <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40, marginal_matrix = chain$marginal_matrix)
+    expect_identical(again, chain)
+    expect_error(predict_ecec_chain(fx$stages, fx$cf, fx$pf, marginal_matrix = chain$marginal_matrix[-1, ]),
+                 'one row per child')
+
+    # Every row predicted at every state (as before) against reuse at the observed state
+    full <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40)
+    reuse <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40,
+                                         observed_marginals = chain$marginal_matrix)
+    expect_identical(reuse$marginals, full$marginals)
+    expect_identical(reuse$joint, full$joint)
+    expect_identical(reuse$marginal_matrices, full$marginal_matrices)
+    for (s in ECEC_EMPLOYMENT_LEVELS) {
+      f_s <- ecec_features_at_state(fx$cf, s, pct)
+      expect_identical(full$marginal_matrices[[s]], predict_ecec_marginals(fx$stages, f_s, specs))
+      # Rows at their observed state are the chain's own rows, bit for bit
+      r <- which(as.character(fx$cf$employment_choice_pc) == s)
+      expect_gt(length(r), 5)
+      expect_identical(reuse$marginal_matrices[[s]][r, ], chain$marginal_matrix[r, ])
+    }
+
+    # Diagnostic: replaced code, new code predicting the adjusted marginals
+    # itself, new code given them
+    old <- old_ecec_state_income_diagnostic(fx$stages, fx$cf, pct)
+    expect_identical(ecec_state_income_diagnostic(fx$stages, fx$cf, pct), old)
+    expect_identical(ecec_state_income_diagnostic(fx$stages, fx$cf, pct,
+                                                  adjusted_marginals = reuse$marginal_matrices), old)
+  })
+}
+
+
+
+test_that('known marginals are reused only for rows whose features are all equal', {
+  fx <- make_state_chain_fixture(n_pu = 120)
+  specs <- get_ecec_imputation_specs()
+  known <- predict_ecec_marginals(fx$stages, fx$cf, specs)
+
+  # Nothing known: plain prediction
+  expect_identical(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs), known)
+
+  # Some rows changed in one feature each (a different feature per block)
+  changed <- fx$cf
+  n <- nrow(changed)
+  r1 <- seq(1, n, by = 3)
+  r2 <- seq(2, n, by = 7)
+  changed$income_pctile[r1] <- pmin(changed$income_pctile[r1] + 17L, 99L)
+  changed$n_members[r2] <- changed$n_members[r2] + 1L
+  direct <- predict_ecec_marginals(fx$stages, changed, specs)
+  expect_identical(predict_ecec_marginals_reusing(fx$stages, changed, specs, fx$cf, known), direct)
+  expect_gt(max(abs(direct - known)), 1e-6)
+
+  # Wrong values planted in the known matrix survive only where no feature changed
+  planted <- known
+  planted[] <- -1
+  out <- predict_ecec_marginals_reusing(fx$stages, changed, specs, fx$cf, planted)
+  moved <- changed$income_pctile != fx$cf$income_pctile | changed$n_members != fx$cf$n_members
+  expect_true(all(out[!moved, ] == -1))
+  expect_identical(out[moved, ], direct[moved, ])
+
+  # All rows equal: nothing predicted; row counts must agree
+  expect_identical(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs, fx$cf, planted), planted)
+  expect_error(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs, fx$cf[-1, ], known), 'one row per row')
+})

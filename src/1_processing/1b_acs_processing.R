@@ -1456,7 +1456,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       nsece_training   = training$A,
       # Inversion calibration: what the per-state predictions need
       by_state_inputs  = if (inversion_calibration) {
-        list(stages = stages, child_features = acs_child_features, income_pctiles = acs_income_pctiles)
+        list(stages = stages, child_features = acs_child_features, income_pctiles = acs_income_pctiles,
+             observed_marginals = chain$marginal_matrix)
       }
     )
   }
@@ -1789,10 +1790,12 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         state_earnings %>% semi_join(chain_units, by = c('hh_id', 'parent_unit_id')),
         processed_acs_2019$households, by_state_inputs$income_pctiles
       )
+      # Children at their caregiver's observed state keep the chain's own
+      # marginals (same features, same prediction); the rest are predicted
+      by_state <- predict_ecec_chain_by_state(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
+                                              observed_marginals = by_state_inputs$observed_marginals)
       attached <- attach_ecec_state_probabilities(
-        processed_acs_2019$enrollment, processed_acs_2019$enrollment_joint,
-        predict_ecec_chain_by_state(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles),
-        chain_units
+        processed_acs_2019$enrollment, processed_acs_2019$enrollment_joint, by_state, chain_units
       )
       processed_acs_2019$enrollment <- attached$enrollment
       processed_acs_2019$enrollment_joint <- attached$enrollment_joint
@@ -1808,10 +1811,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
           sum(moved$income <= 0), '\n')
       # What the income adjustment does to the unobserved states (marginals)
       write_csv(
-        ecec_state_income_diagnostic(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles),
+        ecec_state_income_diagnostic(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
+                                     adjusted_marginals = by_state$marginal_matrices),
         file.path(estimation_info$paths$output, 'models', paste0('ecec_state_income_adjustment_', acs_year, '.csv'))
       )
-      rm(attached, by_state_inputs, state_pctiles, state_earnings, chain_units, state_check, moved)
+      rm(attached, by_state, by_state_inputs, state_pctiles, state_earnings, chain_units, state_check, moved)
       ecec_result$by_state_inputs <- NULL
       if (!is.null(rng_state)) assign('.Random.seed', rng_state, envir = .GlobalEnv)
     }
