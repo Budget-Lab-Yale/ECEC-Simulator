@@ -15,7 +15,8 @@
 # prices. Rows are keyed on (hh_id, parent_unit_id, pseudofamily_id); per-row
 # preferences stay fixed over simulation years, as the old alphas did.
 #
-# Called from: run_calibration_redesign() (2a)
+# Called from: run_calibration_inversion() (2a, the default method) and
+# run_calibration_redesign() (2a, --calib-method redesign)
 #------------------------------------------------------------------------------
 
 

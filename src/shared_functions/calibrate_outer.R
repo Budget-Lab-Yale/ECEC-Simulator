@@ -1,10 +1,13 @@
 #------------------------------------------------------------------------------
 # calibrate_outer.R
 #
-# Outer loop of the calibration redesign (docs/calibration_redesign_memo.md,
-# Part 5): the three elasticities of a fitted model, and the search for
-# (beta, rho, lambda) that hits the targets with the care and employment
-# tree structures frozen at a reference fit.
+# The three target elasticities of a fitted or inverted model
+# (calib_elasticities(), used by both calibration methods), and the outer
+# loop of the older method (--calib-method redesign; calibrate_outer()): the
+# search for (beta, rho, lambda) that hits the targets with the care and
+# employment tree structures frozen at a reference fit. The default
+# inversion calibration searches with calibrate_outer_inversion()
+# (invert_calibration_alphas.R) and calls calib_elasticities() here.
 #
 #   (a) own-price participation elasticity of paid center care: out-of-pocket
 #       cost of High- and Low-Priced Center-Based care +1% (each child's
@@ -19,7 +22,8 @@
 #       choice, outcome = expected caregiver annual work hours, family
 #       weights, caregiver units excluded
 #
-# Called from: 2a (run_calibration)
+# Called from: run_calibration_redesign() (calibrate_outer()); run_calibration_inversion()
+# and calibrate_outer_inversion() (calib_elasticities())
 #------------------------------------------------------------------------------
 
 

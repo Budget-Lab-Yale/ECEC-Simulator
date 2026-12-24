@@ -1609,10 +1609,11 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
 
-  # --calib-method inversion (off by default): per-family inversion of
-  # preferences on an ACS interface processed with the same switch (care
-  # probabilities with the caregiver in each work state)
-  if (exists('calib_method') && identical(calib_method, 'inversion')) {
+  # Inversion calibration (the default): per-family inversion of preferences
+  # on an ACS interface processed for it (care probabilities with the
+  # caregiver in each work state). --calib-method redesign skips this and
+  # runs the older fitted-preference calibration below
+  if (identical(get_calib_method(), 'inversion')) {
     run_calibration_inversion(
       processed_acs         = processed_acs_2019,
       tax_shells            = tax_shells,

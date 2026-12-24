@@ -1,8 +1,9 @@
 #------------------------------------------------------------------------------
 # invert_calibration_alphas.R
 #
-# Per-family alpha inversion for the nested-logit demand model (Experiment 3;
-# not used by the production calibration). Instead of fitting preference
+# Per-family alpha inversion for the nested-logit demand model: the core of
+# the inversion calibration, the default method (run_calibration_inversion()).
+# Instead of fitting preference
 # terms as functions of features, every calibration row gets its own
 # preference terms, solved in closed form so that the model reproduces given
 # target probabilities exactly at baseline budgets, for any (beta, rho,
@@ -23,7 +24,10 @@
 # predict_calibration_inner(), so calib_elasticities() and
 # export_nested_demand() run unchanged on it.
 #
-# Called from: tests/analyze_calib_alpha_inversion.R, tests
+# Also here: calibrate_outer_inversion(), the damped Gauss-Newton search for
+# (beta, rho, lambda) with nothing refit.
+#
+# Called from: run_calibration_inversion() (2a), tests/analyze_calib_alpha_inversion.R, tests
 #------------------------------------------------------------------------------
 
 

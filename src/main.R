@@ -67,7 +67,7 @@ if (interactive()) {
   calib_start              <- NULL  # Reference point c(beta = , rho = , lambda = ) (NULL = CALIB_DEFAULT_START)
   calib_grid               <- F     # Pick the reference point from a coarse grid instead
   calib_max_evals          <- NULL  # Outer-loop evaluations (NULL = 60)
-  calib_method             <- 'redesign'  # 'inversion': per-family inversion of preferences
+  calib_method             <- 'inversion' # 'inversion' (default): per-family inversion of preferences; 'redesign': the older method
   calib_emp_check          <- F     # Inversion: also run the employment-model check
   calib_emp_features       <- NULL  # Inversion: employment-model feature set or list (NULL = plus, 16 features)
   calib_emp_reuse          <- NULL  # Inversion: employment fit of an earlier run to reuse

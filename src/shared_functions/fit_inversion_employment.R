@@ -29,8 +29,10 @@
 #      working, calib_fit_employment_bins(), were tried in the first builds
 #      and dropped Dec 23, 2026; the function remains, unused.)
 #
-# Also here: the model check (other learners and feature challengers on the
-# same folds; calibration tables).
+# Also here: the model check (other learners on the same folds, and feature
+# challengers for any of region, household size and other household income
+# that the feature list leaves out: none with the default list; calibration
+# tables).
 #
 # Called from: run_calibration_inversion()
 #------------------------------------------------------------------------------

@@ -1013,13 +1013,14 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     parent_units$hourly_earnings1_hat <- heckman_model1$fitted_values
     parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings2_hat'] <- heckman_model2$fitted_values
 
-    # --calib-method inversion: the wage model's prediction WITHOUT the draw,
+    # Inversion calibration (the default; not with --calib-method redesign):
+    # the wage model's prediction WITHOUT the draw,
     # for every parent, workers and non-workers alike
     # (hourly_earnings_pred1/2). The inversion calibration's employment model
     # uses it in place of hourly_earnings1/2, whose values are reported for
     # workers and imputed (prediction plus draw) for non-workers and so
     # reveal who works. Nothing else changes: no random number is drawn
-    if (exists('calib_method') && identical(calib_method, 'inversion')) {
+    if (identical(get_calib_method(), 'inversion')) {
       parent_units$hourly_earnings_pred1 <- unname(heckman_model1$fitted_noiseless)
       parent_units$hourly_earnings_pred2 <- NA_real_
       parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings_pred2'] <- unname(heckman_model2$fitted_noiseless)
@@ -1169,15 +1170,19 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
 
-  # --calib-method inversion (off by default): the enrollment tables also get
+  # Inversion calibration (the default; --calib-method redesign turns this
+  # off and writes the interface of the older method): the enrollment tables also get
   # the chain's care probabilities with the caregiver in each work state
   # (p_enrollment.<state>, p_joint.<state>), which the per-family inversion
   # of 2a reads. They are added after the work-state expansion below, which
   # gives the caregiver's earnings in each state
-  inversion_calibration <- exists('calib_method') && identical(calib_method, 'inversion')
+  inversion_calibration <- identical(get_calib_method(), 'inversion')
   if (inversion_calibration && calib_sample < 100) {
-    stop('--calib-method inversion needs the full ACS sample in processing (-a 100): the caregiver\'s ',
-         'earnings by work state are not rebuilt on a sub-sample. Sub-sample the simulation with --sim-sample.')
+    stop('The inversion calibration (the default method) needs the full ACS sample in processing (-a 100): ',
+         'the caregiver\'s earnings by work state are not rebuilt on a sub-sample.\n',
+         '  Next steps: process the full sample and sub-sample the simulation with --sim-sample ',
+         '(for a quick test: -A or -C <a full-sample interface> --sim-sample 1), ',
+         'or pass --calib-method redesign to use the older calibration on a sub-sample.')
   }
 
   ecec_result <- {

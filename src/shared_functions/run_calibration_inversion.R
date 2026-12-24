@@ -1,7 +1,7 @@
 #------------------------------------------------------------------------------
 # run_calibration_inversion.R
 #
-# The inversion calibration (--calib-method inversion). Every family gets
+# The inversion calibration (the default method; --calib-method inversion). Every family gets
 # its own preference terms, solved in closed form so that the nested logit
 # reproduces given baseline probabilities exactly for any (beta, rho,
 # lambda):
@@ -23,7 +23,7 @@
 # with nothing refit inside the search (calibrate_outer_inversion(), damped
 # Gauss-Newton; lambda at most 1).
 #
-# Called from: 2a (run_calibration), --calib-method inversion
+# Called from: 2a (run_calibration), unless --calib-method redesign
 #------------------------------------------------------------------------------
 
 
@@ -47,9 +47,10 @@ calib_inversion_care_targets <- function(data, enrollment, enrollment_joint, tol
 
   states <- c('none', 'pt', 'ft')
   if (!all(paste0('p_enrollment.', states) %in% names(enrollment))) {
-    stop('--calib-method inversion needs an ACS interface processed with --calib-method inversion ',
-         '(the enrollment table has no p_enrollment.none / .pt / .ft columns). Rerun ACS processing ',
-         'with the switch, then pass that interface with -A.')
+    stop('The inversion calibration (the default method) needs an ACS interface processed with --calib-method inversion ',
+         '(the enrollment table has no p_enrollment.none / .pt / .ft columns; the interface was processed ',
+         'with --calib-method redesign or before inversion became the default). Rerun ACS processing and pass ',
+         'that interface with -A, or pass --calib-method redesign to calibrate this interface with the older method.')
   }
   classes <- CHILD_CARE_CHOICES
   class_key <- paste(classes$ecec_type, classes$hours_choice)
