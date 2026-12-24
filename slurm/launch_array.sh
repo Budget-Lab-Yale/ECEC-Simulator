@@ -163,7 +163,9 @@ echo "  Runscript:  ${RUNSCRIPT}"
 echo "  Years:      ${YEAR_START}-${YEAR_END} (${N_YEARS} years)"
 echo "  Memory:     ${MEM}"
 echo "  Year CPUs:  ${YEAR_CPUS}"
-echo "  Year jobs at once: ${ARRAY_LIMIT:-no limit}"
+if [[ -n "${ARRAY_LIMIT}" ]]; then
+  echo "  Year jobs at once: at most ${ARRAY_LIMIT#%}"
+fi
 echo "  Time:       ${TIME}"
 echo "  Partition:  ${PARTITION}"
 echo "  R flags:    ${R_FLAGS}"
