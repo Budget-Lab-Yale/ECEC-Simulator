@@ -27,6 +27,7 @@
 #   --year-cpus         CPUs per year job (default: 1). With more than one, each year job
 #                       evaluates the equilibrium solver's demand on that many worker
 #                       processes (same results up to floating-point rounding)
+#   --array-limit       Largest number of year jobs running at the same time (default: no limit)
 #   --time              Time limit per job (default: 4:00:00)
 #   --partition         SLURM partition (default: day)
 #   --output-root       Folder for run outputs (default: config/default_paths.yaml)
@@ -52,6 +53,7 @@ PROJECT_DIR="$(dirname "${SCRIPT_DIR}")"
 RUNSCRIPT=""
 MEM="32G"
 YEAR_CPUS="1"
+ARRAY_LIMIT=""
 TIME="4:00:00"
 PARTITION="day"
 R_FLAGS=""
@@ -116,6 +118,8 @@ while [[ $# -gt 0 ]]; do
       MEM="$2"; shift 2 ;;
     --year-cpus)
       YEAR_CPUS="$2"; shift 2 ;;
+    --array-limit)
+      ARRAY_LIMIT="%$2"; shift 2 ;;
     --time)
       TIME="$2"; shift 2 ;;
     --partition)
@@ -159,6 +163,7 @@ echo "  Runscript:  ${RUNSCRIPT}"
 echo "  Years:      ${YEAR_START}-${YEAR_END} (${N_YEARS} years)"
 echo "  Memory:     ${MEM}"
 echo "  Year CPUs:  ${YEAR_CPUS}"
+echo "  Year jobs at once: ${ARRAY_LIMIT:-no limit}"
 echo "  Time:       ${TIME}"
 echo "  Partition:  ${PARTITION}"
 echo "  R flags:    ${R_FLAGS}"
@@ -189,7 +194,7 @@ echo "  Setup job:    ${SETUP_JOB}"
 ARRAY_JOB=$(sbatch --parsable \
   --export="ALL,ECEC_PROJECT_DIR=${PROJECT_DIR}" \
   --dependency="afterok:${SETUP_JOB}" \
-  --array="1-${N_YEARS}" \
+  --array="1-${N_YEARS}${ARRAY_LIMIT}" \
   --job-name="${JOB_PREFIX}-year-${RUNSCRIPT}" \
   --output="${LOG_DIR}/year_%A_%a.out" \
   --error="${LOG_DIR}/year_%A_%a.err" \

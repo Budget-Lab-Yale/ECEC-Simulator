@@ -383,7 +383,7 @@ Simulation years can be processed in parallel via SLURM job arrays:
 ./slurm/launch_array.sh -r report_runs -n 20 -C 202602052017 --sim-sample 20 -f
 ```
 
-To keep a test out of the shared folders, add `--output-root`, `--tax-shells-dir`, `--scratch-dir`, and `--log-dir`. `--job-prefix` starts each job's name. `--price-solver newton` selects the optional price solver for every year job. `--year-cpus <n>` gives each year job n CPUs, which the equilibrium solver uses for its demand evaluations (see Solver workers above); the default is 1.
+To keep a test out of the shared folders, add `--output-root`, `--tax-shells-dir`, `--scratch-dir`, and `--log-dir`. `--job-prefix` starts each job's name. `--price-solver newton` selects the optional price solver for every year job. `--year-cpus <n>` gives each year job n CPUs, which the equilibrium solver uses for its demand evaluations (see Solver workers above); the default is 1. `--array-limit <n>` lets at most n year jobs run at the same time (SLURM's `--array=1-N%n`); the default is no limit.
 
 The launcher takes `--expected-only` and `-b`, and passes anything after `--` to `main.R`. Year jobs cannot warm-start from the previous year's prices, so each starts its solve from fixed prices: the first year matches a single-process run exactly, and later years match to solver tolerance (prices within about $0.0005 per hour at 1%), which can move a few drawn choices.
 
