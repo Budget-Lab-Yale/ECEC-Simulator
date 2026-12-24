@@ -23,7 +23,8 @@ Rscript src/main.R --runscript speed_test
 Rscript src/main.R -r speed_test -C 202601151200
 
 # Process and calibrate 1% of ACS households against the existing tax shells
-Rscript src/main.R -r baseline_reuse_test -a 1 --setup-only
+# (older calibration method only: the default inversion calibration needs -a 100)
+Rscript src/main.R -r baseline_reuse_test -a 1 --setup-only --calib-method redesign
 
 # Simulate 1% using a finished run's ACS data and calibration
 Rscript src/main.R -r speed_test -C 202601151200 --sim-sample 1
@@ -41,7 +42,7 @@ Rscript src/main.R --help
 | `--acs-interface` | `-A` | Reuse ACS data from prior run |
 | `--calibration-interface` | `-C` | Reuse all estimation data (NSECE + ACS + calibration) from prior run |
 | `--baseline-interface` | `-b` | Reuse converged baseline results from prior run (skips baseline equilibrium solves) |
-| `--calib-sample` | `-a` | ACS household percentage for calibration (1–100, default 100). Smaller samples reuse earnings and tax states from the full ACS run named in the tax-shell manifest. |
+| `--calib-sample` | `-a` | ACS household percentage for calibration (1–100, default 100). Smaller samples reuse earnings and tax states from the full ACS run named in the tax-shell manifest. Below 100 only with `--calib-method redesign`: the default inversion calibration stops and says to process the full sample and sub-sample the simulation with `--sim-sample` |
 | `--sim-sample` | | ACS household percentage for simulation. Defaults to `--calib-sample` and may be smaller. |
 | `--setup-only` | | Run processing + calibration only, skip simulation |
 | `--n-draws-per-record` | `-n` | Monte Carlo draws per record for discrete simulation (default: 10) |
@@ -171,7 +172,7 @@ slurm/                        # SLURM parallel execution scripts
    - The same folder holds `credit_params.csv` (the CDCTC, CTC, and EITC law by year and filing status, from the calculator), `population_agi_stats.csv` (the national AGI percentiles for the income groups in the output, and the median AGI of four-person filers that sets the means-tested eligibility lines), `child_slots.parquet` (which return claims each child), `source_run.csv`, and `manifest.json`.
    - Future years start from the same base-year returns. Wages and self-employment income grow with the model's hourly wage projection. Every other dollar amount grows with Tax-Data's per-return growth in that amount, measured at base-year weights. The calculator then applies each year's law.
    - The shells hold each parent unit's taxes at the earnings 1b gave it. Full-sample runs check the MD5 of `acs_tax_states_<year>.csv` against `manifest.json`. Calibration records the shell ID in the demand parameters. Reusing a calibration (`-C`) or baseline (`-b`) requires the same shells.
-   - For a calibration smoke test, `-a 1` draws and reweights 1% of ACS households. For any `-a` below 100, 1b takes each sampled parent's hours, weeks and earnings for all three work choices and all five tax states from the full run named in the manifest. It skips the Heckman and hours/weeks fits. Enrollment, employment probabilities and demand calibration still run. The original run's `estimation/data` must be available under the output root or, when using `--output-root`, the shared output directory. Calibration and simulation verify the original tax file's MD5 and compare sampled rows by household, parent unit and work state.
+   - For a calibration smoke test of the older method, `-a 1 --calib-method redesign` draws and reweights 1% of ACS households (the default inversion calibration needs the full sample; for a quick test of it use `-A` or `-C` on a full-sample interface with `--sim-sample 1`). For any `-a` below 100, 1b takes each sampled parent's hours, weeks and earnings for all three work choices and all five tax states from the full run named in the manifest. It skips the Heckman and hours/weeks fits. Enrollment, employment probabilities and demand calibration still run. The original run's `estimation/data` must be available under the output root or, when using `--output-root`, the shared output directory. Calibration and simulation verify the original tax file's MD5 and compare sampled rows by household, parent unit and work state.
    - When reusing sampled ACS data (`-A`) or calibration (`-C`), pass the same `-a` as the source run. For a quick simulation with a full calibration, use `-C <run> --sim-sample 1`.
 
    **Taxes in the model.** `compute_policy_components()` computes the budget of each parent unit in each choice, for the calibration, the equilibrium solver, the results after the solve, and the mechanical cost of a policy.
