@@ -335,16 +335,14 @@ initialize_simulation <- function() {
       }
     }
 
-    # Load other_paid_base_price from price models cache (read once; the
-    # price wedge cache below uses the same models)
-    price_models_path <- get_price_model_cache_path(nsece_year)
-    price_qrf_models <- NULL
-    if (file.exists(price_models_path)) {
-      price_qrf_models <- readRDS(price_models_path)
-      base_demand_params$other_paid_base_price <- price_qrf_models$summary_stats$other_paid_base_price
-      if (!is.null(base_demand_params$other_paid_base_price)) {
-        cat('  Loaded other_paid_base_price: $', round(base_demand_params$other_paid_base_price, 2), '/hr\n', sep = '')
-      }
+    # Price models of this run's interface (read once; the price wedge cache
+    # below uses the same models). load_price_models() stops if the
+    # interface does not hold them and the code folder's cache cannot be
+    # shown to belong to it
+    price_qrf_models <- load_price_models(nsece_year, estimation_dir)
+    base_demand_params$other_paid_base_price <- price_qrf_models$summary_stats$other_paid_base_price
+    if (!is.null(base_demand_params$other_paid_base_price)) {
+      cat('  Loaded other_paid_base_price: $', round(base_demand_params$other_paid_base_price, 2), '/hr\n', sep = '')
     }
 
     base_demand_params$calibration_year <- calibration_year
@@ -374,7 +372,6 @@ initialize_simulation <- function() {
 
   # Load price models and compute price_wedge cache
   price_models <- {
-    if (is.null(price_qrf_models)) price_qrf_models <- readRDS(get_price_model_cache_path(nsece_year))
     list(price_qrf_models = price_qrf_models)
   }
 

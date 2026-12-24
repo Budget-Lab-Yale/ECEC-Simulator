@@ -1573,7 +1573,7 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
 
   # Load price models and compute price_wedge cache for ACS parent units
   price_models <- {
-    price_qrf_models <- readRDS(get_price_model_cache_path(nsece_year))
+    price_qrf_models <- load_price_models(nsece_year, estimation_info$paths$output)
     list(
       price_qrf_models = price_qrf_models
     )

@@ -2395,18 +2395,8 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       # 1. Summary statistics CSV
       #----------------------------------
 
-      model_keys <- c('center_low_price', 'center_high_price', 'home_price', 'other_paid_price')
-      base_price_keys <- c('supply_price_center_low', 'supply_price_center_high',
-                           'supply_price_home', 'other_paid_base_price')
-      summary_df <- map_dfr(seq_along(model_keys), function(i) {
-        s <- price_qrf_models$summary_stats[[model_keys[i]]]
-        tibble(
-          model = model_keys[i], n_obs = s$n, mean = s$mean, sd = s$sd,
-          q25 = s$q25, q50 = s$q50, q75 = s$q75,
-          base_price = price_qrf_models$summary_stats[[base_price_keys[i]]]
-        ) %>%
-          rename_with(~ paste0('base_price_', base_year), .cols = base_price)
-      })
+      summary_df <- price_model_summary_table(price_qrf_models) %>%
+        rename_with(~ paste0('base_price_', base_year), .cols = base_price)
 
       write_csv(summary_df, file.path(models_dir, 'price_summary.csv'))
 
@@ -2482,7 +2472,16 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       writeLines(price_info, file.path(models_dir, 'price_info.txt'))
     }
 
-    # Cache to disk (file name depends on the survey year)
+    # The models are part of the interface: stored with the run's estimation
+    # files, they are copied along with -N, -A and -C, and calibration and
+    # simulation read them from there (load_price_models())
+    interface_path <- get_price_model_interface_path(tc_output_root, nsece_year)
+    saveRDS(price_qrf_models, interface_path)
+    cat('Price models written to the interface:', interface_path, '\n')
+
+    # Also cached in the code folder (file name depends on the survey year):
+    # the fallback for interfaces built before the models were stored in
+    # them, used only after a check against the interface's price_summary.csv
     cache_path <- get_price_model_cache_path(nsece_year)
     dir.create(dirname(cache_path), showWarnings = FALSE, recursive = TRUE)
 

@@ -47,7 +47,7 @@ parse_args <- function() {
   calib_max_evals         <- NULL  # Redesign: outer-loop evaluations (NULL = 60)
   calib_method            <- 'redesign'  # 'inversion': per-family inversion of preferences (care by work state in 1b, employment model fit once)
   calib_emp_check         <- FALSE # Inversion: also run the employment-model check (learners, feature challengers)
-  calib_emp_features      <- NULL  # Inversion: employment-model feature set (base, plus, stored_wage) or list (NULL = base)
+  calib_emp_features      <- NULL  # Inversion: employment-model feature set (plus, base, stored_wage) or list (NULL = plus)
   calib_emp_reuse         <- NULL  # Inversion: calibration_employment_fit_<year>.rds of an earlier run to reuse
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
@@ -381,10 +381,10 @@ print_usage <- function() {
   cat('  --calib-method <m>          redesign (default) or inversion. inversion: ACS processing adds care\n')
   cat('                              probabilities with the caregiver in each work state; calibration fits an\n')
   cat('                              employment model once and inverts every family\'s preferences\n')
-  cat('  --calib-emp-features <f>    Inversion: employment-model features: a named set (base, the default: 13\n')
-  cat('                              features with the predicted wage; plus: base + region, household size,\n')
-  cat('                              other household income; stored_wage: the first build\'s list) or a\n')
-  cat('                              comma-separated list of feature names\n')
+  cat('  --calib-emp-features <f>    Inversion: employment-model features: a named set (plus, the default: 16\n')
+  cat('                              features = base + region, household size, other household income; base:\n')
+  cat('                              13 features with the predicted wage; stored_wage: the first build\'s list)\n')
+  cat('                              or a comma-separated list of feature names\n')
   cat('  --calib-emp-reuse <file>    Inversion: read the employment model from an earlier run\'s\n')
   cat('                              calibration_employment_fit_<year>.rds instead of fitting it again (runs\n')
   cat('                              that differ only in the elasticity targets)\n')
