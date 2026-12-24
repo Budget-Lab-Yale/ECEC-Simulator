@@ -296,6 +296,166 @@ test_that('real LATE matrices give additive scores', {
 
 
 
+#------------------------------------------------------------------------------
+# calculate_child_earnings() as it was at 9ca1db5 (every column of the
+# record-level table carried through the reshape), verbatim
+#------------------------------------------------------------------------------
+
+old_calculate_child_earnings <- function(baseline_result, policy_result, year, tax_data_path, macro_projections) {
+
+  #----------------------------------------------------------------------------
+  # Calculates later-in-life child earnings effects based on ECEC type
+  # switches between baseline and policy. Uses LATE matrices to map care
+  # type transitions to test score deltas, then applies Chetty et al. (2011)
+  # elasticity (1sd -> 13.1% earnings) to project earnings changes in
+  # real 2025 dollars.
+  #
+  # Params:
+  #   - baseline_result (list): Baseline simulation result with $parent_units
+  #   - policy_result (list): Policy simulation result with $parent_units
+  #   - year (int): Simulation year
+  #   - tax_data_path (chr): Path to Tax-Data tax_units files for age-27
+  #       earnings by parent rank
+  #   - macro_projections (df): Macro projection data with year and cpiu columns
+  #
+  # Returns: (df) Microdata tibble (long in child) with baseline/policy ECEC
+  #     types, test score deltas, and child earnings deltas, or empty tibble
+  #----------------------------------------------------------------------------
+
+  # Handle non-converged scenarios
+  if (!baseline_result$converged || !policy_result$converged) {
+    return(tibble())
+  }
+
+  # Expected-only results: expected effects under the additive LATEs
+  if (isTRUE(baseline_result$expected_only) || isTRUE(policy_result$expected_only)) {
+    return(calculate_child_earnings_expected(baseline_result, policy_result, year,
+                                             tax_data_path, macro_projections))
+  }
+  
+  if (is.null(baseline_result$parent_units) || is.null(policy_result$parent_units)) {
+    return(tibble())
+  }
+  
+  # Prep baseline microdata
+  baseline = baseline_result$parent_units %>%
+    # Append baseline parent unit files
+    lapply(function(baseline_pu) {
+      if (is.null(baseline_pu) || nrow(baseline_pu) == 0) return(NULL)
+      
+      baseline_pu %>%
+        mutate(
+          parent_unit_id = as.character(parent_unit_id),
+          child_category = as.character(child_category),
+          hh_weight      = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
+        )
+    }) %>%
+    bind_rows()
+  
+  # Prep policy microdata
+  policy = policy_result$parent_units %>%
+    # Append policy parent unit files
+    lapply(function(policy_pu) {
+      if (is.null(policy_pu) || nrow(policy_pu) == 0) return(NULL)
+      
+      policy_pu %>%
+        select(hh_id, parent_unit_id, epsilon_id, pseudofamily_id, starts_with('ecec')) %>%
+        mutate(
+          parent_unit_id = as.character(parent_unit_id),
+        )
+    }) %>%
+    bind_rows() %>%
+    # Format data long in child
+    pivot_longer(cols           = starts_with('ecec'),
+                 names_to       = c('.value','child_index'),
+                 names_pattern  = '(.*).(.)',
+                 values_drop_na = T)
+  
+  
+  # Project baseline child earnings based on parent rank
+  # Compute percentile breaks (must be unique for cut())
+  agi_breaks = c(-Inf,
+                 unique(wtd.quantile(x = baseline$agi,
+                                     weights = baseline$hh_weight,
+                                     probs = 1:99/100)),
+                 Inf)
+
+  baseline = baseline %>%
+    # Compute parent ranks
+    mutate(
+      parent_rank = cut(x = agi,
+                        breaks = agi_breaks,
+                        labels = F) # Ranks among parents of 0-4; Tax-Simulator uses all parents (0-18)
+    ) %>%
+    
+    # Format data long in child
+    pivot_longer(cols           = starts_with('child_age') |
+                                  starts_with('child_weight') |
+                                  starts_with('ecec'),
+                 names_to       = c('.value','child_index'),
+                 names_pattern  = '(.*).(.)',
+                 values_drop_na = T) %>%
+    
+    # Merge average child earnings at age 27 by parent rank from tax data
+    left_join(get_age27_earnings_by_rank(year, tax_data_path, macro_projections),
+              by = c('child_age', 'parent_rank'))
+  
+  
+  # Impute changes in child earnings via ECEC choice switches
+  # Read in late matrix
+  late_matrix = load_late_matrix_long()
+
+  # Determine join keys based on what columns exist
+  join_keys = c('hh_id', 'parent_unit_id', 'epsilon_id', 'child_index')
+  if ('pseudofamily_id' %in% names(baseline) && 'pseudofamily_id' %in% names(policy)) {
+    join_keys = c(join_keys, 'pseudofamily_id')
+  }
+
+  # Merge baseline and policy choices
+  ecec_switches = baseline %>%
+    rename_with(.cols = starts_with('ecec'),
+                .fn = ~paste0('from.', .x)) %>%
+    left_join(policy %>%
+                rename_with(.cols = starts_with('ecec'),
+                            .fn = ~paste0('to.', .x)),
+              by = join_keys) %>%
+    
+    # Merge in treatment effects
+    mutate(
+      # Define age groups for treatment
+      age_group = ifelse(child_age<3,
+                         '<3yrs',
+                         '3-4yrs')
+    ) %>%
+    left_join(late_matrix,
+              by = c('from.ecec_type', 'to.ecec_type', 'age_group')) %>%
+
+    # Every switch must find its effect: the join is by care-type name, so a
+    # matrix built for another set of care types would give NA silently
+    {
+      missing_late <- !is.na(.$from.ecec_type) & !is.na(.$to.ecec_type) & is.na(.$test_score.delta)
+      if (any(missing_late)) {
+        stop('calculate_child_earnings: ', sum(missing_late), ' child switches have no LATE entry (e.g. ',
+             .$from.ecec_type[missing_late][1], ' -> ', .$to.ecec_type[missing_late][1], '). ',
+             'Rebuild resources/late_matrix_*.csv with src/misc/make_late_matrices.R for the current care types.')
+      }
+      .
+    } %>%
+    
+    # Compute deltas in dollar amounts (in 2025$)
+    mutate(
+      child_earnings.delta  = child_earnings.baseline * child_earnings.pct_change,
+      child_earnings.policy = child_earnings.baseline + child_earnings.delta
+    ) %>%
+    
+    mutate(
+      year    = year,
+      .before = 1
+    )
+}
+
+
+
 test_that('expected child earnings equal the limit of independent baseline and policy draws', {
   # AGI does not vary with the choice and age-27 earnings do not vary with
   # parent rank, so the paths agree whatever the rank labels (the draw path's
@@ -341,6 +501,18 @@ test_that('expected child earnings equal the limit of independent baseline and p
                            calculate_child_earnings(ex_b, ex_p, 2026, tax_dir, macro))
   ce_lim <- withr::with_dir(test_path('..', '..'),
                             calculate_child_earnings(lim_b, lim_p, 2026, tax_dir, macro))
+
+  # The draw path keeps only the columns it and its readers use (runtime
+  # audit 3). Against the replaced code, which carried every column of the
+  # record-level table: same rows in the same order, the same values in every
+  # column kept, and identical summaries
+  ce_old <- withr::with_dir(test_path('..', '..'),
+                            old_calculate_child_earnings(lim_b, lim_p, 2026, tax_dir, macro))
+  expect_equal(nrow(ce_lim), nrow(ce_old))
+  expect_lt(ncol(ce_lim), ncol(ce_old))
+  expect_true(all(names(ce_lim) %in% names(ce_old)))
+  for (col in names(ce_lim)) expect_identical(ce_lim[[col]], ce_old[[col]], label = col)
+  expect_identical(aggregate_child_earnings(ce_lim), aggregate_child_earnings(ce_old))
   expect_true(all(is.na(ce_ex$from.ecec_type)))
 
   agg_ex <- aggregate_child_earnings(ce_ex)

@@ -153,14 +153,14 @@ predict_ecec_model <- function(fit, spec, newdata, features, lv, p_base) {
   if (fit$type == 'rfsrc') {
     x <- newdata[, features, drop = FALSE] %>%
       mutate(across(all_of(fit$char_features), factor))
-    # Always one core: with several, rfsrc adds the trees' class frequencies
-    # in the order its threads finish, and the predicted probabilities then
-    # differ in the last digit from run to run (about 1e-15;
-    # hre2/v2dev_review/repro_enrollment). One core gives the same bits on
-    # every run and CPU count; the option is put back on exit
-    old_opt <- options(rf.cores = 1L)
-    on.exit(options(old_opt), add = TRUE)
-    pr <- predict(fit$model, newdata = data.frame(x, check.names = FALSE))$predicted
+    # Always one core per forest evaluation: with several, rfsrc adds the
+    # trees' class frequencies in the order its threads finish, and the
+    # predicted probabilities then differ in the last digit from run to run
+    # (about 1e-15; hre2/v2dev_review/repro_enrollment). One core gives the
+    # same bits on every run and CPU count. With option ecec_rfsrc_workers the
+    # rows are split over worker processes, one core each, with the same
+    # values (predict_rfsrc_rows())
+    pr <- predict_rfsrc_rows(fit$model, data.frame(x, check.names = FALSE))
     out[, fit$classes] <- pr[, fit$classes, drop = FALSE]
     return(out)
   }
@@ -213,6 +213,9 @@ predict_xgb_booster <- function(model, dmatrix) {
   train_threads <- getOption('ecec_num_threads', NULL) %||% 1
   if (n_threads == train_threads) return(predict(model, dmatrix))
 
+  # Threads already set for a whole chain prediction (hold_ecec_xgb_threads())
+  if (ecec_xgb_threads_held(model)) return(predict(model, dmatrix))
+
   # A booster whose thread setting cannot be changed (for example one read
   # back from disk and not yet completed) predicts as it is
   changed <- tryCatch({
@@ -224,3 +227,121 @@ predict_xgb_booster <- function(model, dmatrix) {
   predict(model, dmatrix)
 }
 
+
+
+
+# Boosters whose prediction threads are set for the length of a chain
+# prediction (hold_ecec_xgb_threads()): their handles
+.ecec_xgb_held <- new.env(parent = emptyenv())
+.ecec_xgb_held$handles <- list()
+
+
+
+ecec_xgb_threads_held <- function(model) {
+
+  #----------------------------------------------------------------------------
+  # Whether a booster's prediction threads are currently set by
+  # hold_ecec_xgb_threads().
+  #
+  # Params:
+  #   - model (xgb.Booster): fitted booster
+  #
+  # Returns: (logical) TRUE if held
+  #----------------------------------------------------------------------------
+
+  for (h in .ecec_xgb_held$handles) {
+    if (identical(h, model$handle)) return(TRUE)
+  }
+  FALSE
+}
+
+
+
+collect_xgb_boosters <- function(x) {
+
+  #----------------------------------------------------------------------------
+  # Every xgboost booster inside a nested list (fitted stages, their seed
+  # ensembles and model ensembles).
+  #
+  # Params:
+  #   - x: fitted stages, one stage, or any part of one
+  #
+  # Returns: (list) xgb.Booster objects
+  #----------------------------------------------------------------------------
+
+  if (inherits(x, 'xgb.Booster')) return(list(x))
+  if (!is.list(x) || is.data.frame(x)) return(list())
+  out <- list()
+  for (el in x) out <- c(out, collect_xgb_boosters(el))
+  out
+}
+
+
+
+hold_ecec_xgb_threads <- function(stages) {
+
+  #----------------------------------------------------------------------------
+  # Sets the prediction threads of every booster of the chain once, for the
+  # length of a chain prediction. predict_xgb_booster() otherwise sets and
+  # restores them around each predict() call, and each change makes xgboost
+  # serialize the booster: thousands of serializations in one chain
+  # prediction, more time than the predictions themselves. The predictions
+  # are the same either way (same boosters, same thread count while
+  # predicting). Call release_ecec_xgb_threads() with the result when done
+  # (on.exit); the boosters' thread setting is then what it was.
+  #
+  # Boosters already held (a chain prediction inside another), or whose
+  # setting cannot be changed here (no live handle, for example read back
+  # from disk), are left alone: predict_xgb_booster() treats them as before.
+  #
+  # Params:
+  #   - stages (list): fitted stages (fit_ecec_chain())
+  #
+  # Returns: (list) The boosters this call set, for release_ecec_xgb_threads()
+  #----------------------------------------------------------------------------
+
+  n_threads <- ecec_predict_threads()
+  train_threads <- getOption('ecec_num_threads', NULL) %||% 1
+  held <- list(boosters = list(), train_threads = train_threads)
+  if (n_threads == train_threads) return(held)
+
+  for (booster in collect_xgb_boosters(stages)) {
+    if (ecec_xgb_threads_held(booster)) next
+    # The setting lives in the handle, which the stage's own copy of the
+    # booster shares; a booster without a live handle would get a new one on
+    # this copy only
+    live <- tryCatch(!is.null(booster$handle) && !xgboost:::is.null.handle(booster$handle),
+                     error = function(e) FALSE)
+    if (!live) next
+    changed <- tryCatch({
+      xgboost::xgb.parameters(booster) <- list(nthread = n_threads)
+      TRUE
+    }, error = function(e) FALSE)
+    if (!changed) next
+    .ecec_xgb_held$handles[[length(.ecec_xgb_held$handles) + 1L]] <- booster$handle
+    held$boosters[[length(held$boosters) + 1L]] <- booster
+  }
+  held
+}
+
+
+
+release_ecec_xgb_threads <- function(held) {
+
+  #----------------------------------------------------------------------------
+  # Puts back the thread setting of the boosters set by
+  # hold_ecec_xgb_threads().
+  #
+  # Params:
+  #   - held (list): hold_ecec_xgb_threads() output
+  #
+  # Returns: NULL (invisible)
+  #----------------------------------------------------------------------------
+
+  for (booster in held$boosters) {
+    keep <- !vapply(.ecec_xgb_held$handles, function(h) identical(h, booster$handle), logical(1))
+    .ecec_xgb_held$handles <- .ecec_xgb_held$handles[keep]
+    tryCatch(xgboost::xgb.parameters(booster) <- list(nthread = held$train_threads), error = function(e) NULL)
+  }
+  invisible(NULL)
+}

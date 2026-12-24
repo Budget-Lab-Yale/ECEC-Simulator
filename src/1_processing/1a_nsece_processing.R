@@ -1220,73 +1220,16 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
         'Other Unpaid'
       )
 
-      enrollment <- children %>%
-
-        # Bring in provider rows (if any) for each child
-        left_join(
-          providers %>% mutate(has_provider_info = 1L),
-          by = c('hh_id', 'child_id')
-        ) %>%
-        group_by(hh_id, child_id) %>%
-        group_modify(~{
-          df   <- .x
-          prov <- df %>% filter(has_provider_info == 1L)
-
-          # Hours by category from usable rows only
-          category_hours <- prov %>%
-            filter(
-              regular == 1,
-              !is.na(ecec_choice),
-              hours > 0
-            ) %>%
-            group_by(ecec_choice) %>%
-            summarise(hours = sum(hours), .groups = 'drop')
-
-          # No regular arrangement -> non-regular rostered provider w/ 5+
-          # child-calendar hours counts, at its calendar hours (Anna,
-          # 2026-11-23). 2024 calendar Parent Only children under 5 w/ a
-          # working primary caregiver: 22-27% of hours w/ all parents away
-          # are w/ a rostered provider; half of those not regular, nearly all
-          # Other Unpaid (archive npcg1123 pocal.R, poprov.R)
-          if (nrow(category_hours) == 0 && 'cal_hrs' %in% names(prov)) {
-            category_hours <- prov %>%
-              filter(
-                regular == 0,
-                !is.na(ecec_choice),
-                cal_hrs >= 5
-              ) %>%
-              group_by(ecec_choice) %>%
-              summarise(hours = sum(cal_hrs), .groups = 'drop')
-          }
-
-          if (nrow(category_hours) > 0) {
-
-            # Borowsky method: privilege paid over unpaid (priority first), then hours as tie-break
-            return(
-              category_hours %>%
-                mutate(priority = match(ecec_choice, category_priority)) %>%
-                arrange(priority, desc(hours)) %>%
-                slice(1) %>%
-                select(ecec_choice, hours)
-            )
-          } else {
-
-            # No usable rows; decide NA vs Parent Only
-            if (nrow(prov) == 0) {
-              return(tibble(ecec_choice = 'Parent Only', hours = 0))
-            }
-
-            # Provider rows exist, but are all NA in key fields -> NA bucket
-            all_na_keys <- all(is.na(prov$regular) | is.na(prov$ecec_choice))
-            if (all_na_keys) {
-              return(tibble(ecec_choice = NA, hours = NA))
-            }
-
-            # Otherwise: there were defined rows, just not regular>0/hours>0 -> Parent Only
-            return(tibble(ecec_choice = 'Parent Only', hours = 0))
-          }
-        }) %>%
-        ungroup() %>%
+      # One arrangement per child: usable regular hours by category, else
+      # non-regular rostered providers w/ 5+ child-calendar hours at their
+      # calendar hours (Anna, 2026-11-23; 2024 calendar Parent Only children
+      # under 5 w/ a working primary caregiver: 22-27% of hours w/ all parents
+      # away are w/ a rostered provider; half of those not regular, nearly all
+      # Other Unpaid -- archive npcg1123 pocal.R, poprov.R); then the Borowsky
+      # method: privilege paid over unpaid (priority first), hours as
+      # tie-break. No usable rows: Parent Only, or NA when the child's
+      # provider rows are all NA in the key fields (assign_primary_care())
+      enrollment <- assign_primary_care(children, providers, category_priority) %>%
         mutate(
           ecec_hours_choice = case_when(
             is.na(ecec_choice) ~ NA,

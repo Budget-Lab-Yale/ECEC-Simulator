@@ -23,6 +23,7 @@
 #   --expected-only     Skip the choice draws (expected outputs only; not with -b)
 #   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
+#   --price-solver      Equilibrium price solver: lbfgsb (default) or newton
 #   --year-cpus         CPUs per year job (default: 1). With more than one, each year job
 #                       evaluates the equilibrium solver's demand on that many worker
 #                       processes (same results up to floating-point rounding)
@@ -81,6 +82,8 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} -f"; shift ;;
     --expected-only)
       R_FLAGS="${R_FLAGS} --expected-only"; shift ;;
+    --price-solver)
+      R_FLAGS="${R_FLAGS} --price-solver $2"; shift 2 ;;
     -o|--overwrite-param-defaults)
       R_FLAGS="${R_FLAGS} -o"; shift ;;
     --calib-target1-name)

@@ -1518,6 +1518,25 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   }
 
 
+  equilibrium_gaps <- function(P3) {
+
+    #--------------------------------------------------------------------------
+    # The three paid sectors' delta gaps at prices P3, for the Newton price
+    # solver (--price-solver newton): the quantities whose squares
+    # equilibrium_objective() sums, from the same demand and supply functions.
+    #
+    # Params:
+    #   - P3 (num vec): Prices for 3 paid sectors (P[2:4])
+    #
+    # Returns: (num vec) delta gaps of the 3 paid sectors ($/hour)
+    #--------------------------------------------------------------------------
+
+    P <- c(0, P3)
+    demand <- compute_total_demand(P, check = TRUE)
+    compute_supply_residuals(P, demand$Qd, supply_params, do_supply_policy)$delta_gap[2:4]
+  }
+
+
   #============================================================================
   # Main body of run_scenario()
   #============================================================================
@@ -1673,6 +1692,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
     if (is.null(eq_initial_prices)) {
       eq_initial_prices <- INITIAL_PRICES
     }
+    solver_method <- 'L-BFGS-B'
 
     # Optimize only over P[2:4] (3 paid sectors)
     # P[1] (Unpaid Center-Based) is structurally fixed at 0
@@ -1683,7 +1703,29 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                            message = 'Not solved: same policies as baseline, baseline prices used')
     } else {
       solve_start <- Sys.time()
-      optim_result <- optim(
+      optim_result <- NULL
+
+      # Optional Newton solver on the three gaps (--price-solver newton). If
+      # it does not reach its tolerance, L-BFGS-B solves from its best prices
+      if (identical(get_price_solver(), 'newton')) {
+        newton_result <- solve_prices_newton(
+          gap_fn = equilibrium_gaps,
+          start  = eq_initial_prices[2:4],
+          lower  = rep(PRICE_LOWER_BOUND, 3),
+          upper  = rep(PRICE_UPPER_BOUND, 3)
+        )
+        if (newton_result$convergence == 0) {
+          optim_result <- newton_result[c('par', 'value', 'convergence', 'counts', 'message')]
+          solver_method <- 'Newton-Broyden'
+        } else {
+          cat('  Newton price solver stopped after ', newton_result$counts[['function']], ' evaluations (',
+              newton_result$message, '; largest gap $', signif(max(abs(newton_result$gap)), 3),
+              '/hour): solving with L-BFGS-B from its prices\n', sep = '')
+          eq_initial_prices <- c(0, newton_result$par)
+        }
+      }
+
+      if (is.null(optim_result)) optim_result <- optim(
         par               = eq_initial_prices[2:4],
         fn                = equilibrium_objective,
         method            = 'L-BFGS-B',
@@ -1913,7 +1955,7 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       cat('================================================================================\n')
       cat('Year:', year, '\n')
       cat('Timestamp:', format(Sys.time(), '%Y-%m-%d %H:%M:%S'), '\n')
-      cat('Method:', 'L-BFGS-B', '\n')
+      cat('Method:', solver_method, '\n')
       cat('Nominal wage factor:', round(supply_params$nominal_wage_factor, 4), '\n')
       cat('CPI factor:', round(supply_params$cpi_factor, 4), '\n')
       cat('\n')

@@ -49,6 +49,9 @@ restore_globals_from_config <- function(run_config) {
 
   # Expected-only mode (configs saved before the flag existed: draws)
   assign('expected_only', isTRUE(run_config$expected_only), envir = .GlobalEnv)
+
+  # Price solver (configs saved before the flag existed: L-BFGS-B)
+  assign('price_solver', run_config$price_solver %||% 'lbfgsb', envir = .GlobalEnv)
 }
 
 
@@ -109,6 +112,7 @@ slurm_setup_simulation <- function(scratch_dir) {
     counterfactual_ids = sim_ctx$counterfactual_ids,
     n_draws_per_record = n_draws_per_record,
     expected_only      = exists('expected_only') && isTRUE(expected_only),
+    price_solver       = if (exists('price_solver')) price_solver else 'lbfgsb',
     random_seed_base   = random_seed_base,
     seed_offset        = seed_offset,
     fiscal_npv         = if (exists('fiscal_npv')) fiscal_npv else FALSE,
@@ -605,7 +609,9 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   # Distributional impact runs at first year of full phase-in (or year 1 if no phase-in)
   dist_idx <- which(scenario_info$phase_in >= 1.0)[1]
   distributional_year <- years_to_run[dist_idx]
-  is_distributional_year <- (year == distributional_year)
+  # A run that ends before full phase-in has no such year (NA): no
+  # distributional table, as in any other year
+  is_distributional_year <- isTRUE(year == distributional_year)
 
   # Run full equilibrium (use INITIAL_PRICES - no warm-starting in parallel)
   result <- run_scenario(

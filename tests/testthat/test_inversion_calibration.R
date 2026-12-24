@@ -10,7 +10,7 @@
 
 
 
-make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger') {
+make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger', production_families = FALSE) {
 
   #----------------------------------------------------------------------------
   # A small fitted chain (all six stages) whose care outcomes depend on the
@@ -21,6 +21,9 @@ make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger')
   #   - seed (int): random seed
   #   - n_pu (int): parent units
   #   - c1_family (chr): model family of stage C1 ('ranger' or 'rfsrc')
+  #   - production_families (logical): fit the other stages with the model
+  #       families of the production chain (A, BR, C2R xgboost seed
+  #       ensembles, B xgboost random forest, C2 glmnet), small
   #
   # Returns: (list) stages, cf (child features), pf (pair features),
   #   households, parent_units, cutpoints
@@ -69,7 +72,18 @@ make_state_chain_fixture <- function(seed = 5, n_pu = 220, c1_family = 'ranger')
   } else {
     sp
   }
-  stages <- fit_ecec_chain(tr, list(A = sp, C1 = sp_c1, B = sp, C2 = sp, BR = sp, C2R = sp))
+  stage_specs <- list(A = sp, C1 = sp_c1, B = sp, C2 = sp, BR = sp, C2R = sp)
+  if (production_families) {
+    sp_xgb <- list(family = 'xgboost', max_depth = 2, eta = 0.3, min_child_weight = 1, max_rounds = 60,
+                   early_stopping_rounds = 10, n_seeds = 2, lambda = 0.1)
+    stage_specs <- list(
+      A = sp_xgb, C1 = sp_c1,
+      B = list(family = 'xgboost_rf', num_parallel_tree = 20, max_depth = 3, min_child_weight = 1,
+               colsample_bynode = 0.5, subsample = 0.632, nrounds = 1, lambda = 0.05),
+      C2 = list(family = 'glmnet', alpha = 1, lambda = 0.1), BR = sp_xgb, C2R = sp_xgb
+    )
+  }
+  stages <- fit_ecec_chain(tr, stage_specs)
   list(stages = stages, cf = cf, pf = pf, households = households, parent_units = parent_units,
        cutpoints = cutpoints)
 }
@@ -867,4 +881,242 @@ test_that('wage elasticity: budgets at wages +1% raise employment; zero change g
   r <- raise_caregiver_wages(pu)
   expect_equal(c(r$agi.pt, r$agi.ft, r$agi.none, r$x), c(3, 4, 0, 9))
   expect_error(raise_caregiver_wages(tibble(agi.pt = 1)), 'no pt_101 state')
+})
+
+
+
+#------------------------------------------------------------------------------
+# Per-state prediction without repeated work (runtime audit 3): child
+# marginals already known are reused, with results identical to predicting
+# every row every time
+#------------------------------------------------------------------------------
+
+old_ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_by_state,
+                                             states = ECEC_EMPLOYMENT_LEVELS) {
+
+  #----------------------------------------------------------------------------
+  # ecec_state_income_diagnostic() as it was at 9ca1db5 (every marginal
+  # predicted in full, six predictions), verbatim.
+  #
+  # Params: as ecec_state_income_diagnostic()
+  #
+  # Returns: (df) as ecec_state_income_diagnostic()
+  #----------------------------------------------------------------------------
+
+  specs <- get_ecec_imputation_specs()
+  classes <- specs$classes
+  obs <- as.character(child_features$employment_choice_pc)
+  w <- child_features$child_weight
+  rows <- list()
+  for (state in states) {
+    f_adj <- ecec_features_at_state(child_features, state, income_pctile_by_state)
+    f_raw <- ecec_features_at_state(child_features, state, NULL)
+    m_adj <- predict_ecec_marginals(stages, f_adj, specs)
+    m_raw <- predict_ecec_marginals(stages, f_raw, specs)
+    for (o in states) {
+      r <- which(obs == o)
+      if (length(r) == 0) next
+      rows[[length(rows) + 1]] <- tibble(
+        observed_state = o, state = state,
+        ecec_choice = as.character(classes$ecec_type), ecec_hours_choice = as.character(classes$hours_choice),
+        children = sum(w[r]),
+        share_adjusted = colSums(w[r] * m_adj[r, , drop = FALSE]) / sum(w[r]),
+        share_unadjusted = colSums(w[r] * m_raw[r, , drop = FALSE]) / sum(w[r]),
+        mean_pctile_observed = weighted.mean(f_raw$income_pctile[r], w[r]),
+        mean_pctile_adjusted = weighted.mean(f_adj$income_pctile[r], w[r]),
+        share_pctile_moved = weighted.mean(f_adj$income_pctile[r] != f_raw$income_pctile[r], w[r])
+      )
+    }
+  }
+  bind_rows(rows)
+}
+
+
+
+for (c1_family in c('ranger', 'rfsrc', 'rfsrc with the production families')) {
+  test_that(paste0('per-state chain and diagnostic reuse known marginals with identical results (C1 = ',
+                   c1_family, ')'), {
+    if (c1_family != 'ranger') skip_if_not_installed('randomForestSRC')
+    if (c1_family == 'rfsrc with the production families') {
+      skip_if_not_installed('xgboost')
+      skip_if_not_installed('glmnet')
+      # More than one prediction thread, as in a processing run
+      withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 2)
+    }
+    fx <- make_state_chain_fixture(n_pu = 180, c1_family = sub(' .*', '', c1_family),
+                                   production_families = c1_family == 'rfsrc with the production families')
+    specs <- get_ecec_imputation_specs()
+    pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+    chain <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40)
+
+    # The chain with its marginals handed in is the chain
+    again <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40, marginal_matrix = chain$marginal_matrix)
+    expect_identical(again, chain)
+    expect_error(predict_ecec_chain(fx$stages, fx$cf, fx$pf, marginal_matrix = chain$marginal_matrix[-1, ]),
+                 'one row per child')
+
+    # Every row predicted at every state (as before) against reuse at the observed state
+    full <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40)
+    reuse <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40,
+                                         observed_marginals = chain$marginal_matrix)
+    expect_identical(reuse$marginals, full$marginals)
+    expect_identical(reuse$joint, full$joint)
+    expect_identical(reuse$marginal_matrices, full$marginal_matrices)
+    for (s in ECEC_EMPLOYMENT_LEVELS) {
+      f_s <- ecec_features_at_state(fx$cf, s, pct)
+      expect_identical(full$marginal_matrices[[s]], predict_ecec_marginals(fx$stages, f_s, specs))
+      # Rows at their observed state are the chain's own rows, bit for bit
+      r <- which(as.character(fx$cf$employment_choice_pc) == s)
+      expect_gt(length(r), 5)
+      expect_identical(reuse$marginal_matrices[[s]][r, ], chain$marginal_matrix[r, ])
+    }
+
+    # Diagnostic: replaced code, new code predicting the adjusted marginals
+    # itself, new code given them
+    old <- old_ecec_state_income_diagnostic(fx$stages, fx$cf, pct)
+    expect_identical(ecec_state_income_diagnostic(fx$stages, fx$cf, pct), old)
+    expect_identical(ecec_state_income_diagnostic(fx$stages, fx$cf, pct,
+                                                  adjusted_marginals = reuse$marginal_matrices), old)
+  })
+}
+
+
+
+test_that('known marginals are reused only for rows whose features are all equal', {
+  fx <- make_state_chain_fixture(n_pu = 120)
+  specs <- get_ecec_imputation_specs()
+  known <- predict_ecec_marginals(fx$stages, fx$cf, specs)
+
+  # Nothing known: plain prediction
+  expect_identical(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs), known)
+
+  # Some rows changed in one feature each (a different feature per block)
+  changed <- fx$cf
+  n <- nrow(changed)
+  r1 <- seq(1, n, by = 3)
+  r2 <- seq(2, n, by = 7)
+  changed$income_pctile[r1] <- pmin(changed$income_pctile[r1] + 17L, 99L)
+  changed$n_members[r2] <- changed$n_members[r2] + 1L
+  direct <- predict_ecec_marginals(fx$stages, changed, specs)
+  expect_identical(predict_ecec_marginals_reusing(fx$stages, changed, specs, fx$cf, known), direct)
+  expect_gt(max(abs(direct - known)), 1e-6)
+
+  # Wrong values planted in the known matrix survive only where no feature changed
+  planted <- known
+  planted[] <- -1
+  out <- predict_ecec_marginals_reusing(fx$stages, changed, specs, fx$cf, planted)
+  moved <- changed$income_pctile != fx$cf$income_pctile | changed$n_members != fx$cf$n_members
+  expect_true(all(out[!moved, ] == -1))
+  expect_identical(out[moved, ], direct[moved, ])
+
+  # All rows equal: nothing predicted; row counts must agree
+  expect_identical(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs, fx$cf, planted), planted)
+  expect_error(predict_ecec_marginals_reusing(fx$stages, fx$cf, specs, fx$cf[-1, ], known), 'one row per row')
+})
+
+
+
+test_that('xgboost threads held for a whole chain prediction: same predictions, boosters left as they were', {
+  skip_if_not_installed('xgboost')
+  skip_if_not_installed('glmnet')
+  skip_if_not_installed('randomForestSRC')
+  fx <- make_state_chain_fixture(n_pu = 150, c1_family = 'rfsrc', production_families = TRUE)
+  pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+  # Two seed members in each of A, BR, C2R and the forest-mode booster of B
+  boosters <- collect_xgb_boosters(fx$stages)
+  expect_length(boosters, 7)
+  raw_before <- lapply(boosters, function(b) b$raw)
+  saved_before <- lapply(boosters, xgboost::xgb.save.raw)
+  nthread_of <- function(b) {
+    cfg <- xgboost::xgb.config(b)
+    if (is.character(cfg)) cfg <- jsonlite::fromJSON(cfg)
+    as.integer(cfg$learner$generic_param$nthread)
+  }
+
+  # One thread throughout: no setting is ever changed
+  withr::local_options(ecec_num_threads = NULL, ecec_predict_threads = 1)
+  chain_1 <- predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40)
+  by_state_1 <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40)
+  diag_1 <- ecec_state_income_diagnostic(fx$stages, fx$cf, pct)
+  expect_length(hold_ecec_xgb_threads(fx$stages)$boosters, 0)
+
+  # Two prediction threads: held once per chain prediction
+  withr::local_options(ecec_predict_threads = 2)
+  expect_identical(predict_ecec_chain(fx$stages, fx$cf, fx$pf, chunk_size = 40), chain_1)
+  expect_identical(predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40), by_state_1)
+  expect_identical(ecec_state_income_diagnostic(fx$stages, fx$cf, pct), diag_1)
+  expect_length(.ecec_xgb_held$handles, 0)
+  expect_true(all(vapply(boosters, nthread_of, integer(1)) == 1L))
+
+  # While held: every booster is at the prediction threads and is not
+  # touched per call; an inner hold takes nothing; release puts all back
+  held <- hold_ecec_xgb_threads(fx$stages)
+  expect_length(held$boosters, length(boosters))
+  expect_true(all(vapply(boosters, ecec_xgb_threads_held, logical(1))))
+  expect_true(all(vapply(boosters, nthread_of, integer(1)) == 2L))
+  inner <- hold_ecec_xgb_threads(fx$stages)
+  expect_length(inner$boosters, 0)
+  release_ecec_xgb_threads(inner)
+  expect_true(all(vapply(boosters, ecec_xgb_threads_held, logical(1))))
+  m_held <- predict_ecec_marginals(fx$stages, fx$cf, get_ecec_imputation_specs())
+  release_ecec_xgb_threads(held)
+  expect_false(any(vapply(boosters, ecec_xgb_threads_held, logical(1))))
+  expect_true(all(vapply(boosters, nthread_of, integer(1)) == 1L))
+  expect_identical(m_held, chain_1$marginal_matrix)
+
+  # The stored boosters are unchanged
+  expect_identical(lapply(collect_xgb_boosters(fx$stages), function(b) b$raw), raw_before)
+  expect_identical(lapply(collect_xgb_boosters(fx$stages), xgboost::xgb.save.raw), saved_before)
+})
+
+
+
+test_that('forest rows predicted on worker processes equal the in-process prediction', {
+  skip_if_not_installed('randomForestSRC')
+  fx <- make_state_chain_fixture(n_pu = 200, c1_family = 'rfsrc')
+  specs <- get_ecec_imputation_specs()
+  pct <- ecec_state_income_pctiles(state_earnings_of(fx), fx$households, fx$cutpoints)
+  seed_before <- get0('.Random.seed', envir = globalenv())
+
+  # In this process (no option): as before
+  withr::local_options(ecec_num_threads = NULL, ecec_rfsrc_workers = NULL, ecec_rfsrc_min_rows = NULL)
+  expect_identical(rfsrc_predict_workers(), 1L)
+  one <- predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40)
+  m_one <- predict_ecec_marginals(fx$stages, fx$cf, specs)
+
+  # Two workers, every call large enough to be split
+  withr::local_options(ecec_rfsrc_workers = 2, ecec_rfsrc_min_rows = 10)
+  on.exit(stop_rfsrc_cluster(), add = TRUE)
+  expect_identical(rfsrc_predict_workers(), 2L)
+  m_two <- predict_ecec_marginals(fx$stages, fx$cf, specs)
+  skip_if(isTRUE(.rfsrc_pool$failed), 'worker processes cannot be started here')
+  expect_false(is.null(.rfsrc_pool$cl))
+  expect_identical(m_two, m_one)
+  expect_identical(predict_ecec_chain_by_state(fx$stages, fx$cf, pct, chunk_size = 40), one)
+
+  # The forest itself, rows in order, with a block boundary inside a family
+  nd <- fx$cf
+  nd$ecec_type <- factor(specs$hours_types[1], levels = specs$hours_types)
+  x <- nd[, fx$stages$C1$features, drop = FALSE] %>%
+    mutate(across(all_of(fx$stages$C1$fit$char_features), factor))
+  x <- data.frame(x, check.names = FALSE)
+  old_opt <- options(rf.cores = 1L)
+  direct <- predict(fx$stages$C1$fit$model, newdata = x)$predicted
+  options(old_opt)
+  # Starting workers and predicting on them leaves R's random number stream
+  # alone (an in-process forest prediction draws from it)
+  stop_rfsrc_cluster()
+  set.seed(99)
+  seed_mid <- get('.Random.seed', envir = globalenv())
+  expect_identical(unname(predict_rfsrc_rows(fx$stages$C1$fit$model, x)), unname(direct))
+  expect_false(is.null(.rfsrc_pool$cl))
+  expect_identical(get('.Random.seed', envir = globalenv()), seed_mid)
+  expect_identical(unname(predict_rfsrc_rows(fx$stages$C1$fit$model, x[1:7, ])),
+                   unname(direct[1:7, , drop = FALSE]))
+
+  # ecec_num_threads = 1 (the harness inside forked workers): never workers
+  withr::local_options(ecec_num_threads = 1)
+  expect_identical(rfsrc_predict_workers(), 1L)
+  stop_rfsrc_cluster()
+  expect_null(.rfsrc_pool$cl)
 })

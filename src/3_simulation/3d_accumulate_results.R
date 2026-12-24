@@ -2256,11 +2256,133 @@ aggregate_year_poverty_impact <- function(baseline_result, policy_result,
 
 
 
+# Tables read from Tax-Data and Tax-Simulator for the child-earnings and
+# fiscal-NPV accounting. They depend on the simulation year, the file paths and
+# the price index, not on the scenario, so each is built once per R process and
+# reused by every counterfactual (see cached_fiscal_npv_input())
+fiscal_npv_input_cache <- new.env(parent = emptyenv())
+
+# Columns of a Tax-Data tax_units file the accounting reads (of about 135)
+TAX_UNITS_NPV_COLUMNS <- c('id', 'parent_rank', 'weight', 'age1', 'age2', 'wages1', 'wages2')
+
+
+
+read_tax_units_for_npv <- function(tax_file) {
+
+  #----------------------------------------------------------------------------
+  # The columns of one Tax-Data tax_units file that the child-earnings and
+  # fiscal-NPV tables use. The same file feeds up to three tables (earnings at
+  # 27, earnings path, MTRs), so it is read once and kept until
+  # clear_tax_units_for_npv().
+  #
+  # Params:
+  #   - tax_file (chr): Path of a tax_units_<year>.csv file
+  #
+  # Returns: (data.table) Columns TAX_UNITS_NPV_COLUMNS, rows in file order
+  #----------------------------------------------------------------------------
+
+  cached_fiscal_npv_input('tax_units_file', list(tax_file), function() {
+    # A file without one of the columns is read with those it has (the table
+    # that needs the missing one then says so)
+    fread(tax_file, select = intersect(TAX_UNITS_NPV_COLUMNS, names(fread(tax_file, nrows = 0))))
+  })
+}
+
+
+
+clear_tax_units_for_npv <- function() {
+
+  #----------------------------------------------------------------------------
+  # Drops the tax_units files kept by read_tax_units_for_npv() (about 9 MB
+  # each); the tables built from them stay.
+  #
+  # Params: none
+  #
+  # Returns: NULL (invisible)
+  #----------------------------------------------------------------------------
+
+  keys <- ls(fiscal_npv_input_cache)
+  rm(list = keys[startsWith(keys, 'tax_units_file|')], envir = fiscal_npv_input_cache)
+  invisible(NULL)
+}
+
+
+
+cached_fiscal_npv_input <- function(name, key_parts, compute) {
+
+  #----------------------------------------------------------------------------
+  # Returns compute()'s value for these inputs, computing it on the first call
+  # of the R process and reusing it afterwards. The key holds every input the
+  # value depends on, numbers with 17 significant digits, so a different year,
+  # path or price index is never served a stored table.
+  #
+  # Params:
+  #   - name (chr): Which table (one per caller)
+  #   - key_parts (list): Every input the table depends on (scalars or atomic
+  #       vectors)
+  #   - compute (fn): Builds the table; no arguments
+  #
+  # Returns: compute()'s value
+  #----------------------------------------------------------------------------
+
+  key <- paste(c(name, vapply(key_parts, function(x) {
+    if (is.null(x)) return('NULL')
+    paste(if (is.numeric(x)) sprintf('%.17g', x) else as.character(x), collapse = ',')
+  }, character(1))), collapse = '|')
+  if (!exists(key, envir = fiscal_npv_input_cache, inherits = FALSE)) {
+    assign(key, compute(), envir = fiscal_npv_input_cache)
+  }
+  get(key, envir = fiscal_npv_input_cache, inherits = FALSE)
+}
+
+
+
+cpiu_key <- function(macro_projections, years) {
+
+  #----------------------------------------------------------------------------
+  # The price-index values a cached table depends on, for its cache key.
+  #
+  # Params:
+  #   - macro_projections (df): Macro projection data with year and cpiu columns
+  #   - years (int vec): Years the table deflates
+  #
+  # Returns: (num vec) cpiu of the rows for those years, in table order
+  #----------------------------------------------------------------------------
+
+  macro_projections$cpiu[macro_projections$year %in% years]
+}
+
+
+
 get_age27_earnings_by_rank <- function(year, tax_data_path, macro_projections) {
 
   #----------------------------------------------------------------------------
   # Average individual wages at age 27 by parent rank, for each child age 0-4
-  # in a simulation year (the year the child turns 27), in 2025 dollars
+  # in a simulation year (the year the child turns 27), in 2025 dollars.
+  # Built once per R process for given inputs.
+  #
+  # Params:
+  #   - year (int): Simulation year
+  #   - tax_data_path (chr): Path to Tax-Data tax_units files
+  #   - macro_projections (df): Macro projection data with year and cpiu columns
+  #
+  # Returns: (df) child_age, parent_rank, child_earnings.baseline, year_age27
+  #----------------------------------------------------------------------------
+
+  cached_fiscal_npv_input(
+    'age27_earnings',
+    list(year, tax_data_path, macro_projections$year[macro_projections$year %in% (year + 27 - 0:4)],
+         cpiu_key(macro_projections, year + 27 - 0:4)),
+    function() build_age27_earnings_by_rank(year, tax_data_path, macro_projections)
+  )
+}
+
+
+
+build_age27_earnings_by_rank <- function(year, tax_data_path, macro_projections) {
+
+  #----------------------------------------------------------------------------
+  # Builds get_age27_earnings_by_rank()'s table from the Tax-Data files.
   #
   # Params:
   #   - year (int): Simulation year
@@ -2283,8 +2405,8 @@ get_age27_earnings_by_rank <- function(year, tax_data_path, macro_projections) {
       cpiu_future = 1.0
     }
 
-    tax_data <- fread(file.path(tax_data_path,
-                                paste0('tax_units_', year_age27, '.csv')))
+    tax_data <- read_tax_units_for_npv(file.path(tax_data_path,
+                                                 paste0('tax_units_', year_age27, '.csv')))
 
     # Convert to individual-level: one row per 27-year-old
     # (tax unit wages combines both spouses; we need individual wages)
@@ -2392,12 +2514,18 @@ calculate_child_earnings <- function(baseline_result, policy_result, year, tax_d
     lapply(function(baseline_pu) {
       if (is.null(baseline_pu) || nrow(baseline_pu) == 0) return(NULL)
       
+      # Only the columns this function and its two readers
+      # (aggregate_child_earnings(), calculate_child_fiscal_npv()) use. The
+      # record-level table has about 150 columns, and carrying all of them
+      # through the reshape to one row per child cost about 10 GB at full
+      # sample
       baseline_pu %>%
         mutate(
           parent_unit_id = as.character(parent_unit_id),
-          child_category = as.character(child_category),
           hh_weight      = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2,
-        )
+        ) %>%
+        select(any_of(c('hh_id', 'parent_unit_id', 'epsilon_id', 'pseudofamily_id', 'agi', 'hh_weight')),
+               starts_with('child_age'), starts_with('child_weight'), starts_with('ecec'))
     }) %>%
     bind_rows()
   
@@ -2641,7 +2769,8 @@ get_mtr_by_parent_rank <- function(simulation_year,
   #----------------------------------------------------------------------------
   # Returns earnings-weighted average payroll-inclusive MTR by parent rank and
   # working age. Reads Tax-Simulator output (for MTRs) and Tax-Data files
-  # (for parent_rank), joining on id.
+  # (for parent_rank), joining on id. Built once per R process for given
+  # inputs.
   #
   # Params:
   #   - simulation_year (int): Year of the simulation (child's birth cohort ref)
@@ -2650,6 +2779,33 @@ get_mtr_by_parent_rank <- function(simulation_year,
   #   - tax_data_path (chr): Path to Tax-Data tax_units files
   #   - start_work_age (int): First working age to read (default 27)
   #   - end_work_age (int): Last working age to read (default 65)
+  #
+  # Returns: (df) Tibble with parent_rank, mtr_wages, and age columns for
+  #     each working year
+  #----------------------------------------------------------------------------
+
+  cached_fiscal_npv_input(
+    'mtr_by_parent_rank',
+    list(simulation_year, child_age, tax_sim_full_mtr_path, tax_data_path, start_work_age, end_work_age),
+    function() build_mtr_by_parent_rank(simulation_year, child_age, tax_sim_full_mtr_path, tax_data_path,
+                                        start_work_age, end_work_age)
+  )
+}
+
+
+
+build_mtr_by_parent_rank <- function(simulation_year,
+                                     child_age,
+                                     tax_sim_full_mtr_path,
+                                     tax_data_path,
+                                     start_work_age = START_WORK_AGE,
+                                     end_work_age = END_WORK_AGE) {
+
+  #----------------------------------------------------------------------------
+  # Builds get_mtr_by_parent_rank()'s table from the Tax-Simulator and
+  # Tax-Data files.
+  #
+  # Params: as get_mtr_by_parent_rank()
   #
   # Returns: (df) Tibble with parent_rank, mtr_wages, and age columns for
   #     each working year
@@ -2687,7 +2843,7 @@ get_mtr_by_parent_rank <- function(simulation_year,
     }
 
     tax_sim <- fread(tax_sim_file, select = c('id', 'weight', 'age1', 'age2', 'mtr_wages1', 'mtr_wages2'))
-    tax_data <- fread(tax_data_file, select = c('id', 'parent_rank', 'wages1', 'wages2'))
+    tax_data <- read_tax_units_for_npv(tax_data_file)[, c('id', 'parent_rank', 'wages1', 'wages2')]
 
     # Require mtr_wages1/mtr_wages2 columns
     if (!all(c('mtr_wages1', 'mtr_wages2') %in% names(tax_sim))) {
@@ -2739,6 +2895,7 @@ get_earnings_path_by_parent_rank <- function(simulation_year,
   #----------------------------------------------------------------------------
   # Reads tax_units files for working ages and returns real earnings (2025$)
   # by parent rank and age. Used for fiscal NPV lifetime earnings paths.
+  # Built once per R process for given inputs.
   #
   # Params:
   #   - simulation_year (int): Year of the simulation (child's birth cohort ref)
@@ -2747,6 +2904,34 @@ get_earnings_path_by_parent_rank <- function(simulation_year,
   #   - macro_projections (df): Macro projection data with year and cpiu columns
   #   - start_work_age (int): First working age to read (default 27)
   #   - end_work_age (int): Last working age to read (default 65)
+  #
+  # Returns: (df) Tibble with parent_rank, earnings_real_2025, and age columns
+  #----------------------------------------------------------------------------
+
+  target_years <- simulation_year + (start_work_age:end_work_age - child_age)
+  cached_fiscal_npv_input(
+    'earnings_path_by_parent_rank',
+    list(simulation_year, child_age, tax_data_path, start_work_age, end_work_age,
+         macro_projections$year[macro_projections$year %in% target_years],
+         cpiu_key(macro_projections, target_years)),
+    function() build_earnings_path_by_parent_rank(simulation_year, child_age, tax_data_path, macro_projections,
+                                                  start_work_age, end_work_age)
+  )
+}
+
+
+
+build_earnings_path_by_parent_rank <- function(simulation_year,
+                                               child_age,
+                                               tax_data_path,
+                                               macro_projections,
+                                               start_work_age = START_WORK_AGE,
+                                               end_work_age = END_WORK_AGE) {
+
+  #----------------------------------------------------------------------------
+  # Builds get_earnings_path_by_parent_rank()'s table from the Tax-Data files.
+  #
+  # Params: as get_earnings_path_by_parent_rank()
   #
   # Returns: (df) Tibble with parent_rank, earnings_real_2025, and age columns
   #----------------------------------------------------------------------------
@@ -2763,7 +2948,7 @@ get_earnings_path_by_parent_rank <- function(simulation_year,
       next
     }
 
-    tax_data <- fread(tax_file)
+    tax_data <- read_tax_units_for_npv(tax_file)
 
     # Get CPI-U for deflation to 2025 dollars
     cpiu <- macro_projections %>%
@@ -2922,6 +3107,9 @@ calculate_child_fiscal_npv <- function(child_earnings_micro,
     start_work_age = start_work_age,
     end_work_age = end_work_age
   )
+
+  # Both tables are built: the files they were read from can go
+  clear_tax_units_for_npv()
 
   n_mtr_years <- length(unique(mtr_data$age))
   avg_mtr <- mean(mtr_data$mtr_wages)

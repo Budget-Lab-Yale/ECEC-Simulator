@@ -123,7 +123,8 @@ ecec_features_at_state <- function(child_features, state, income_pctile_by_state
 
 
 predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by_state = NULL,
-                                        states = ECEC_EMPLOYMENT_LEVELS, chunk_size = 5000) {
+                                        states = ECEC_EMPLOYMENT_LEVELS, chunk_size = 5000,
+                                        observed_marginals = NULL) {
 
   #----------------------------------------------------------------------------
   # Marginals and pair joints of the chain with the caregiver in each work
@@ -136,8 +137,16 @@ predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by
   #       switches the work status only
   #   - states (chr vec): work states to predict at
   #   - chunk_size (int): pairs per prediction chunk
+  #   - observed_marginals (matrix): the chain's child marginals on
+  #       child_features as they are (predict_ecec_chain()'s marginal_matrix),
+  #       when the caller has them. A child whose features do not change at a
+  #       state (its caregiver's observed state) then takes its row from here
+  #       instead of being predicted again; the values are the same
+  #       (predict_ecec_marginals_reusing()). NULL = predict every row
   #
   # Returns: (list) With elements:
+  #   - marginal_matrices (list): by state, the children x classes marginal
+  #     matrix at that state (rows = child_features)
   #   - marginals (data.table): hh_id, parent_unit_id, child_id,
   #     child_weight, ecec_choice, ecec_hours_choice, p_enrollment.<state>
   #   - joint (data.table): hh_id, parent_unit_id, child_id_1, child_id_2,
@@ -157,6 +166,12 @@ predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by
          '. Use ', paste(ECEC_EMPLOYMENT_LEVELS, collapse = ', '), '.')
   }
 
+  # xgboost prediction threads set once for all states
+  xgb_threads <- hold_ecec_xgb_threads(stages)
+  on.exit(release_ecec_xgb_threads(xgb_threads), add = TRUE)
+
+  specs <- get_ecec_imputation_specs()
+  marginal_matrices <- list()
   marginals <- NULL
   joint <- NULL
   marginal_keys <- c('hh_id', 'parent_unit_id', 'child_id', 'ecec_choice', 'ecec_hours_choice')
@@ -167,7 +182,12 @@ predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by
     cat('    care chain with the caregiver\'s work state set to', state, '\n')
     features_s <- ecec_features_at_state(child_features, state, income_pctile_by_state)
     pairs_s <- build_ecec_pairs(features_s)
-    chain_s <- predict_ecec_chain(stages, features_s, pairs_s, chunk_size = chunk_size)
+    marginal_matrices[[state]] <- predict_ecec_marginals_reusing(
+      stages, features_s, specs, known_features = if (!is.null(observed_marginals)) child_features,
+      known_marginals = observed_marginals
+    )
+    chain_s <- predict_ecec_chain(stages, features_s, pairs_s, chunk_size = chunk_size,
+                                  marginal_matrix = marginal_matrices[[state]])
 
     if (is.null(marginals)) {
       marginals <- data.table::copy(chain_s$marginals)
@@ -194,7 +214,8 @@ predict_ecec_chain_by_state <- function(stages, child_features, income_pctile_by
     rm(chain_s, pairs_s, features_s)
   }
 
-  list(marginals = marginals, joint = if (is.null(joint)) data.table::data.table() else joint)
+  list(marginal_matrices = marginal_matrices, marginals = marginals,
+       joint = if (is.null(joint)) data.table::data.table() else joint)
 }
 
 
@@ -287,7 +308,7 @@ attach_ecec_state_probabilities <- function(enrollment, enrollment_joint, by_sta
 
 
 ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_by_state,
-                                         states = ECEC_EMPLOYMENT_LEVELS) {
+                                         states = ECEC_EMPLOYMENT_LEVELS, adjusted_marginals = NULL) {
 
   #----------------------------------------------------------------------------
   # What the income adjustment does to the care probabilities of the
@@ -300,6 +321,12 @@ ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_b
   #   - child_features (df): build_ecec_features() output
   #   - income_pctile_by_state (df): ecec_state_income_pctiles() output
   #   - states (chr vec): work states
+  #   - adjusted_marginals (list): by state, the child marginals with the
+  #       income percentile adjusted, when the caller has them
+  #       (predict_ecec_chain_by_state()'s marginal_matrices); NULL = predict
+  #       them here. The marginals with the percentile left as observed are
+  #       predicted only for children whose percentile moves at the state; the
+  #       others' rows are the adjusted ones (same features)
   #
   # Returns: (df) one row per observed state x predicted state x care class:
   #   observed_state, state, ecec_choice, ecec_hours_choice, children
@@ -307,6 +334,9 @@ ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_b
   #   probabilities), mean_pctile_observed, mean_pctile_adjusted,
   #   share_pctile_moved (child-weighted)
   #----------------------------------------------------------------------------
+
+  xgb_threads <- hold_ecec_xgb_threads(stages)
+  on.exit(release_ecec_xgb_threads(xgb_threads), add = TRUE)
 
   specs <- get_ecec_imputation_specs()
   classes <- specs$classes
@@ -316,8 +346,9 @@ ecec_state_income_diagnostic <- function(stages, child_features, income_pctile_b
   for (state in states) {
     f_adj <- ecec_features_at_state(child_features, state, income_pctile_by_state)
     f_raw <- ecec_features_at_state(child_features, state, NULL)
-    m_adj <- predict_ecec_marginals(stages, f_adj, specs)
-    m_raw <- predict_ecec_marginals(stages, f_raw, specs)
+    m_adj <- adjusted_marginals[[state]]
+    if (is.null(m_adj)) m_adj <- predict_ecec_marginals(stages, f_adj, specs)
+    m_raw <- predict_ecec_marginals_reusing(stages, f_raw, specs, known_features = f_adj, known_marginals = m_adj)
     for (o in states) {
       r <- which(obs == o)
       if (length(r) == 0) next
