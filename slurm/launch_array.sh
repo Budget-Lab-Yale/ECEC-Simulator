@@ -23,7 +23,7 @@
 #   --expected-only     Skip the choice draws (expected outputs only; not with -b)
 #   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
-#   --price-solver      Equilibrium price solver: lbfgsb (default) or newton
+#   --price-solver      Equilibrium price solver: newton (default) or lbfgsb
 #   --year-cpus         CPUs per year job (default: 1). With more than one, each year job
 #                       evaluates the equilibrium solver's demand on that many worker
 #                       processes (same results up to floating-point rounding)

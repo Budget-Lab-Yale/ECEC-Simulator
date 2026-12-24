@@ -39,9 +39,11 @@ get_price_solver <- function() {
   #----------------------------------------------------------------------------
 
   solver <- get0('price_solver', envir = globalenv(), ifnotfound = NULL)
+  # Not set: code sourced outside main.R (unit tests, diagnostics). main.R
+  # and config.R always set it, to 'newton' unless --price-solver says otherwise
   if (is.null(solver)) return('lbfgsb')
   if (!solver %in% c('lbfgsb', 'newton')) {
-    stop('Unknown price solver \'', solver, '\'. Use --price-solver lbfgsb (default) or newton.')
+    stop('Unknown price solver \'', solver, '\'. Use --price-solver newton (default) or lbfgsb.')
   }
   solver
 }

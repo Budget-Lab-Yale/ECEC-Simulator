@@ -33,7 +33,7 @@ parse_args <- function() {
   expected_only           <- FALSE # If TRUE, skip the choice draws; outputs linear in choice probabilities only
   seed_offset             <- 0
   solver_workers          <- NULL  # Worker processes for the equilibrium solver (NULL = CPUs of the SLURM allocation)
-  price_solver            <- 'lbfgsb'  # Equilibrium price solver: 'lbfgsb' (default) or 'newton'
+  price_solver            <- 'newton'  # Equilibrium price solver: 'newton' (default) or 'lbfgsb'
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
   calib_data_only         <- FALSE # If TRUE, redesigned calibration saves its inner-loop data and stops
@@ -178,7 +178,7 @@ parse_args <- function() {
     } else if (arg == '--price-solver') {
       price_solver <- consume_arg('--price-solver')
       if (!price_solver %in% c('lbfgsb', 'newton')) {
-        stop('Error: --price-solver must be lbfgsb (default) or newton')
+        stop('Error: --price-solver must be newton (default) or lbfgsb')
       }
     } else if (arg == '--solver-workers') {
       solver_workers <- as.integer(consume_arg('--solver-workers'))
@@ -400,9 +400,10 @@ print_usage <- function() {
   cat('  --solver-workers <n>        Worker processes that evaluate demand for the equilibrium solver\n')
   cat('                              (default: the CPUs of the SLURM allocation; 1 = main process only).\n')
   cat('                              Results do not depend on it beyond floating-point rounding\n')
-  cat('  --price-solver <name>       Equilibrium price solver: lbfgsb (default) or newton (Newton steps\n')
-  cat('                              with Broyden updates on the three sector gaps; several times fewer\n')
-  cat('                              demand evaluations; prices agree with lbfgsb to about 1e-4 $/hour)\n')
+  cat('  --price-solver <name>       Equilibrium price solver: newton (default; Newton steps with\n')
+  cat('                              Broyden updates on the three sector gaps) or lbfgsb (the earlier\n')
+  cat('                              solver; several times more demand evaluations). Prices from the\n')
+  cat('                              two agree to about 1e-4 $/hour\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')
   cat('                              Different values produce different random draws for variance testing\n')
   cat('  --slurm-phase <phase>       SLURM job array phase: setup, year, or finalize\n')
@@ -738,7 +739,7 @@ save_run_metadata <- function() {
     n_draws_per_record       = exist_or_default('n_draws_per_record', 10),
     expected_only            = exist_or_default('expected_only', FALSE),
     seed_offset              = exist_or_default('seed_offset', 0),
-    price_solver             = exist_or_default('price_solver', 'lbfgsb'),
+    price_solver             = exist_or_default('price_solver', 'newton'),
     solver_workers           = if (exists('solver_workers') && !is.null(solver_workers)) solver_workers else 'default (CPUs of the SLURM allocation, else 1)',
     nsece_year               = exist_or_default('nsece_year', DEFAULT_NSECE_YEAR),
     acs_base_year            = paste(acs_base_year, '(ACS year paired with the NSECE year; model base year)'),

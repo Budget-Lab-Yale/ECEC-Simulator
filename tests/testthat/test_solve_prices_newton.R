@@ -71,7 +71,7 @@ test_that('Newton solver stays inside the bounds and reports failure', {
 
 
 
-test_that('price solver switch defaults to L-BFGS-B and rejects unknown names', {
+test_that('price solver switch is L-BFGS-B when unset (outside main.R) and rejects unknown names', {
   had <- exists('price_solver', envir = globalenv())
   old <- if (had) get('price_solver', envir = globalenv())
   on.exit(if (had) assign('price_solver', old, envir = globalenv()) else
