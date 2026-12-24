@@ -370,6 +370,17 @@ initialize_simulation <- function() {
     )
   }
 
+  # Base employment rates of the targeting groups, on the data year's
+  # weights: computed here, on the base tables before any aging, once per run
+  # (compute_base_employment_rates()). With --sim-sample below 100 they are
+  # the rates of the simulated sample, the population the targets are solved on
+  base_employment_rates <- NULL
+  if (!(exists('disable_employment_targeting') && isTRUE(disable_employment_targeting))) {
+    base_employment_rates <- compute_base_employment_rates(sim_base_hh$parent_units, sim_base_hh$children)
+    cat('  Base employment rates for targeting (data year ', acs_base_year, ', un-aged weights): ',
+        paste(sprintf('%s %.4f', names(base_employment_rates), base_employment_rates), collapse = ', '), '\n', sep = '')
+  }
+
   # Load price models and compute price_wedge cache
   price_models <- {
     list(price_qrf_models = price_qrf_models)
@@ -408,7 +419,7 @@ initialize_simulation <- function() {
     baseline_info            = baseline_info,
     counterfactual_infos     = counterfactual_infos,
     years_to_run             = baseline_info$years,
-    baseline_emp_rates_2019  = NULL,
+    base_employment_rates    = base_employment_rates,
     sim_base_hh              = sim_base_hh,
     base_supply_params       = base_supply_params,
     base_demand_params       = base_demand_params,

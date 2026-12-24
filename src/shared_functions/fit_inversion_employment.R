@@ -154,7 +154,7 @@ calib_inversion_family_table <- function(data, features) {
   #
   # Returns: (list) Z (df, families x features), y (int: 1 none, 2 pt, 3 ft),
   #   w (family weight W_f, the sum of the family's rows' w_emp: the weights
-  #   of compute_baseline_employment_rates()), group, hh, type, family (id as
+  #   of compute_base_employment_rates()), group, hh, type, family (id as
   #   calib_inversion_rows() builds it)
   #----------------------------------------------------------------------------
 

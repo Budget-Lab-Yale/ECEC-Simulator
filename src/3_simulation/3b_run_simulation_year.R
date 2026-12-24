@@ -127,24 +127,21 @@ run_simulation_year <- function(sim_ctx, year) {
 
   target_emp_rates <- NULL
   if (employment_targeting_enabled) {
-    # Targets are group-specific primary-caregiver employment rates:
-    #   target_g(year) = emp_rate_g(2019) * overall_emp_growth(year vs 2019)
-    # Note: RF probabilities (p_employment.pt, p_employment.ft) are from 2019
-    # calibration and don't change by simulation year, so we can compute baseline
-    # rates from any year's parent_units data.
+    # Group targets: the data year's base rate of each group (computed once,
+    # on un-aged weights, in initialize_simulation()) times the projected
+    # growth of the group's employment rate from the data year to this year
     demand_base_year <- as.integer(sim_ctx$base_demand_params$calibration_year %||% 2019)
-
-    if (is.null(sim_ctx$baseline_emp_rates_2019)) {
-      sim_ctx$baseline_emp_rates_2019 <- compute_baseline_employment_rates(parent_units_list)
+    if (is.null(sim_ctx$base_employment_rates)) {
+      stop('Employment targeting is on but the simulation context holds no base employment rates. ',
+           'initialize_simulation() computes them; rerun from the start.')
     }
 
-    growth_factor <- get_employment_rate_growth_factor(
-      macro_projections = sim_ctx$macro_projections,
-      base_year = demand_base_year,
-      target_year = year
+    target_emp_rates <- get_employment_targets(
+      base_employment_rates = sim_ctx$base_employment_rates,
+      macro_projections     = sim_ctx$macro_projections,
+      base_year             = demand_base_year,
+      year                  = year
     )
-
-    target_emp_rates <- pmin(sim_ctx$baseline_emp_rates_2019 * growth_factor, 0.999999)
 
     cat('  Employment targeting:\n')
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
@@ -177,7 +174,8 @@ run_simulation_year <- function(sim_ctx, year) {
       n_draws_per_record    = n_draws_per_record,
       wage_growth_factor_2019 = wage_growth_factor_2019,
       wage_growth_factor_2026 = wage_growth_factor_2026,
-      policies                = load_scenario_policies(baseline_info, credit_params)
+      policies                = load_scenario_policies(baseline_info, credit_params),
+      target_employment_rates = target_emp_rates
     )
 
     # Port the source run's baseline outputs (record-level parent units,
@@ -777,74 +775,3 @@ age_spm_parent_earnings <- function(spm_parent_earnings, macro_projections, targ
   spm_parent_earnings %>%
     mutate(baseline_earnings = baseline_earnings * hourly_wage_growth)
 }
-
-
-
-compute_baseline_employment_rates <- function(parent_units_list) {
-
-  #----------------------------------------------------------------------------
-  # Compute weighted baseline employment rates by demographic group from
-  # random forest employment probabilities. Groups are sex x age bin
-  # combinations (e.g., F_u25, M_35_45).
-  #
-  # Params:
-  #   - parent_units_list (list): named list of parent unit dataframes by type
-  #
-  # Returns: (num vec) named numeric vector of employment rates per
-  #   sex x age bin group, with zeros for missing groups
-  #----------------------------------------------------------------------------
-
-
-  # Combine all parent units
-  all_pu <- bind_rows(lapply(names(parent_units_list), function(nm) {
-    df <- parent_units_list[[nm]]
-    if (is.null(df) || nrow(df) == 0) return(NULL)
-    df %>%
-      select(pc_group, per_weight1, per_weight2, primary_caregiver, p_employment.pt, p_employment.ft, any_of('per_weight_pc')) %>%
-      mutate(pu_type = nm)
-  }))
-
-  if (is.null(all_pu) || nrow(all_pu) == 0) {
-    warning('compute_baseline_employment_rates: no parent units found')
-    return(setNames(rep(0, length(EMPLOYMENT_TARGETING_GROUPS)), EMPLOYMENT_TARGETING_GROUPS))
-  }
-
-  # Compute employment probability = pt + ft for each unit
-  # Use primary caregiver weight (per_weight1 if PC is parent 1, per_weight2 if PC is parent 2)
-  all_pu <- all_pu %>%
-    mutate(emp_prob = replace_na(p_employment.pt, 0) + replace_na(p_employment.ft, 0))
-
-  if ('per_weight_pc' %in% names(all_pu)) {
-    all_pu <- all_pu %>%
-      mutate(weight = if_else(
-        !is.na(per_weight_pc),
-        replace_na(per_weight_pc, 0),
-        if_else(primary_caregiver == 1, replace_na(per_weight1, 0), replace_na(per_weight2, 0))
-      ))
-  } else {
-    all_pu <- all_pu %>%
-      mutate(weight = if_else(primary_caregiver == 1, replace_na(per_weight1, 0), replace_na(per_weight2, 0)))
-  }
-
-  # Compute weighted employment rate by group
-  rates <- all_pu %>%
-    group_by(pc_group) %>%
-    summarise(
-      emp_rate = sum(emp_prob * weight) / sum(weight),
-      .groups = 'drop'
-    )
-
-  # Convert to named vector with all groups (missing groups get 0)
-  result <- setNames(rep(0, length(EMPLOYMENT_TARGETING_GROUPS)), EMPLOYMENT_TARGETING_GROUPS)
-  for (i in seq_len(nrow(rates))) {
-    g <- rates$pc_group[i]
-    if (g %in% EMPLOYMENT_TARGETING_GROUPS) {
-      result[g] <- rates$emp_rate[i]
-    }
-  }
-
-  return(result)
-}
-
-
-

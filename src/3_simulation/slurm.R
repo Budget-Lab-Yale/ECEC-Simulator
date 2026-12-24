@@ -76,32 +76,6 @@ slurm_setup_simulation <- function(scratch_dir) {
 
   sim_ctx <- initialize_simulation()
 
-  # Base employment rates of the targeting groups. A single-process run
-  # computes them once, on the parent units of its first simulated year, and
-  # uses them for every year (3b). Year jobs used to compute them on their own
-  # year's parent units, whose aged weights give other group rates, so every
-  # year after the first aimed at employment targets the single-process run
-  # does not have. Computed here once, the same way, and handed to all year jobs.
-  baseline_emp_rates_first_year <- NULL
-  if (!(exists('disable_employment_targeting') && isTRUE(disable_employment_targeting))) {
-    cat('  Base employment rates for targeting: from the first simulated year (',
-        sim_ctx$years_to_run[1], '), as in a single-process run\n', sep = '')
-    first_year_context <- prepare_year_context(
-      sim_base_hh        = sim_ctx$sim_base_hh,
-      macro_projections  = sim_ctx$macro_projections,
-      base_supply_params = sim_ctx$base_supply_params,
-      base_demand_params = sim_ctx$base_demand_params,
-      cached_price_wedge = sim_ctx$cached_price_wedge,
-      year               = sim_ctx$years_to_run[1],
-      aging_base_year    = acs_base_year,
-      seed_offset        = seed_offset,
-      tax_shell_id       = sim_ctx$tax_shell_id
-    )
-    baseline_emp_rates_first_year <- compute_baseline_employment_rates(first_year_context$parent_units_list)
-    rm(first_year_context)
-    gc()
-  }
-
   # Build immutable context for year workers
   parallel_ctx <- list(
     baseline_id          = sim_ctx$baseline_id,
@@ -123,7 +97,7 @@ slurm_setup_simulation <- function(scratch_dir) {
     sim_sample           = sim_sample,
     fiscal_npv           = if (exists('fiscal_npv')) fiscal_npv else FALSE,
     disable_employment_targeting = exists('disable_employment_targeting') && isTRUE(disable_employment_targeting),
-    baseline_emp_rates_first_year = baseline_emp_rates_first_year,
+    base_employment_rates = sim_ctx$base_employment_rates,
     baseline_interface   = if (exists('baseline_interface')) baseline_interface else NULL
   )
 
@@ -339,6 +313,18 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   # B4: Free yc after extracting all fields
   rm(yc)
 
+  # Base employment rates of the targeting groups (data year, un-aged
+  # weights): computed once by initialize_simulation() in the setup phase and
+  # stored in the handoff, so every year job and a single-process run use the
+  # same vector. A handoff written before they were stored has none: they are
+  # then computed here from the handoff's base tables, which are the same
+  # un-aged tables, so the result is the same
+  base_employment_rates <- ctx$base_employment_rates
+  if (is.null(base_employment_rates) && !isTRUE(ctx$disable_employment_targeting)) {
+    cat('  Employment targeting: the handoff holds no base employment rates; computing them from its base tables\n')
+    base_employment_rates <- compute_base_employment_rates(ctx$sim_base_hh$parent_units, ctx$sim_base_hh$children)
+  }
+
   # B1: Free sim_base_hh after prepare_year_context (~10-12GB)
   # Only pu_spm_xwalk is needed later (for poverty impact)
   pu_spm_xwalk <- ctx$sim_base_hh$pu_spm_xwalk
@@ -353,24 +339,14 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
 
   target_emp_rates <- NULL
   if (employment_targeting_enabled) {
-    # Base rates of the first simulated year, computed once by the setup
-    # phase (the rates a single-process run uses in every year). A handoff
-    # file written before the setup phase stored them has none: this year's
-    # own parent units are used then, as before
-    baseline_emp_rates_2019 <- ctx$baseline_emp_rates_first_year
-    if (is.null(baseline_emp_rates_2019)) {
-      cat('  Employment targeting: base rates from this year\'s parent units (the setup phase stored none)\n')
-      baseline_emp_rates_2019 <- compute_baseline_employment_rates(parent_units_list)
-    }
     demand_base_year <- as.integer(demand_params$calibration_year %||% 2019)
 
-    growth_factor <- get_employment_rate_growth_factor(
-      macro_projections = ctx$macro_projections,
-      base_year = demand_base_year,
-      target_year = year
+    target_emp_rates <- get_employment_targets(
+      base_employment_rates = base_employment_rates,
+      macro_projections     = ctx$macro_projections,
+      base_year             = demand_base_year,
+      year                  = year
     )
-
-    target_emp_rates <- pmin(baseline_emp_rates_2019 * growth_factor, 0.999999)
 
     cat('  Employment targeting:\n')
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
@@ -396,7 +372,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       n_draws_per_record    = ctx$n_draws_per_record,
       wage_growth_factor_2019 = wage_growth_factor_2019,
       wage_growth_factor_2026 = wage_growth_factor_2026,
-      policies                = load_scenario_policies(baseline_info, credit_params)
+      policies                = load_scenario_policies(baseline_info, credit_params),
+      target_employment_rates = target_emp_rates
     )
 
     # Port the source run's baseline outputs (record-level parent units,

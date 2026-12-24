@@ -266,7 +266,8 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
                                       n_draws_per_record,
                                       wage_growth_factor_2019 = 1.0,
                                       wage_growth_factor_2026 = 1.0,
-                                      policies) {
+                                      policies,
+                                      target_employment_rates = NULL) {
 
   #----------------------------------------------------------------------------
   # Loads one year of converged baseline results from a prior run, returning
@@ -287,6 +288,9 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
   #   - wage_growth_factor_2019 (dbl): Nominal hourly wage growth factor 2019 -> year
   #   - wage_growth_factor_2026 (dbl): Nominal hourly wage growth factor 2019 -> 2026
   #   - policies (list): Baseline's policies (load_scenario_policies())
+  #   - target_employment_rates (num vec or NULL): this run's employment
+  #       targets for the year, by group. The reused baseline must have been
+  #       solved for the same targets (NULL: employment targeting is off)
   #
   # Returns: (list) Synthetic baseline result with $converged, $prices, $w,
   #   $employment_shifts, $parent_units, $supply_subsidy
@@ -446,6 +450,26 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
     if (length(missing_groups) > 0) {
       stop('Baseline interface employment targeting file is missing groups: ',
            paste(missing_groups, collapse = ', '), '\n  File: ', targeting_path)
+    }
+
+    # The reused baseline was solved for the employment targets it recorded.
+    # This run's counterfactuals are compared with it, so they must share the
+    # targets: a baseline made under another definition of the base rates
+    # (before Dec 24, 2026 they were computed on the first simulated year's
+    # aged weights, or on each year's by SLURM year jobs) cannot be reused
+    if (!is.null(target_employment_rates)) {
+      recorded <- setNames(targeting_df$target_rate, targeting_df$group)[EMPLOYMENT_TARGETING_GROUPS]
+      current  <- target_employment_rates[EMPLOYMENT_TARGETING_GROUPS]
+      target_gap <- abs(recorded - current)
+      if (anyNA(target_gap) || max(target_gap) > 1e-9) {
+        worst <- EMPLOYMENT_TARGETING_GROUPS[which.max(replace(target_gap, is.na(target_gap), Inf))]
+        stop('Employment targets differ from baseline interface ', baseline_interface, ' in ', year, ':\n',
+             '  group ', worst, ': baseline solved for ', format(recorded[[worst]], digits = 10),
+             ', this run targets ', format(current[[worst]], digits = 10), '\n',
+             '  The baseline was made with other base employment rates (runs made before the base rates\n',
+             '  were taken from the data year\'s weights, or another sample). It cannot be reused:\n',
+             '  rerun the baseline (a run without -b) and reuse that run.')
+      }
     }
   }
 
