@@ -1,55 +1,24 @@
-# Demand calibration redesign: design memo
+# Demand calibration by inversion: method memo
 
-*Revised Dec 17, 2026 on branch `v2-dev-rf-calib-revisions` (worktree `ECEC-Simulator-v2-rf`; the merge of `rf_calib_revisions` into the colleagues' `v2-dev`). Production data year: **2024** (NSECE 2024 + ACS 2024); 2019 is run for comparison only. First written Dec 16, 2026 on `rf_calib_revisions`. This memo describes the design to be implemented and does not describe existing behavior unless it says so. Implementation will be done on this branch, in stages, with a check-in after the inner loop works on the 2024 calibration data (§6). Line references are to this worktree at `c44567a` unless marked otherwise. Items marked **[verify]** are details that are not yet settled or could not be confirmed from the code.*
+*Dec 24, 2026. Describes the code at the head of `v2-dev-rf-calib-revisions` (db960e6) and, for employment targeting (§4.6), commit fdbb46e on `integration-inversion`. Production data year: 2024 (NSECE 2024 + ACS 2024). It replaces the Dec 17 design memo for the "redesign" (preference terms fitted by machine learning inside the calibration). That version is in git: `git show 198af46:docs/calibration_redesign_memo.md`. The redesign code is still in the repository and its file headers cite that version's Part 3 and §5.2. Part, §2.5, §2.7 and §4.4 numbers are kept so that the other code references still land.*
 
----
+*Every figure below names its source. "Full-sample report" is `hre2/v2dev_review/inversion_full_sample.md`; the other reports are listed in Part 9. Figures marked "(saved fit)" were read from `estimation/data/calibration_inversion_2024.rds` and `estimation/demand_params_2024.yaml` of calibration `v2verify/2024/202612231345`.*
 
-## Changes from the Dec 16 version
+**Status of the method in the code.** The inversion calibration is the method the project has settled on, but it is not the code's default: `--calib-method` defaults to `redesign` (`src/misc/config.R`, `src/main.R`) and must be set to `inversion` in both the processing run and the calibration run.
 
-The Dec 16 version was written against `rf_calib_revisions`. The design (nested logit, soft-label care fit, ML employment fit, constants contraction, Cardell shocks, three-target outer loop) is unchanged. What changed, and why:
-
-1. **Code base and data year.** Now built on v2-dev (tax shells, MAGI budgets, caregiver units, configurable survey year). Production is 2024. All line references were updated to the current code (2a, 3b, 3c, 3d, `prepare_parent_units.R`, `compute_policy_components.R`, 1b, `constants.R`).
-2. **Budget notation (§2.1, §2.2).** $Y$ is v2-dev's MAGI-based income after taxes and credits (except the CDCTC) plus transfers; $C$ is gross cost net of subsidy **and CDCTC**. Because the CDCTC can crowd out the CTC, $Y$ can vary across care choices within a nest, so income is now indexed $Y_{p,e,\mathbf c}$ and the budget is written $NI_{p,e,\mathbf c}$. $V$ is built from `compute_policy_components()` only.
-3. **Per-child out-of-pocket cost (new §2.7).** Subsidy and CDCTC are computed per pair, not per child. A single rule attributes them to children by expense share. It is used by the 3+ child budget term $B_{p,e}$ (§2.5) and by target (a) (§5.1).
-4. **Caregiver units (new §2.8).** Children with no parent in the household (v2-dev's `caregiver_unit`): employment pinned at the observed nest; care from a constants-only fit to the NSECE no-parent labels; out of the employment fit, employment exactness and targets (b), (c); included in target (a).
-5. **Weights (§2.6).** Three weights, stated explicitly: existing $W/\binom m2$ for family-level quantities on pair rows (unchanged), a new pair weight $W/(m-1)$ for child-additive items and the care fit, and $W$ per real family for the employment fit. Employment exactness uses the same weight concept as 3b's `compute_baseline_employment_rates()`, so base-year targeting shifts are zero.
-6. **Employment targeting (§3 Step 4, §4.6).** The projection-year shift moves from $V$ onto $\alpha^E$: one scalar per targeting group on both working nests, applied once per real family. Caregiver units are excluded.
-7. **Pre-existing 3d bugs for 3+ child families (§2.6).** Child-additive fiscal items counted at $2/m$ and poverty summing family deltas $\binom m2$ times are fixed inside the redesign.
-8. **Shocks (§4.3, §4.4).** Implemented on v2-dev's column-streamed draw loop in 3c. At $\lambda=1$ it must reproduce today's draws for 1- and 2-child families (regression test).
-9. **Targets (§5.1).** (a) perturbs parents' out-of-pocket cost of High- and Low-Priced Center-Based only, by the expense-share rule; (b) perturbs $C$ (net of subsidy and CDCTC), as v2-dev's helper does; (c) unchanged. All perturbations are built from `compute_policy_components()` outputs.
-10. **Reference point and testing (§5.2, Part 6).** Reference $(\beta,\rho)$ comes from v2-dev's own (old-method) calibration on the 2024 shell interface. A 1% calibration sample cannot run against the tax shells, so the inner loop is developed on subsampled calibration data and the smoke test uses `-A <shell interface> --sim-sample 1`. Comparisons are against v2-dev's own calibration on the same interface.
-11. **Known limitation (§2.1, Part 9).** Units whose income does not change with employment in the tax shells are left as is for now.
-12. **Updated definitions behind the features (§2.3).** NSECE part-time line, same-sex caregiver rule, mid-rank income percentiles.
-13. **Files to touch (Part 8)** extended to cover v2-dev's structure.
+**Status of the targets.** The target for (a) (center-care own-price elasticity) is **not decided**. Five values, -1.0 to -1.4, have been calibrated and simulated (§5.4). The code default (`DEFAULT_CARE_ELASTICITY_TARGET <- -1.0`) and the -1.0 used in current test runs are placeholders, not a decision. The targets for (b) (care-cost elasticity of employment), -0.15, and (c) (income-effect elasticity), -0.05, are decided.
 
 ---
 
-## Part 1. What is being replaced and why
+## Part 1. Summary
 
-### 1.1 The current calibration (v2-dev 2a)
+The demand model is a nested logit over the primary caregiver's work state (the nests) and each child's care option. Utility is a preference term plus a money term, $\beta\,u_\rho(\text{net income})$.
 
-`src/2_calibration/2a_calibration.R` fits a **flat multinomial logit** over the full choice set. Each choice is one employment state of the primary caregiver plus a care option for each child: 39 choices for one-child units and 507 for two-child units, where 13 care options per child × 3 employment states gives $13 \times 3$ and $13^2 \times 3$. (v2-dev's own code had 45/675; the merge brought in the 13-option catalog with merged Home-Based.) The steps are:
-
-1. **Budgets.** For each parent unit type, `build_calibration_type_data()` (2a:222) builds the budget with a local `budget()` (2a:255–270): `apply_tax_policies()` then `compute_policy_components()`, which returns `Y_matrix`, `C_matrix` and `net_income_matrix` for every choice. A wage-perturbed budget uses the tax shells' `pt_101` / `ft_101` states (`raise_wages()`, 2a:201). Units come from `prepare_parent_units()` (called at 2a:1641), which also performs the pseudofamily split.
-2. **Probabilities.** For each parent unit (pseudofamily, if the unit has 3+ under-5 children), build a probability vector over all choices (2a:272–330):
-   $$\hat p_{f,(e,c)} = \hat\pi_f(e)\,\hat p_f(c \mid e),$$
-   where $\hat\pi_f(e)$ is an imputed employment probability (v2-dev 1b's employment random forest, `p_employment.<e>`) and $\hat p_f(c\mid e)$ is the imputed care probability **at every employment state $e$** (`p_enrollment.<e>`, `p_joint.<e>`), including states the caregiver was not observed in.
-3. **Inversion.** For candidate $(\beta,\rho)$, compute $V_{f,j} = \beta\,u_\rho(NI_{f,j})$ and **invert family by family** (`compute_alpha_matrix()`, 2a:401):
-   $$\alpha_{f,j} = \log \hat p_{f,j} - V_{f,j}, \qquad \text{normalized so } \alpha_{f,1}=0.$$
-   By construction, $\mathrm{softmax}(\alpha_f + V_f) = \hat p_f$ exactly, for every family.
-4. **Targets.** Choose $(\beta,\rho)$ by grid search (2a:892–893) plus Nelder–Mead (objective at 2a:840) to hit two elasticities: default care-cost participation elasticity $-0.15$ (`part_cost`) and hours-income elasticity $-0.05$ (`hours_income`); `calib_targets`, 2a:1684–1730. The elasticity helpers are `compute_pooled_elasticity()` (2a:663) and `compute_pooled_{cost,wage,paid_care,income}_elasticity_crra()` (2a:711–835). The by-AGI-quintile reporting block is at 2a:1013–1262. Elasticity weights are $(\texttt{per\_weight1}+\texttt{per\_weight2})/2$, with caregiver units at weight 0 (2a:482–489).
-5. **Outputs.** `alpha_<type>_<year>.rds` (2a:1351) and `demand_params_<year>.yaml` with a `tax_shells` stamp (2a:1359–1370).
-6. **Simulation.** `match_alpha_to_parent_units()` (3c:311) matches alphas by keys; `compute_base_utility_matrix()` (3c:367) builds $V$ from the same `compute_policy_components()`; `probs_from_base_utility()` (3c:434) adds the group employment shift to $V$ in the working columns and calls `compute_probs_from_alpha()`. At the equilibrium the type's log-probabilities are stored (`V_log`, 3c:1518–1538). Each pseudofamily row then gets iid standard Gumbel shocks over all 39/507 options, streamed column by column with a running argmax (3c:1762–1821), seeded by `year_seed + i` per type and reused across the scenarios of a year.
-
-### 1.2 Why it has to change
-
-- **Every source of variation not in $V$ goes into a family-specific intercept.** Each family gets its own $\alpha_f$ with no smoothing across families. Families whose imputed probability is near one stay near one under any policy, because a logit's response is $\partial P/\partial V = P(1-P)$.
-- **It needs inputs that the merged branch no longer produces.** After merging our 1b, ACS processing imputes care given **observed** employment only. The employment random forest and the counterfactual-employment care columns (`p_enrollment.<e>`, `p_joint.<e>`) are removed because of selection on unobservables; `p_employment.<e>` is now the observed-state 0/1 indicator. v2-dev's own 1b still produces these inputs, so v2-dev's 2a runs there, but on this branch `run_calibration()` stops with an explicit error (2a:1505–1521). No side path keeping v2-dev's employment RF was adopted (merge plan, decision 11), so this branch cannot calibrate until the redesign is built.
-- **It treats imputed probabilities as structural.** They are smoothed predictions from an NSECE model, not each family's true choice probabilities.
-
-### 1.3 The new approach in one paragraph
-
-The imputed ACS care probabilities $\hat p$ are treated as **smoothed choice data** (soft labels). The care preference functions $\alpha^C$ are fit by **maximum likelihood** across families. They are functions of observed child and family characteristics, so they are shared by all families with the same characteristics, and they use no family-specific intercepts. The model is a **nested logit** with nests equal to the caregiver's employment state. Employment preferences $\alpha^E$ are fit by ML on **observed** employment, which is real 0/1 data. An outer loop sets $(\beta,\rho,\lambda)$ to match three elasticities. The simulation uses an exact GEV shock construction (Cardell) that keeps shocks persistent across scenarios. Caregiver units get a pinned nest and a constants-only care model (§2.8).
+1. **Care preference terms** are solved family by family, in closed form, so that the model reproduces the imputation chain's care probabilities for that family in each of the three work states. In the observed state these are the chain's ordinary output; in the two other states the chain is predicted again with the caregiver's work status switched and household income moved by her earnings change (Part 3.1).
+2. **Employment preference terms** are the log odds of an employment model fit once, before the parameter search, without the money term: boosted trees on 16 features, held-out predictions, one scale, and constants that make employment shares exact in 8 targeting groups and 5 income quintiles (Part 3.2).
+3. Each family's baseline money term is absorbed into its preference terms, so the baseline reproduces those care and employment probabilities for any $(\beta,\rho,\lambda)$ (Part 3.3). Nothing is refit when the parameters change.
+4. **$(\beta,\rho,\lambda)$** are then chosen to match three elasticities (Part 5).
+5. The calibration exports each family's terms; the simulation adds the money term at simulated prices and policies (Part 4).
 
 ---
 
@@ -60,447 +29,391 @@ The imputed ACS care probabilities $\hat p$ are treated as **smoothed choice dat
 | Symbol | Meaning |
 |---|---|
 | $f$ | a real family (ACS parent unit) |
-| $W_f$ | family weight of $f$: the primary caregiver's person weight. On pair rows it is carried as `per_weight_pc` $=W_f/K_f$, so $\sum_{p\in f}$ `per_weight_pc` $=W_f$ (§2.6) |
-| $m_f$ | number of under-5 children in $f$ |
-| $p$ | a pseudofamily (an unordered pair of $f$'s under-5 children); for $m_f\le 2$ the family is its own single pseudofamily |
-| $K_f = \binom{m_f}{2}$ | number of pseudofamilies of $f$ (1 if $m_f \le 2$) |
-| $e \in \mathcal E = \{\text{none},\text{pt},\text{ft}\}$ | primary caregiver's employment state; also the nest index |
-| $e^{\text{obs}}_f$ | observed (ACS at-work) employment state of $f$'s caregiver (`employment_observed`) |
-| $c \in \mathcal C$ | one child's care option: one of 13 (type × hours) classes, e.g. High-Priced Center-Based ft; Parent Only has no hours |
-| $t(c) \in \mathcal T$ | the care *type* of option $c$ (7 types including Parent Only) |
-| $\mathcal C^{\text{ctr}}\subset\mathcal C$ | the High- and Low-Priced Center-Based options (4 options) |
-| $\mathbf c = (c_1,c_2)$ | the care options of the two children of a pseudofamily (169 cells); for only children, $\mathbf c = c_1$ |
-| $X_{i}$ | care-preference features of child $i$ (§2.3) |
-| $Z_f$ | employment-preference features of family $f$ (§2.3) |
-| $Y_{p,e,\mathbf c}$ | income before care costs: `compute_policy_components()$Y_matrix` $=$ MAGI at $e$ $-$ taxes $+$ transfers, where taxes are federal income tax after all credits except the CDCTC (so net of EITC and CTC), plus payroll tax and any `policy_tax` adjustment (`compute_policy_components.R:104`). Earnings at unobserved $e$ come from v2-dev's counterfactual hours and weeks forests and are taxed in the tax shells. $Y$ depends on $\mathbf c$ only where the nonrefundable CDCTC crowds out the CTC; otherwise it is constant within a nest |
-| $C_{p,e,\mathbf c}$ | out-of-pocket care cost of pseudofamily $p$'s two children: `C_matrix` $=$ gross cost (price × price wedge × hours, plus Other Paid) $-$ demand subsidy $-$ CDCTC (`compute_policy_components.R:105`). The CDCTC is computed per tax return on the pair's expenses (§2.7) |
-| $NI_{p,e,\mathbf c}$ | $Y_{p,e,\mathbf c}-C_{p,e,\mathbf c}$ (`net_income_matrix`) |
-| $B_{p,e}$ | expected out-of-pocket cost of $f$'s *other* $m_f-2$ under-5 children in nest $e$ (0 if $m_f \le 2$; §2.5) |
-| $\pi^{\text{cpi}}$ | CPI factor from the ACS base year to the simulation year (`cpi_factor_2019`, a legacy name; it is computed from `acs_base_year`, `prepare_year_context.R:73`). It is 1 in calibration |
-| $u_\rho(x)$ | CRRA utility, $x^{1-\rho}/(1-\rho)$, with $x$ floored at 1 (`crra_utility()`, 2a:31 and 3c:271) |
-| $\beta$ | marginal-utility scale on net income |
-| $\rho$ | CRRA curvature |
-| $\lambda \in (0,1]$ | nest (dissimilarity) parameter, one value for all families |
-| $\hat p_i(c)$, $\hat p_p(\mathbf c)$ | imputed child marginal and pair joint care probabilities at the observed employment state (merged 1b output: `p_enrollment`, `p_joint`) |
+| $m_f$ | number of children under 5 in $f$ |
+| $p$ | a row of the calibration and simulation data: the family itself if $m_f\le2$, otherwise one unordered pair of its children ("pair row"). $K_f=\binom{m_f}{2}$ pair rows if $m_f\ge3$, else 1 |
+| $e\in\{\text{none},\text{pt},\text{ft}\}$ | work state of the primary caregiver, and the nest. $e^{\text{obs}}_f$ is the observed one (`employment_observed`) |
+| $c$ | one child's care option, one of 13: Parent Only, or part time / full time in High-Priced Center-Based, Low-Priced Center-Based, Unpaid Center-Based, Home-Based, Other Paid, Other Unpaid (`CHILD_CARE_CHOICES`) |
+| $\mathbf c$ | the care options of the row's children: $c$ for one child (13 cells per state, 39 choices), $(c_1,c_2)$ for two (169 cells per state, 507 choices) |
+| $Y_{p,e,\mathbf c}$ | income before care costs: MAGI in state $e$ less taxes (after all credits except the child care credit, CDCTC) plus transfers (`compute_policy_components()$Y_matrix`). Earnings in unobserved states are imputed in processing (hourly earnings times predicted hours and weeks); taxes in every state come from the tax shells |
+| $C_{p,e,\mathbf c}$ | out-of-pocket care cost of the row's children: gross cost (sector price × the family's price wedge × annual hours, plus Other Paid) less demand subsidy less CDCTC (`C_matrix`) |
+| $NI_{p,e,\mathbf c}$ | $Y-C$ (`net_income_matrix`) |
+| $B_{p,e}$ | for pair rows, the expected out-of-pocket cost of the family's other $m_f-2$ children in state $e$ (§2.5); 0 otherwise |
+| $\pi$ | CPI factor from the ACS base year to the simulated year; 1 in calibration |
+| $u_\rho(x)$ | $x^{1-\rho}/(1-\rho)$ with $x$ floored at 1 (`calib_crra_V()`, `compute_V_crra()`) |
+| $\beta,\rho,\lambda$ | utility scale of money; curvature; nest (dissimilarity) parameter, $0<\lambda\le1$, one value for all families |
+| $q_p(\mathbf c\mid e)$ | the row's care probabilities with the caregiver in state $e$, from the imputation chain (Part 3.1) |
+| $P^0_f(e)$ | the family's baseline employment probabilities from the employment model (Part 3.2) |
+| $W_f$ | family weight: the primary caregiver's person weight |
 
-For an only child the subscript $p$ is the family $f$ and $\mathbf c=c$, so the budget terms are $Y_{f,e,c}$, $C_{f,e,c}$, $NI_{f,e,c}$.
+### 2.2 Utility and choice probabilities
 
-**Known limitation: units whose income does not change with employment.** In the tax shells, a caregiver who is a dependent on another return (e.g. a young mother claimed by her parent, so $Y$ is the claimant's whole return) or a non-filer has the same MAGI in every work state. In 2019 this was 5,492 of 123,443 units (4.4% unweighted). For them $V$ carries no income return to work, so all of their employment variation goes to $\alpha^E$, and they contribute no $V$-driven response to targets (b) and (c). They are left as they are for now (to be discussed with John Ricco). The inner loop reports their weighted share in 2024 [verify: 2024 count and weighted share not yet computed].
-
-### 2.2 Utility
-
-For a pseudofamily $p$ with two children $i_1, i_2$, choosing employment $e$ and care cells $\mathbf c=(c_1,c_2)$:
+For row $p$ of family $f$, work state $e$ and care cells $\mathbf c$:
 $$
-U_{p,e,\mathbf c} \;=\; \alpha^E_e(Z_f) \;+\; \underbrace{\alpha^C_{e,c_1}(X_{i_1}) + \alpha^C_{e,c_2}(X_{i_2}) + \kappa_e(c_1,c_2) + V_{p,e,\mathbf c}}_{\equiv\, w_{p,e,\mathbf c}} \;+\; \varepsilon_{p,e,\mathbf c},
+U_{p,e,\mathbf c} = a_f(e) + w_{p,e,\mathbf c} + \varepsilon_{p,e,\mathbf c},\qquad
+w_{p,e,\mathbf c} = \alpha^C_p(e,\mathbf c) + V_{p,e,\mathbf c},\qquad
+V_{p,e,\mathbf c} = \beta\,u_\rho\!\left(\frac{NI_{p,e,\mathbf c}-B_{p,e}}{\pi}\right).
 $$
+- $\alpha^C_p(e,\mathbf c)$ is the row's care preference term for cell $\mathbf c$ in state $e$ (exported as `care_alpha`). For two children it is one number per pair of options, so it also carries any tendency of siblings to share an arrangement; there is no separate sibling term.
+- $a_f(e)$ is the family's employment preference term (exported as `a_emp`), with $a_f(\text{none})=0$.
+- $\varepsilon$ are nested-logit (GEV) shocks with nests $e$ and parameter $\lambda$ (§4.3).
+
+With the inclusive value $I_{p,e}=\log\sum_{\mathbf c}\exp(w_{p,e,\mathbf c}/\lambda)$,
 $$
-V_{p,e,\mathbf c} = \beta\, u_\rho\!\left(\frac{NI_{p,e,\mathbf c} - B_{p,e}}{\pi^{\text{cpi}}}\right) = \beta\, u_\rho\!\left(\frac{Y_{p,e,\mathbf c} - C_{p,e,\mathbf c} - B_{p,e}}{\pi^{\text{cpi}}}\right).
+P_p(\mathbf c\mid e)=\exp\!\left(w_{p,e,\mathbf c}/\lambda-I_{p,e}\right),\qquad
+P_f(e)=\frac{\exp\!\left(a_f(e)+\lambda I_{f,e}\right)}{\sum_{e'}\exp\!\left(a_f(e')+\lambda I_{f,e'}\right)},
 $$
-For an only child, drop the second-child term, $\kappa$ and $B$: $w_{f,e,c} = \alpha^C_{e,c}(X_i) + \beta u_\rho(NI_{f,e,c}/\pi^{\text{cpi}})$.
+where $I_{f,e}=I_{p,e}$ if $m_f\le2$ (§2.5 otherwise). Shocks within a nest have correlation $1-\lambda^2$; $\lambda=1$ is a flat logit. Code: `compute_nested_probs()`, used by calibration and simulation.
 
-- $NI$ is taken from `compute_policy_components()` (2a's `budget()`; 3c's `compute_base_utility_matrix()`). The redesign does no budget arithmetic of its own: every perturbation and the $B$ term are defined as operations on that function's outputs (§2.7, §5.1).
-- $B_{p,e}$ enters $V$ only. It is not part of $C$, so the accounting budgets in 3d (`mech_pc_list`, `baseline_pc_list`) do not change.
-- $\alpha^E_e(Z_f)$: employment preference (the utility of nest $e$ that does not depend on care). Normalization: $\alpha^E_{\text{none}} \equiv 0$.
-- $\alpha^C_{e,c}(X)$: care preference for option $c$ of a child with features $X$ when the caregiver is in state $e$. **The same function applies to only children and to each sibling of a pair** (symmetric: no "older/younger" roles). Normalization: $\alpha^C_{e,\text{Parent Only}} \equiv 0$ for every $e$.
-- $\kappa_e(c_1,c_2)$: sibling concordance, **constants only**:
-  $$\kappa_e(c_1,c_2) = \sum_{t\in\mathcal T} \theta_{e,t}\,\mathbf 1[t(c_1)=t(c_2)=t] \;+\; \phi_e\,\mathbf 1[c_1=c_2].$$
-  $\theta_{e,t}$ is the bonus for both children having the same type $t$, and $\phi_e$ is the extra bonus for also having the same hours. That gives $3\times(7+1)=24$ parameters.
-- Income enters **only** through $V$. Neither $\alpha^C$ nor $\alpha^E$ uses income as a feature.
-- $\varepsilon$: GEV nested-logit shocks with nests $\mathcal E$ and dissimilarity $\lambda$ (Part 4).
+### 2.3 Work states and data definitions
 
-**Choice probabilities.** Define the within-nest inclusive value
-$$I_{p,e} = \log \sum_{\mathbf c} \exp\!\left(w_{p,e,\mathbf c}/\lambda\right).$$
-Then
-$$
-P_p(\mathbf c \mid e) = \exp\!\left(w_{p,e,\mathbf c}/\lambda - I_{p,e}\right), \qquad
-P_f(e) = \frac{\exp\!\left(\alpha^E_e(Z_f) + \lambda I_{f,e}\right)}{\sum_{e'} \exp\!\left(\alpha^E_{e'}(Z_f) + \lambda I_{f,e'}\right)},
-$$
-with $I_{f,e} = I_{p,e}$ when $K_f=1$ (for $K_f>1$, see §2.5). The within-nest correlation of the shocks is $1-\lambda^2$. At $\lambda = 1$ the model reduces to a flat logit.
+- A caregiver works if at work in the ACS reference week; part time is under 35 usual hours a week, full time 35 or more. The primary caregiver is the mother in two-parent families and, in same-sex couples, the parent with fewer hours (`get_primary_caregiver()`).
+- The model base year is the ACS year paired with the NSECE year (`--nsece-year`, default 2024). Utility is measured in its dollars.
 
-The nested model has three reference zeros ($\alpha^C_{e,\text{Parent Only}}=0$ for each $e$) plus $\alpha^E_{\text{none}}=0$, so it must **not** be routed through `compute_probs_from_alpha()`, which detects a single reference column by the column count. A new `compute_nested_probs()` returns $P_p(\mathbf c\mid e)$, $I_{p,e}$, $I_{f,e}$ and $P_f(e)$.
+### 2.4 Parameters
 
-### 2.3 Features (pinned Dec 16; all revisited after the 2024 update)
+Three parameters are calibrated: $\beta$, $\rho$, $\lambda$ (Part 5). Everything else in the demand model is a per-family term computed before the search (Part 3).
 
-Here $X_{\text{imp}}$ is the Stage A imputation feature vector (`get_ecec_imputation_specs()`): `age`, `male`, `income_pctile`, `n_members`, `region`, `has_partner`, `p.age_pc`, `p.age_partner`, `single_father`, `employment_choice_pc`, `partner_employment`, `n_under5`.
+### 2.5 Families with three or more children under 5
 
-- **$\alpha^C$ features $X$:** $X_{\text{imp}}$ minus `income_pctile`. The caregiver's employment `employment_choice_pc` becomes the nest $e$. It still enters the booster as an input, so $\alpha^C_{e,c}(X)$ can be evaluated at any $e$, including counterfactual nests. Partner employment stays a feature.
-- **$\alpha^E$ features $Z$:** caregiver sex and age, partner presence and partner employment, `single_father`, `n_under5`, child ages, household size, and region. **Excluded:** income in any form and the caregiver's potential wage. Wage effects run only through $Y$ in $V$.
-  - Source: `prepare_parent_units()` exposes `pc_male`, `pc_age`, `n_parents`, `region`, `child_age.1/2`, `hours_secondary` and `secondary_works`. It does not expose `n_members` or `single_father`; join them from the chain's ACS features (`build_ecec_features()` output in 1b, 1b:1187) by `hh_id`, `parent_unit_id`.
-  - Partner employment in $Z$ uses the same definition as the chain's ACS feature `partner_employment`, not `secondary_works` (which counts job-absent partners as working, for the demand-policy work test).
-  - $Z$ is family-level. For 3+ families, the pair rows carry only the pair's ages, so child ages in $Z$ are family summaries (youngest and oldest under-5 age) plus `n_under5` [verify: exact age summaries].
-- **Definitions inherited from the merge** (they change the nests and the features, not the design):
-  - The NSECE part-time line is `NSECE_WORK_LINE` = 26 hours (2019) / 28 hours (2024) (`constants.R:121`), for both caregivers and partners, on the NSECE training side. It was set by rank to match the ACS share below 35 hours. On the ACS side the nests $e$ still use the 35-hour line.
-  - The primary caregiver rule is the shared `get_primary_caregiver()`: the mother in two-parent families; in same-sex couples, the parent with fewer hours (ties to person 1).
-  - `income_pctile` (used by the imputation, not by $\alpha^C$ or $\alpha^E$) is assigned by `assign_income_pctile()` with mid-rank ties.
-- Education, race, nativity, disability, older children, and the treatment of non-caregiver income are deferred to the post-2024 list (Part 9).
+Such a family is represented by all its $K_f$ pair rows (`pseudofamily_split()`).
 
-### 2.4 Elasticity-relevant parameters
+1. **One employment choice per family.** The family's inclusive value is
+   $$I_{f,e}=\frac{1}{m_f-1}\sum_{p\in f}I_{p,e}.$$
+   This is exact if care utility is additive across children (each child is in $m_f-1$ pairs); the money term is not additive, so it is an approximation.
+2. **Care per pair row given the family's $e$**, from $P_p(\mathbf c\mid e)$.
+3. **Budget term.** Each pair row's budget also carries the expected cost of the family's other children:
+   $$\bar C_{i,e}=\frac{1}{m_f-1}\sum_{r\ni i}\ \sum_{\mathbf c}q_r(\mathbf c\mid e)\,C^{\text{child}}_{i\mid r,e,\mathbf c},\qquad B_{p,e}=\sum_{i\in f\setminus p}\bar C_{i,e},$$
+   with $C^{\text{child}}$ the per-child cost of §2.7 and the sum over $r$ running over the pair rows that contain child $i$.
+   - Calibration: computed once at baseline prices from the chain's $q$ (`expected_child_oop()`, `budget_term_B()`, `apply_budget_term()`).
+   - Simulation: recomputed at every solver evaluation with the costs at current prices and policies and the care probabilities held at the calibrated $q$ (`nested_budget_term()`, exported `p_care_ref`). The other children's care does not respond inside $B$.
+   - $B$ enters $V$ only; it is not part of the accounting cost $C$.
+4. Each pair's CDCTC is computed on that pair's expenses alone, so 3+ child families' credits are overstated. This is true everywhere in the model, not only here.
 
-The outer loop sets $\theta^{\text{out}} = (\beta,\rho,\lambda)$ (Part 5). Everything else ($\alpha^C$, $\kappa$, $\alpha^E$, the caregiver-unit constants, and the calibration constants) is set by the inner loop given $\theta^{\text{out}}$ (Part 3).
+### 2.6 Weights
 
-### 2.5 Families with 3+ under-5 children
-
-These families are represented, as now, by all $K_f=\binom{m_f}{2}$ pseudofamilies (`pseudofamily_split()`, `src/shared_functions/prepare_parent_units.R:301`, called from `prepare_parent_units()` at :91 and shared by 2a and simulation). Changes:
-
-1. **One employment choice per real family.** The family inclusive value is the pair average rescaled by $m_f-1$:
-   $$I_{f,e} = \frac{1}{m_f-1}\sum_{p\in f} I_{p,e}.$$
-   This is exact if care utility is additive across children. In that case $I_{p,e} = \iota_{i,e}+\iota_{j,e}$ for child-level inclusive values $\iota$. Each child appears in $m_f-1$ pairs, so $\sum_p I_{p,e} = (m_f-1)\sum_i \iota_{i,e}$, which is $(m_f-1)$ times the family's true inclusive value. Concordance and the non-separable CRRA term make this an approximation. Computing it needs a family index within `c2plus` (all $m\ge3$ families are there; `c1` is unaffected).
-2. **Care drawn per pseudofamily given the shared $e$**, from $P_p(\mathbf c\mid e)$.
-3. **Budget term.** Without $B$, each pair's $V$ ignores the cost of the family's other children, so it overstates disposable income. Using the per-child out-of-pocket cost $C^{\text{child}}_{i\mid q,e,\mathbf c}$ of §2.7 (child $i$'s share of pair $q$'s cost, net of demand subsidy and of its expense share of the pair's CDCTC), define child $i$'s expected out-of-pocket cost in nest $e$, averaged over the $m_f-1$ pairs it appears in:
-   $$\bar C_{i,e} = \frac{1}{m_f-1}\sum_{q\ni i}\ \sum_{\mathbf c} \pi_q(\mathbf c\mid e)\, C^{\text{child}}_{i\mid q,e,\mathbf c},$$
-   and
-   $$B_{p,e} = \sum_{i \in f\setminus p} \bar C_{i,e},$$
-   where $\pi_q(\mathbf c\mid e)$ is the probability of cell $\mathbf c$ for pair $q$ in nest $e$:
-   - **Calibration:** start from the imputation, then replace it with the fitted model's $P_q(\mathbf c\mid e)$ and refit, for 1–2 rounds. The start needs care probabilities at **all** $e$ for children in 3+ families. **The merged 1b must save counterfactual-$e$ child marginals for 3+ families**; it currently saves only the observed state (single `p_enrollment` column). The chain takes `employment_choice_pc` as a feature, so these marginals are a prediction step only. For the start, $\pi_q(\mathbf c\mid e)\approx\hat p_{i}(c_1\mid e)\,\hat p_{j}(c_2\mid e)$ (product of marginals) [verify: acceptable for the first round only; it is replaced by model joints].
-   - **Simulation:** recompute $B$ inside the equilibrium loop, because $C$ depends on equilibrium prices. $L$-BFGS-B uses finite-difference gradients, so $B$ must be a deterministic function of $P$: use a fixed number of fixed-point passes (e.g. 2) from a fixed start (the calibration-time $\pi$) at every objective evaluation, not a value carried over from the previous evaluation. $\pi$ does not depend on $\alpha^E$ or the employment shifts, so $B$ and $I$ are computed before the shift solve.
-   - **Caveat (pre-existing).** Each pair's CDCTC is computed on that pair's expenses alone, so each pair can use the full 2-child expense cap. For 3+ families the per-pair CDCTC, and so the per-child CDCTC shares in $\bar C_{i,e}$, are overstated. The redesign does not try to recompute a family-level CDCTC.
-
-### 2.6 Weights (pinned Dec 16; restated Dec 17)
-
-Three weights, plus the existing child weights:
-
-| Weight | Column (pair rows) | Value | Use |
+| Weight | Column on rows | Value | Used for |
 |---|---|---|---|
-| family-level | `per_weight1`, `per_weight2`, `per_weight_pc` (**unchanged**) | $W/\binom{m}{2}$ | family-level quantities on pair rows: taxes, EITC/CTC, employment counts, distributional and mechanical tax change, employment targeting base rates and shift solve, child-earnings rank cutpoints |
-| pair | **new** `per_weight_pair` | $W_f/(m_f-1)$ $\big(=\tfrac{m_f}{2}\cdot\texttt{per\_weight\_pc}\big)$ | child-additive items on pair rows (demand subsidy, CDCTC, transfers, supply and employer subsidies) and the care ML fit (§3 Step 1) |
-| employment | one row per real family | $W_f$ $\big(=\sum_{p\in f}\texttt{per\_weight\_pc}\big)$ | employment ML fit (§3 Step 3); employment exactness (§3 Step 4); targets (b), (c) |
-| child | `child_weight.1`, `child_weight.2` (unchanged; already $\div(m-1)$ by the split) | child person weight $/(m-1)$ | child-level aggregates (care shares, center participation, allocation, $Q_d$, child earnings); care exactness; target (a) |
+| family | `per_weight_pc` | $W_f/K_f$ (sums to $W_f$ over a family's rows) | employment model, employment shares, the targets (b) (care-cost elasticity of employment) and (c) (income-effect elasticity), employment targeting |
+| pair | `per_weight_pair` | $W_f/(m_f-1)$ | child-additive dollar items in simulation output |
+| child | `child_weight.1`, `.2` | child's person weight $/(m_f-1)$ | child counts; the target (a) (center-care own-price elasticity) |
 
-- For $m_f \le 2$, all of these reduce to the unadjusted weights.
-- With $W_f/(m_f-1)$ per pair, each child's total weight across its $m_f-1$ pairs is $W_f$. `pseudofamily_split()` (`prepare_parent_units.R:426–446`) divides family weights by $\binom m2$, which is correct for family-level totals and stays as it is. Changing `per_weight1/2` to $W/(m-1)$ would overstate every family-level total by $m/2$, so the pair weight is a **new column** added after the split.
-- **Employment weight = 3b's weight.** 3b's `compute_baseline_employment_rates()` (3b:767–823) takes the `per_weight_pc`-weighted mean of `p_employment.pt + p_employment.ft` over pair rows, by `pc_group`. Since $\sum_{p\in f}\texttt{per\_weight\_pc}=W_f$ and all pairs of a family share $P_f(e)$, the employment fit, the exactness constants, and the base-year targeting all use the same weight. In the merged branch `p_employment.<e>` is the observed indicator, so 3b's base rates are the observed group rates and the exact $\delta^E$ constants (§3 Step 4) make the base-year shift zero [verify: exactly zero only at calibration prices on the full sample; the base-year equilibrium prices and `--sim-sample` < 100 leave small shifts].
-- v2-dev's 2a weights the elasticities by $(\texttt{per\_weight1}+\texttt{per\_weight2})/2$ (2a:482–483). The redesign replaces this with $W_f$ for (b), (c) and child weights for (a).
+For $m_f\le2$ all reduce to the unadjusted weights.
 
-**Existing bugs (fix in the rebuild).**
-- `compute_pooled_paid_care_elasticity_crra()` (2a:762) weights each pseudofamily by $(\texttt{per\_weight1}+\texttt{per\_weight2})/2$ after the $\binom m2$ split, then sums **both** children's paid hours. Each child appears in $m-1$ pairs, so a child in a 3+ family gets weight $(m-1)/\binom m2 = 2/m$ of its family weight instead of 1. Target (a) replaces this helper.
-- **3d, child-additive fiscal items at $2/m$.** `aggregate_year_fiscal_cost_by_age()` (3d:924; weights at 3d:962–985), `aggregate_fiscal_cost()` (3d:1020; 3d:1049, 1098–1107) and `compute_mechanical_fiscal_effect()` (3d:1117; 3d:1170–1194) weight each pair row's subsidy, CDCTC, transfer and supply/employer subsidies by `parent_unit_weight` $=W/\binom m2$. Summed over pairs, each child's item counts $(m-1)/\binom m2 = 2/m$ times. Fix: weight child-additive items by `per_weight_pair`; keep `parent_unit_weight` for taxes, EITC and CTC.
-- **3d, poverty sums family deltas $\binom m2$ times.** `aggregate_year_poverty_impact()` (3d:1767) sums pair rows within (`hh_id`, `spm_unit_id`, `epsilon_id`) without weights (≈3d:1910–1925), so family-level tax, transfer and earnings deltas count $K$ times and child cost deltas $m-1$ times. Fix: weight each pair row's family-level deltas by $1/K_f$ and child-level deltas by $1/(m_f-1)$ before the SPM sum.
-- These fixes go in with the redesign (decided Dec 17), as a separate commit so their effect on outputs can be isolated.
-- Transfers: `policy_transfer` files return a pair-level matrix. Whether a given transfer is per child (pair weight) or per family (family weight) depends on the policy [verify: per policy file].
+### 2.7 Per-child out-of-pocket cost
 
-### 2.7 Per-child out-of-pocket cost (new)
+`child_oop_matrices()` splits a row's cost $C$ between its two children. With $G_k$ child $k$'s gross cost, $S_k$ its demand subsidy and $n_k=\max(G_k-S_k,0)$:
+$$C^{\text{child}}_k=\frac{n_k}{n_1+n_2}\,C = G_k-S_k-\frac{n_k}{n_1+n_2}\,\text{CDCTC}$$
+(the second equality when no child's subsidy exceeds its cost). In calibration subsidies are zero, so the split is by gross-cost share. Used by $B$ (§2.5) and by the center-care own-price elasticity (§5.1).
 
-`compute_policy_components()` returns the subsidy and the CDCTC per pair (n × K), not per child. Its per-return CDCTC already splits a pair's expenses between children by gross-cost share (`compute_policy_components.R:384–392`, using `base$child1_cost_matrix`, `base$child2_cost_matrix`). The redesign uses the same rule. For pair $q$ with children $k=1,2$ at $(e,\mathbf c)$:
-$$
-s_{k\mid q,e,\mathbf c} = \frac{G_{k\mid q,e,\mathbf c}}{G_{1\mid q,e,\mathbf c}+G_{2\mid q,e,\mathbf c}}, \qquad
-C^{\text{child}}_{k\mid q,e,\mathbf c} = s_{k\mid q,e,\mathbf c}\; C_{q,e,\mathbf c},
-$$
-where $G_{k\mid q,e,\mathbf c}$ is child $k$'s gross cost (`child<k>_cost_matrix`) and $C_{q,e,\mathbf c}$ is the pair's out-of-pocket cost (`C_matrix`). So $\sum_k C^{\text{child}}_k = C$ exactly: the pair's subsidy and CDCTC are attributed to children in proportion to gross expenses. When both gross costs are 0, $s=\tfrac12$ (and $C$ is 0 unless a subsidy or credit is nonzero at zero cost) [verify: zero-gross convention]. For an only child, $C^{\text{child}}=C$.
+### 2.8 Caregiver units
 
-- Used by: $B_{p,e}$ (§2.5) and target (a) (§5.1).
-- Implemented as a helper next to `compute_policy_components()` in `compute_policy_components.R`, taking its output list (`base`, `C_matrix`) as input, so no budget arithmetic is repeated elsewhere [verify: placement, e.g. a `child_oop_matrices()` helper].
-- This is an **implementation choice to confirm at check-in**: the expense share treats subsidies and the credit as proportional to gross cost within a pair, which is not exact for subsidies that differ by child (e.g. by age or sector).
+Children with no parent in the household are attached to a responsible adult (`caregiver_unit = 1`; 3,277 one-child rows and 866 pair rows in the 2024 calibration, `inversion_build.md`).
 
-### 2.8 Caregiver units (new)
-
-Caregiver units (`caregiver_unit = 1`; children with no parent in the household, attached to a responsible grandparent or the householder in 1b) are about 3.6% of under-5 children (2019) [verify: 2024 share]. In v2-dev their work is held at observed, their care labels come from the NSECE no-parent distribution, and `pc_group = 'caregiver'` (`prepare_parent_units.R:142`), which is outside employment targeting.
-
-- **Employment:** pinned at the observed nest: $P_f(e)=\mathbf 1[e=e^{\text{obs}}_f]$ (equivalently $\alpha^E_e=-\infty$ for $e\ne e^{\text{obs}}_f$). They are excluded from the employment ML fit, from employment exactness, and from targets (b) and (c). In simulation they draw care within their pinned nest only and are skipped by the employment shift solve (already true through `pc_group`).
-- **Care labels:** the NSECE no-parent distribution by whether the caregiver works (`no_parent_care_dist`, 1b:1072), written in the chain's output format (child marginals; pair joints for all $\binom m2$ pairs with the NSECE sibling tie rate `sibling_tie_rate`, 1b:1123, applied to every pair; 1b:1244–1305).
-- **Care preferences:** a constants-only model, not the boosted $\alpha^C$:
-  $$\alpha^{C,\text{cg}}_{e,c} = \delta^{\text{cg}}_{w(e),c}, \qquad w(e)=\mathbf 1[e\ne\text{none}],$$
-  with 12 free constants per value of $w$ (Parent Only fixed at 0). The constants solve the score equations for their child-level care shares by $w$ exactly (the same contraction as §3 Step 4), with $V$ as the offset. For pairs, the labels' sibling tie is matched by a separate same-cell constant $\phi^{\text{cg}}_{w}$ [verify: proposed; the shared $\kappa$ would not reproduce the label tie rate].
-- **Prices:** they respond to prices through $V$ within their nest.
-- **Target (a):** included, with child weights. This is stated here for confirmation at check-in [verify].
+- **Employment** is pinned at the observed state: $P_f(e)=\mathbf 1[e=e^{\text{obs}}_f]$ (`fixed_emp`). They are not in the employment model, the care-cost elasticity of employment, the income-effect elasticity, or employment targeting.
+- **Care** probabilities are the same in all three states (the NSECE no-parent distribution written by processing). Their care terms are inverted like everyone else's, so they respond to prices within their state. They are in the center-care own-price elasticity.
 
 ---
 
-## Part 3. Inner loop: fitting $\alpha^C$, $\kappa$, $\alpha^E$ given $(\beta,\rho,\lambda)$
+## Part 3. Preference terms
 
-Inputs: the calibration data for each type (one row per pseudofamily): the `prepare_parent_units()` columns, $Y$, $C$ and the per-child cost shares by cell from `compute_policy_components()` at the calibration supply prices, the labels $\hat p$ at the observed nest, and the features $X$, $Z$. Prices are fixed during calibration, so $NI$ is computed once; only $V$ changes with $(\beta,\rho)$ and with $B$. Caregiver units enter Step 1 only through their constants (§2.8).
+### 3.1 Care terms by inversion
 
-### Step 1. Care: ML on soft labels within each family's observed nest
+**Care probabilities by work state** (processing, `predict_ecec_chain_by_state.R`, under `--calib-method inversion`):
 
-**Objective.** For each pseudofamily $p$ of a non-caregiver unit, use only its observed nest $e^{\text{obs}}_f$, the nest where the imputed care probabilities apply. The weighted soft-label log-likelihood is
-$$
-\mathcal L^C = \sum_{p} \frac{W_f}{m_f-1} \sum_{\mathbf c} \hat p_p(\mathbf c)\,\log P_p(\mathbf c \mid e^{\text{obs}}_f).
-$$
-For only children, the sum runs over $c$ with labels $\hat p_i(c)$.
+- **Observed state.** The chain's ordinary output, unchanged (`p_enrollment`, `p_joint`). The per-state column for the observed state is a copy of it; processing stops if a re-prediction there differs by more than 1e-12.
+- **Each unobserved state.** The whole fitted chain (six stages; child marginals and pair joints) is predicted again with two features changed and everything else held at observed values (who the caregiver is, the partner's work status, demographics):
+  - the caregiver's work-status feature (`employment_choice_pc`) is set to the state;
+  - the household income percentile is re-assigned, against the same 99 ACS cutpoints, from
+    $$\text{adjusted income}=\text{household income}-\text{caregiver's observed annual earnings}+\text{her earnings in the state},$$
+    where household income is ACS `HHINCOME` and her earnings in the state are those the budgets and tax shells use (`earnings_choice`). Adjusted incomes at or below the lowest cutpoint, zero and negative included, are percentile 1 (6,610 of 228,400 unobserved unit-states have adjusted income at or below zero; the percentile moves in 93% of them; `inversion_build.md`).
+- In a household with several parent units, only the unit's own caregiver's earnings move.
+- At the observed state income is left as reported, also for caregivers not at work who earned in the past year (26% of non-working caregivers, `inversion_build.md`).
+- Output: columns `p_enrollment.none/.pt/.ft` and `p_joint.none/.pt/.ft` in the enrollment tables. Prediction uses no random draws. Processing with the switch needs the full ACS sample (`-a 100`).
 
-**Estimator.** The functions are fit with xgboost on the $\lambda$-scaled margin. Write $a_{e,c}(X) \equiv \alpha^C_{e,c}(X)/\lambda$ and $\tilde\kappa \equiv \kappa/\lambda$:
-- **Booster rows and labels.** One row per child-in-pseudofamily. The inputs are $X_i$ with $e$ as a feature. There are 13 output classes, with the Parent Only class fixed at 0 (zero gradient and hessian).
-- **Offset.** The offset is $V/\lambda$, where $V$ comes from $NI$ and $B$ as in §2.2. For only children it enters as xgboost `base_margin`. For pairs, $V_{p,e,\mathbf c}$ is not separable across children, because the CRRA term is applied to the pair's whole budget and $Y$ may itself vary with $\mathbf c$. A **custom objective** therefore evaluates the 169-cell softmax with the full $V_{p,e,\cdot}$ as offset and returns per-child gradients:
-  $$\frac{\partial \mathcal L^C}{\partial a_{e,c}(X_{i})} = \hat p_{i}(c) - P_{i}(c\mid e), \qquad \frac{\partial^2 \mathcal L^C}{\partial a_{e,c}(X_{i})^2} = -P_{i}(c\mid e)\big(1-P_{i}(c\mid e)\big),$$
-  where $P_i(c\mid e)$ is the model's marginal for child $i$ in the pair. The gradient is the label marginal minus the model marginal. The diagonal hessian is exact.
-- **Concordance.** Alternate between boosting rounds for $a$ (with $\tilde\kappa$ held fixed) and a plain Newton ML step for the 24 constants $\tilde\kappa$ (with $a$ held fixed).
+**Inversion** (`calib_inversion_care_targets()`, `invert_calibration_alphas()`). With $V^0$ the money term at baseline prices and policies:
+$$\alpha^C_p(e,\mathbf c)=\lambda\log q_p(\mathbf c\mid e)-V^0_{p,e,\mathbf c}.$$
+At baseline $w^0_{p,e,\mathbf c}/\lambda=\log q_p(\mathbf c\mid e)$, so $P_p(\mathbf c\mid e)=q_p(\mathbf c\mid e)$ and $I^0_{p,e}=\log\sum_{\mathbf c}q_p(\mathbf c\mid e)=0$ in every state, for any $(\beta,\rho,\lambda)$.
 
-**Complexity: matched to imputation, not cross-validated.**
-- **Trees:** Stage A settings: depth 2, `min_child_weight` 20, `eta` 0.05 (to be reset if the harness rerun on 2024 labels changes them; Part 9).
-- **Rounds:** grow until the weighted mean per-child total-variation distance between the model marginal $P_i(\cdot\mid e^{\text{obs}})$ and $\hat p_i(\cdot)$ falls to the imputation's own seed noise. On the pre-v2 2019 interface this was 0.009–0.012 (TV between independently seeded 5-seed imputation ensembles, Nov 20). **It must be recomputed on the merged 2024 interface** before it is used. **Proposed implementation default:** income is excluded from $X$, so some income gradient in $\hat p$ may not be reproducible through $V$ alone. Stop when the TV reaches the threshold or when it plateaus, and report the TV reached.
+**Zero probabilities.** A zero would need an infinite term. Probabilities below $10^{-12}$ are raised to $10^{-12}$ and the state's distribution renormalized (`CALIB_INVERSION_FLOOR`). In the 2024 calibration this touched 50,082 one-child cells and 274,320 pair cells, all of them in caregiver units; the largest probability mass moved in a row was 1.2e-10, and no employment probability was floored (saved fit; `inversion_build.md`). Such options stay effectively unavailable to those rows under any policy.
 
-**Why cross-validation is invalid here.**
-- The labels are a deterministic function of $X_{\text{imp}}$: $\hat p = g(X_{\text{imp}})$. They carry no sampling noise.
-- A held-out fold's labels therefore come from the same $g$ as the training labels. As complexity grows, held-out loss keeps falling toward the fit of $g$ itself, and CV never sees an overfitting turn.
-- The split between signal and noise was already made once, by the imputation harness's household-grouped CV on **real** NSECE outcomes (including its shrinkage toward the baseline).
-- So the right complexity for $\alpha^C$ is "reproduce $g$ to within its own estimation noise, using the same tree complexity." It is not "whatever minimizes held-out loss on $g$'s outputs."
+### 3.2 Employment model
 
-**Why this is not the old inversion.**
-1. **Cell-level, not family-level.** $\alpha^C$ is a function of $X$ (without income) with Stage A complexity. Families with the same $X$ share the same $\alpha^C$. The old $\alpha_f$ was a free intercept per family and choice.
-2. **$V$ varies within $X$-cells.** Income, taxes, credits, price wedges, and subsidies differ across families with the same $X$. The fit is therefore a compromise across those families. Within a cell, the model's probabilities move only through $V$, and the data do not determine that variation family by family.
-3. **The labels are already smooth.** On the pre-v2 2019 interface 202611201556, the median child's largest $\hat p$ was 0.40. Only 1.4% of children had a maximum above 0.9, none above 0.95, and 20% above 0.8 (almost all Parent Only). For pairs, the joint maximum exceeded 0.8 for 5%. Near-certain families were rare in the labels, so near-certain fitted probabilities would be rare too. These statistics are to be recomputed on the merged 2024 interface (v2-dev data: Census-crosswalk tax units, NSECE v2, caregiver units, new part-time line and income percentiles).
-4. **Income is excluded from the features.** The income gradient of $\hat p$ has to be explained by $\beta u_\rho(\cdot)$. It cannot be absorbed into intercepts.
-5. **Counterfactual nests come from the model.** $P_p(\cdot\mid e')$ for $e' \ne e^{\text{obs}}$ is $\alpha^C$ evaluated at $e'$ with $V$ at $e'$, not an imputed counterfactual.
+Fit once per interface, before the search, with no money term (`fit_inversion_employment.R`). It does not depend on the elasticity targets, so calibrations that differ only in targets can share it (`--calib-emp-reuse`).
 
-### Step 2. Inclusive values for all nests
+**Data.** One row per real family with a free employment choice (114,200 families; caregiver units excluded), outcome $e^{\text{obs}}_f$, weight $W_f$.
 
-For every pseudofamily and every $e\in\mathcal E$, including counterfactual nests, compute $I_{p,e}$ from $\alpha^C_{e,\cdot}$, $\kappa_e$, and $V_{p,e,\cdot}$. Then form $I_{f,e}$ (§2.5). Caregiver units need $I$ only in their observed nest.
+**Features (16; `CALIB_INVERSION_EMP_FEATURE_SETS$plus`).**
+- Caregiver: sex, age, education, race, Hispanic origin, married, predicted hourly earnings.
+- Partner: present, annual earnings, weekly hours.
+- Children: number under 5, age of the youngest, age of the oldest.
+- Household: region, household size, other household income (ACS household income less the caregiver's observed earnings less the partner's earnings; not floored).
 
-### Step 3. Employment: ML on observed outcomes
+**Why the predicted wage and not the stored one.** The stored hourly earnings (`hourly_earnings1/2`) are reported for workers and imputed (prediction plus a random draw) for non-workers: 74% of non-working caregivers have an imputed value, and 99.85% of caregivers with an imputed value do not work. Boosted trees can tell the two kinds of value apart, so the feature reveals the outcome. With it, held-out log-likelihood was -0.780 against -0.946 without, cross-validation ran to its 2,000-round cap, and the three targets could not be met ((a) (center-care own-price elasticity) -1.138 against -1.0, (b) (care-cost elasticity of employment) -0.121 against -0.15; all `inversion_build.md`). The model instead uses the wage model's prediction without the draw, saved for every parent by processing (`hourly_earnings_pred1/2`). It is a function of features the model already has and adds nothing to the fit (held-out log-likelihood -0.9362 with it, -0.9358 without; `inversion_targets_grid.md`).
 
-$$
-\mathcal L^E = \sum_{f\,:\,\text{not caregiver unit}} W_f \log P_f\!\left(e^{\text{obs}}_f\right), \qquad \text{margin}_{f,e} = \alpha^E_e(Z_f) + \underbrace{\lambda I_{f,e}}_{\text{offset}}.
-$$
-- **Rows:** one per **real** family, weight $W_f$ (§2.6). Caregiver units are excluded.
-- **Labels:** observed 0/1 employment (`employment_observed`).
-- **Booster:** a 3-class xgboost with $\lambda I_{f,e}$ as `base_margin` and the `none` class fixed at 0.
-- **Tuning:** depth, `min_child_weight`, and rounds are chosen by household-grouped CV. This is valid here because the outcome is real data with real noise. (Accepted default: CV boosting rather than a single tree.)
-- Units whose $Y$ does not vary with $e$ (§2.1) stay in the fit; their employment is explained by $\alpha^E$ alone.
+**Learner.** Boosted trees (xgboost, three classes; learning rate 0.05, row and column subsampling 0.8). Depth (2, 3, 4), minimum child weight (5, 20) and the number of rounds (early stopping, cap 2,000) are chosen by 5-fold cross-validation with households kept whole. 2024 choice: depth 4, minimum child weight 20, 366 rounds; no grid point reached the cap (saved fit).
 
-Steps 1–3 are standard two-step nested-logit estimation: lower level, then inclusive values, then upper level.
+**Held-out scores.** Each family's scores $F_f(e)$, with $F_f(\text{none})=0$, are predicted by the model fit on the four folds that do not contain its household, at the chosen settings. The model fit on all rows is used only to report how much sharper same-family scores would be (log-likelihood -0.9127 against -0.9362 held out; `inversion_targets_grid.md`).
 
-### Step 4. Final unregularized constants contraction
+**Scale and constants.**
+$$P^0_f(e)=\frac{\exp\!\big(s\,F_f(e)+\delta_{g(f),e}+\gamma_{k(f),e}\big)}{\sum_{e'}\exp\!\big(s\,F_f(e')+\delta_{g(f),e'}+\gamma_{k(f),e'}\big)},$$
+- $s$: one scale on the scores;
+- $\delta_{g,e}$: a part-time and a full-time constant for each of the 8 employment-targeting groups $g$ (caregiver sex × age under 25, 25–34, 35–44, 45 and over; `EMPLOYMENT_TARGETING_GROUPS`);
+- $\gamma_{k,e}$: a part-time and a full-time constant for each income quintile $k$;
+- all constants are 0 for $e=\text{none}$.
 
-Boosting is shrunken and stopped early, so its fitted aggregates are close to the targets but not exact. A final step adds unpenalized constants and solves the ML score equations exactly. For a logit with an unpenalized constant on option $k$ over a set of rows $R$, the first-order condition is
-$$\sum_{r\in R} w_r\big(y_{r,k} - P_{r}(k)\big)=0,$$
-so weighted predicted shares equal weighted label shares. Soft labels $\hat p$ can replace $y$. The constants and their targets are:
+They are estimated jointly by weighted maximum likelihood on the held-out scores (`calib_fit_employment_scale_cells()`). For a given $s$ the likelihood equations of the constants are "model share = observed share" for part time and full time in every group and every quintile; these are solved exactly, and $s$ maximizes the resulting profile likelihood on $[0.02, 5]$. One quintile is the reference with $\gamma=0$ (the one with the largest weight; in the 2024 fit, the first), because group totals and quintile totals add to the same overall shares.
 
-| Constant | Added to | Score equation (exactness target) |
-|---|---|---|
-| $\delta^C_{e,c}$, 12 free per $e$ | $\alpha^C_{e,c}$ for all $X$ | child-level care shares among non-caregiver children with $e^{\text{obs}}=e$: $\sum_i \tilde w_i\,\mathbf 1[e^{\text{obs}}=e]\,\big(\hat p_i(c) - P_i(c\mid e)\big)=0$ |
-| $\theta_{e,t}$, $\phi_e$ | $\kappa_e$ | sibling same-type (and same-cell) concordance within observed nest $e$ |
-| $\delta^E_{g,e}$, $g \in$ 8 `EMPLOYMENT_TARGETING_GROUPS` (`constants.R:216`), $e\ne$ none | $\alpha^E_e$ | employment shares by caregiver sex × age group (and so overall), caregiver units excluded: $\sum_{f\in g} W_f\big(\mathbf 1[e^{\text{obs}}_f=e]-P_f(e)\big)=0$ |
-| $\delta^{\text{cg}}_{w,c}$, $\phi^{\text{cg}}_w$ | caregiver units' care (§2.8) | caregiver-unit child care shares by $w$, and their same-cell tie rate |
+**Income quintiles** (`calib_income_quintiles()`): the family's $Y$ with the caregiver not working (income after taxes and transfers, before care costs; the first care column of that state), cutpoints at the 20th to 80th weighted percentiles over families with a free employment choice. The measure does not depend on the caregiver's own work state.
 
-Here $\tilde w_i$ is the child weight from §2.6 and $W_f$ is the employment weight. The group $g$ of a family is its `pc_group` from `prepare_parent_units()` (`prepare_parent_units.R:139–142`).
+**2024 results** (saved fit): $s=1.0053$; log-likelihood -0.9359; largest gap between model and observed shares 4e-17. Shares below are the observed ones, which the model reproduces.
 
-These are solved by a BLP-style contraction, $\delta \leftarrow \delta + \log S^{\text{target}} - \log S^{\text{model}}$, in this order:
-1. care constants and concordance, including the caregiver-unit constants (they do not depend on $\alpha^E$);
-2. recompute $I$;
-3. employment constants.
+| Targeting group | Families | Not working | Part time | Full time | $\delta_{\text{pt}}$ | $\delta_{\text{ft}}$ |
+|---|---|---|---|---|---|---|
+| Women under 25 | 8,139 | 0.4808 | 0.1973 | 0.3220 | 0.048 | -0.003 |
+| Women 25–34 | 55,625 | 0.3670 | 0.1624 | 0.4707 | 0.029 | 0.011 |
+| Women 35–44 | 43,535 | 0.3183 | 0.1573 | 0.5244 | 0.047 | 0.028 |
+| Women 45 and over | 2,729 | 0.3729 | 0.1352 | 0.4919 | 0.029 | 0.021 |
+| Men under 25 | 578 | 0.3086 | 0.2285 | 0.4629 | 0.139 | 0.048 |
+| Men 25–34 | 1,788 | 0.1933 | 0.0940 | 0.7127 | 0.034 | 0.101 |
+| Men 35–44 | 1,266 | 0.1940 | 0.0673 | 0.7386 | -0.211 | -0.065 |
+| Men 45 and over | 540 | 0.3304 | 0.0914 | 0.5782 | 0.116 | -0.151 |
 
-One pass is enough because the employment constants do not affect care within a nest. The 8 targeting groups are the same groups that simulation-year employment targeting adjusts later (§4.6).
+| Income quintile (caregiver not working) | Families | Not working | Part time | Full time | $\gamma_{\text{pt}}$ | $\gamma_{\text{ft}}$ |
+|---|---|---|---|---|---|---|
+| 1 (lowest; reference) | 18,914 | 0.3130 | 0.1728 | 0.5142 | 0 | 0 |
+| 2 | 20,938 | 0.3864 | 0.1631 | 0.4505 | -0.019 | 0.033 |
+| 3 | 24,049 | 0.3659 | 0.1521 | 0.4820 | -0.083 | -0.035 |
+| 4 | 25,159 | 0.3297 | 0.1604 | 0.5099 | 0.008 | 0.011 |
+| 5 | 25,140 | 0.3717 | 0.1541 | 0.4742 | -0.056 | -0.096 |
 
-### Exactness rule (pinned Dec 16)
+All families: 0.3533 not working, 0.1605 part time, 0.4862 full time. **Employment uncertainty**, the family-weighted mean of $p(1-p)$ with $p$ the baseline probability of working, is 0.202; it would be 0.228 if every family had the average rate.
 
-- **Exact:**
-  - care shares within each observed nest;
-  - employment overall and by the 8 sex × age groups (caregiver units excluded);
-  - sibling same-type concordance (via $\theta$);
-  - caregiver-unit care shares by whether the caregiver works.
-- **Diagnostics only:**
-  - fit by income quintile, using **non-caregiver** income so the grouping is not mechanically tied to $e$;
-  - fit by child age group;
-  - fit by family type.
-- **Contingent:** add income-group constants only if a diagnostic misfit exceeds about 2 pp after the first full run.
-- **Additional diagnostic (not pinned):** in the baseline simulation, care shares are $\sum_f \tilde w\, \sum_e P_f(e)P(c\mid e)$, which mixes over the model's employment distribution rather than observed employment. These are not exact by construction. Their gap from the imputed shares shows how well the counterfactual-nest care model and the employment model reproduce the joint distribution.
+**Checks that were run, and their rules.** All rules were fixed before the results were seen. `--calib-emp-check` reruns the comparisons (`calib_employment_model_check()`); they change nothing in the calibration. Scores are weighted held-out log-likelihoods on three repeats of the five household-grouped folds, with a household-clustered standard error (SE) and a Nadeau–Bengio SE on the fold-level differences.
 
----
+- *Learner comparison.* Rule: boosted trees stay unless another learner beats them by more than one household SE. On the 16 features: multinomial logit -0.9497 and random forest -0.9521 against -0.9362, behind by about 20 SE (`inversion_targets_grid.md`). Neither alternative was tuned.
+- *Feature challengers.* Rule: a feature is adopted only if its gain exceeds 2 household SE and 1 Nadeau–Bengio SE. Added to the 13 features without them: region +0.0026, household size +0.0044, other household income +0.0038, all three +0.0101 (19.5 household SE, 16.9 Nadeau–Bengio SE), at a cost of 0.003 in employment uncertainty (`inversion_targets_grid.md`). All three were adopted (Dec 23). The partner's work status did not meet the rule (`inversion_build.md`).
+- *Calibration tables.* Predicted against actual share working by decile of predicted probability, by targeting group and by quintile, with household-clustered SEs. With the final model the groups and quintiles are exact; nine deciles are within 1.6 SE, and the top decile is under-predicted by 1.1 points (0.884 predicted, 0.895 actual, 2.9 SE) (full-sample report).
+- *Correction by bins, tried and dropped.* The first builds added constants for 10 bins of predicted employment whenever some decile was off by more than two SE. The rule fired on thin evidence (largest gap 2.0 and 2.9 SE in the two feature sets; a well-calibrated model trips it about a third of the time) and moved $\lambda$ by 0.002 to 0.004 (`inversion_targets_grid.md`). It was dropped on Dec 23 in favor of the quintile constants; before them the model overstated top-quintile employment by 1.2 points. `calib_fit_employment_bins()` remains in the code, unused.
 
-## Part 4. Simulation shocks (Cardell construction)
+### 3.3 Employment terms and the normalization
 
-### 4.1 Construction
+Because $I^0_{f,e}=0$ in every state (§3.1; for pair rows the family average of zeros),
+$$a_f(e)=\log P^0_f(e)-\log P^0_f(\text{none}),$$
+and the baseline reproduces $P^0_f$. Each family's baseline money term has been absorbed into its care terms, as v1 and v2-dev absorbed it into their per-family intercepts.
 
-For family $f$, draw index $r$ (`epsilon_id`), nest $e$, and pseudofamily $p$:
-$$
-\varepsilon_{p,e,\mathbf c} = \eta_{f,e} + \lambda\,\nu_{p,e,\mathbf c}, \qquad \nu \stackrel{iid}{\sim} \text{Gumbel}(0,1), \qquad \eta_{f,e} = \lambda \log S_{f,e},
-$$
-where the $S_{f,e}$ are iid **positive $\lambda$-stable** variables with Laplace transform $\mathbb E[e^{-tS}] = e^{-t^\lambda}$. They are drawn by **Kanter's formula**:
-$$
-S = \frac{\sin(\lambda U)}{(\sin U)^{1/\lambda}}\left[\frac{\sin\big((1-\lambda)U\big)}{E}\right]^{(1-\lambda)/\lambda}, \qquad U\sim \text{Unif}(0,\pi),\ E\sim\text{Exp}(1)\ \text{independent}.
-$$
-At $\lambda=1$, $S\equiv1$ and $\eta\equiv0$, which gives a flat logit.
+After a change in budgets, with $\Delta V=V-V^0$, the model is
+$$P_p(\mathbf c\mid e)\propto q_p(\mathbf c\mid e)\,e^{\Delta V_{p,e,\mathbf c}/\lambda},\qquad
+I_{p,e}=\log\sum_{\mathbf c}q_p(\mathbf c\mid e)\,e^{\Delta V_{p,e,\mathbf c}/\lambda},\qquad
+P_f(e)\propto P^0_f(e)\,e^{\lambda I_{f,e}}.$$
+So every response is a re-weighting of the family's baseline probabilities by its own change in the money term.
 
-### 4.2 Proof that this gives the nested-logit GEV distribution
+What the normalization assumes:
 
-Let $B_k$ be the options in nest $k$. Conditional on $S_k$, $\varepsilon_j\le x_j$ is equivalent to $\nu_j \le x_j/\lambda - \log S_k$. So
-$$
-\Pr(\varepsilon_j \le x_j\ \forall j)
-= \mathbb E\!\left[\prod_k \prod_{j\in B_k} \exp\!\big(-S_k\, e^{-x_j/\lambda}\big)\right]
-= \prod_k \mathbb E\!\left[\exp\!\Big(-S_k \sum_{j\in B_k} e^{-x_j/\lambda}\Big)\right]
-= \exp\!\left(-\sum_k \Big(\sum_{j\in B_k} e^{-x_j/\lambda}\Big)^{\lambda}\right).
-$$
-The last step uses the stable Laplace transform with $t=\sum_{j\in B_k} e^{-x_j/\lambda}$. The result is the GEV CDF that generates the nested-logit probabilities in §2.2.
+- **The baseline probabilities are taken as each family's true choice probabilities** at baseline budgets, whatever $(\beta,\rho,\lambda)$ are. The cross-section therefore says nothing about the parameters: they are identified by the three elasticity targets alone.
+- **Differences in net income across families and across work states at baseline carry no separate information.** A family's return to work affects baseline employment only as far as the employment model's features capture it.
+- **Everything the baseline probabilities leave unexplained is a transitory taste shock** with the nested-logit distribution, drawn independently of budgets.
+- Per-family terms are fixed over simulated years and policies.
 
-- **Marginals:** taking a single $j$ gives $\exp(-e^{-x_j})$, a standard Gumbel.
-- **Within-nest correlation:** $\operatorname{Var}\varepsilon = \pi^2/6$ and $\operatorname{Var}(\lambda\nu)=\lambda^2\pi^2/6$, so $\operatorname{Cov}(\varepsilon_j,\varepsilon_{j'}) = \operatorname{Var}\eta = (1-\lambda^2)\pi^2/6$ and the correlation is $1-\lambda^2$.
-- **Corollary used below:** if $G$ is a standard Gumbel independent of $S$, then $\eta + \lambda G$ is a standard Gumbel. The proof is the same calculation with a single option.
-
-### 4.3 Implementation on v2-dev's draw loop; persistence across scenarios
-
-**Today (3c:1762–1821).** Each type's rows are expanded `n_draws_per_record` times (`unit_row`, `epsilon_id`). With `set.seed(year_seed + i)` per type (3c:1771, 1787), the loop draws one column of standard Gumbels at a time (`-log(-log(runif(n_total)))`, in catalog order), adds `V_log[unit_row, j]` (the stored $\log p$, 3c:1518–1538), and keeps a running argmax with strict `>`. Draws are common random numbers across the scenarios of a year because row order, $K$ and the seed are the same.
-
-**Redesign, on the same loop.**
-- **$\nu$:** keep the same column-streamed Gumbel stream (same seed, same RNG order). Add $w_{p,e,j}/\lambda$ instead of `V_log`, and keep **three running maxima and argmaxes per row, one per nest** (nest = the catalog's `employment_choice` of column $j$). After the loop, $G_{p,e} = \max_e - I_{p,e}$ (§4.4).
-- **$\eta$:** drawn from a **separate** seeded stream (e.g. `set.seed(year_seed + 100 + i)`) [verify: offset], per (family, `epsilon_id`, $e$) in a fixed family order, so the $\nu$ stream stays aligned with today's draws.
-- **Stored quantities.** `final_choice_matrices[[type]]` stores $w/\lambda$ (n × K), $I_{p,e}$ (n × 3), $\alpha^E$ (n × 3, already shifted) and $\lambda$ instead of `V_log`. Memory is similar.
-- **Collapse.** Unchanged: `extract_matrix_at_choices()` and all 3d lookups need only the chosen column index.
-- **Persistence.** The **primitive** draws $(U_{f,e,r}, E_{f,e,r}, \nu_{p,e,\mathbf c,r})$ are fixed per family (and pair) × `epsilon_id` and reused in every scenario of a year. **Derived** quantities change with $V$: the argmax, $I$, and the realized excess $G$ below. The memo's earlier aim of hash-keyed primitives is replaced by the cheaper compliant approach: sort each type's rows by (`hh_id`, `parent_unit_id`, `pseudofamily_id`) before drawing, so the stream is a function of the IDs present [verify: whether `prepare_parent_units()` output is already in this order; if not, sorting changes today's draws and the regression test below must sort both].
-- **Regression test.** At $\lambda=1$ ($S\equiv1$, $\eta\equiv0$, flat logit), 1- and 2-child families must reproduce today's draws (same seed, same $\nu$ stream; $\max_e(\alpha^E_e+I_{p,e}+G_{p,e})$ is the joint argmax of §4.1). 3+ families differ by design (one employment draw per real family, §4.4).
-
-### 4.4 Families with 3+ children: one employment draw, coupled to the pairs' care draws
-
-For each pseudofamily and nest, define the **realized excess**
-$$
-G_{p,e} = \max_{\mathbf c}\big(w_{p,e,\mathbf c}/\lambda + \nu_{p,e,\mathbf c}\big) - I_{p,e}.
-$$
-By the standard Gumbel max property, $G_{p,e}$ is a standard Gumbel **independent of the argmax** $\mathbf c^*_{p,e}$. The $G_{p,e}$ are iid across pairs (distinct $\nu$), and the maximum of $K$ iid standard Gumbels is a Gumbel with location $\log K$. So
-$$
-G_{f,e} = \max_{p\in f} G_{p,e} - \log K_f \ \sim\ \text{Gumbel}(0,1).
-$$
-The maximum is a grouped max over the family's pair rows with the same `epsilon_id` (`hh_id`, `parent_unit_id`, `epsilon_id`). Then:
-- **employment:** $e^*_f = \arg\max_e\ \alpha^E_e(Z_f) + \lambda I_{f,e} + \eta_{f,e} + \lambda G_{f,e}$, broadcast to the family's pair rows;
-- **care:** each pair takes its own argmax $\mathbf c^*_{p,e^*_f}$ within the chosen nest.
-- **Caregiver units:** $e^*_f=e^{\text{obs}}_f$; care is the argmax within that nest.
-
-**Exactness.**
-- By the corollary in §4.2, $\eta_{f,e} + \lambda G_{f,e}$ is iid standard Gumbel across $e$. So $\Pr(e^*_f=e)$ is exactly the upper-level logit in $\alpha^E + \lambda I_{f,e}$.
-- The employment draw depends on the $\nu$'s only through the $G$'s, which are independent of the within-nest argmaxes. So each pair's care given $e^*_f$ is exactly $P_p(\cdot\mid e^*_f)$.
-- **Reduction to Cardell for $K_f=1$:** $G_f = G_p$, and
-  $$\alpha^E_e + \lambda I + \eta + \lambda G = \max_{\mathbf c}\big(\alpha^E_e + w_{e,\mathbf c} + \eta_e + \lambda\nu_{e,\mathbf c}\big),$$
-  so the rule is the joint argmax of §4.1.
-- **Average over pairs (adopted Dec 19, 2026; replaces the max above as the default).** $G_{f,e} = -\log\big(-\log F_K(\bar G_{f,e})\big)$ with $\bar G_{f,e} = K^{-1}\sum_{p\in f} G_{p,e}$ and $F_K$ the CDF of the mean of $K$ iid standard Gumbels (no closed form; tabulated by FFT convolution in `resources/gumbel_mean_cdf.csv`, `src/misc/make_gumbel_mean_cdf.R`). $G_{f,e}$ is again exactly standard Gumbel and a function of the $G_{p,e}$ only, so both exactness arguments above hold unchanged; the family's employment shock now reflects all pairs equally instead of the luckiest pair. The max rule stays available (`draw_nested_choices(pair_rule = 'max')`) for comparison.
-
-### 4.5 Effect on child-earnings outputs (LATE)
-
-The LATE matrices are exact potential differences: $L[x,y]=g(y)-g(x)$ with $g(k)=L[\text{Parent Only},k]$. v2-dev regenerated them (`src/misc/make_late_matrices.R`); the merged branch builds the 7-type matrices (merged Home-Based) from that script, and additivity was re-verified at about $5\times10^{-16}$. Each child's **expected** earnings effect therefore depends only on the baseline and policy marginals, $\sum_y P^{\text{pol}}(y)g(y) - \sum_x P^{\text{base}}(x)g(x)$. It does not depend on how shocks are coupled across scenarios.
-
-The coupling in §4.3–4.4 affects only transition outputs (switch counts, from→to tables) and Monte Carlo noise. Proof and example: `/nfs/roberts/project/pi_nrs36/hre2/repositories/late_additivity_note.tex` (its numerical examples use the pre-v2 matrix values; the argument is unchanged).
-
-### 4.6 Employment targeting in projection years
-
-Today `probs_from_base_utility()` (3c:434–470) adds one scalar $\delta_g$ per targeting group to $V$ in every working column. Under the nested model that is wrong for 3+ families: adding $\delta$ to every pair's $w$ raises each $I_{p,e}$ by $\delta/\lambda$, so $\lambda I_{f,e}$ rises by $K_f\delta/(m_f-1)=(m_f/2)\delta$.
-
-- **Change:** the shift moves onto $\alpha^E$: $\alpha^E_{\text{pt}}+\delta_g$ and $\alpha^E_{\text{ft}}+\delta_g$, a single scalar per group on both working nests, applied once per real family. The pt/ft mix within working is unchanged, as today.
-- The closed form `emp_prob_with_shift()` (3c:854) stays exact, because the working odds scale by $e^{\delta}$. `build_emp0_cache()` (3c:908), `solve_employment_shifts()` (3c:955) and `solve_group_employment_shift()` (3c:983) are reused with $\text{emp0}_f=P_f(\text{pt})+P_f(\text{ft})$ shared by all pairs of a family and weights `per_weight_pc` over pair rows (sum $W_f$). Only $\alpha^E+\lambda I_f$ is needed for the shift solve, not the full probability matrix.
-- Caregiver units are excluded (`pc_group = 'caregiver'`), as today.
-- Base rates: 3b's `compute_baseline_employment_rates()` (§2.6); targets are base rate × CBO growth from the calibration year, unchanged.
+**Exactness** (saved fit): the baseline reproduces the care probabilities to 9e-14 and the employment probabilities to 5e-14.
 
 ---
 
-## Part 5. Outer loop: $(\beta,\rho,\lambda)$ to three elasticities
+## Part 4. Exports and use in the simulation
 
-### 5.1 Targets
+### 4.1 What the calibration writes
 
-Each elasticity is computed from the fully refit model's probabilities, with employment and care both free to respond. (a) and (b) are arc elasticities $\Delta\log(\text{outcome})/\log(1.01)$ from a 1% perturbation; (c) keeps v2-dev's percent-change ratio (`pct_mode`, 2a:663, 2a:789). All perturbations are operations on `compute_policy_components()` outputs at the calibration prices; none re-derives taxes, subsidies or credits. $Y$ is held fixed in (a) and (b), as in v2-dev's helper (so the CDCTC's crowd-out of the CTC is not re-evaluated). For 3+ families, $B$ is rebuilt from the perturbed per-child costs, so the other children's costs move with the pair's.
+Under `<run>/estimation/`:
 
-| | Elasticity | Target | Perturbation | Outcome | Units and weights |
-|---|---|---|---|---|---|
-| (a) | Own-price, paid center-based care, **participation** | `DEFAULT_CARE_ELASTICITY_TARGET` $=-0.468$ (`constants.R:182`) | parents' **out-of-pocket** cost of High- and Low-Priced Center-Based only: $C^{(a)}_{p,e,\mathbf c} = C_{p,e,\mathbf c} + 0.01\sum_{k}\mathbf 1[c_k\in\mathcal C^{\text{ctr}}]\,C^{\text{child}}_{k\mid p,e,\mathbf c}$ (§2.7) | expected number of children in High- or Low-Priced Center-Based (either hours) | all children, **including caregiver units**; `child_weight.k` on pair rows |
-| (b) | Caregiver employment w.r.t. care cost | `DEFAULT_CARE_COST_ELASTICITY_TARGET` $=-0.15$ | all out-of-pocket care costs × 1.01: $C\times1.01$ ($C$ net of subsidy and CDCTC), as `compute_pooled_cost_elasticity_crra()` (2a:711) does | caregiver employment share (pt + ft) | real families, caregiver units excluded; $W_f$ |
-| (c) | Caregiver work hours w.r.t. non-labor income | $-0.05$ (now a literal at 2a:373 and 2a:1727; add `DEFAULT_INCOME_ELASTICITY_TARGET`) | untaxed lump sum added to $Y$, proportional to expected $Y$ (as in `compute_pooled_income_elasticity_crra()`, 2a:789) | expected caregiver work hours | real families, caregiver units excluded; $W_f$ |
-
-- **Target (a):**
-  - $-0.468$ is the median of the Budget Lab's own literature review, **not** Herbst. The `constants.R` comment is corrected on this branch (37d5ab1). Confirmed on Dec 16 as a participation elasticity.
-  - **Option:** an hours version, where the outcome is expected annual hours in those two options.
-  - The perturbation uses the expense-share attribution of §2.7, because subsidy and CDCTC are not split by child in v2-dev. **Flagged as the implementation choice to confirm at check-in.**
-  - Zero-price options are excluded: Unpaid Center-Based has a price fixed at 0, and Home-Based includes unpaid users with a zero wedge. A proportional cost shock cannot move them.
-  - Caregiver units are included (their care responds to $V$; §2.8). **Flagged for confirmation.**
-  - (a) is a **new** function. The current `compute_pooled_paid_care_elasticity_crra()` (2a:762) perturbs **all** costs, measures **all** paid hours (including Home-Based and Other Paid; `paid_care_types` at 2a:522), is dollar-weighted, and has the weighting bug in §2.6.
-- **Target (b):** the pair (b), (c) was pinned on Nov 20. "Care cost" is out-of-pocket cost net of subsidies and the CDCTC (confirmed Dec 17: this is the cost the employment elasticity w.r.t. childcare prices is defined on).
-- **Wage elasticity:** **not** a target ($0.35$, `DEFAULT_WAGE_ELASTICITY_TARGET`). It is reported from the refit model using the shells' `pt_101` / `ft_101` states (`Y_perturbed`), which exist for the calibration year only. Keep `Y_perturbed` in the calibration data.
-- **CLI.** The target plumbing knows two targets (`calib_target{1,2}-{name,value}`; config.R:45–48, 141–160; `valid_names` at 2a:1694). Extend it for three targets, a center-target name (participation or hours), and $\lambda$ options.
-- Units whose $Y$ does not vary with $e$ (§2.1) stay in (b) and (c) and contribute only through the cost side of $V$.
-
-### 5.2 Procedure
-
-- **Reference point:** $(\beta,\rho)$ from v2-dev's own (old-method) calibration on the 2024 shell interface 202612141823 (SLURM job 37453946, `-A 202612141823 --nsece-year 2024 --setup-only`, run from a clean v2-dev checkout), with $\lambda=0.5$ [verify: values not yet available; v2-dev writes one pooled $(\beta,\rho)$ per type in `demand_params_2024.yaml`]. Pre-v2 production values are not comparable (MAGI budgets, credits inside $Y$ and $C$, shells, Stanford-multiplier prices). Run the full inner loop there and **freeze the tree structures** (splits) of $\alpha^C$ and $\alpha^E$.
-- **For each candidate $(\beta,\rho,\lambda)$:**
-  1. recompute $V$ (from the stored $NI$ and the current $B$);
-  2. **refit leaf values** of the frozen trees by Newton steps on the same objectives;
-  3. refit $\kappa$;
-  4. recompute inclusive values;
-  5. refit the $\alpha^E$ leaves;
-  6. run the constants contraction (Step 4), including the caregiver-unit constants;
-  7. evaluate (a)–(c).
-- **Solve:** three equations in three unknowns, with $\lambda\in(0,1]$ and $\rho$ in its current admissible range ($0<\rho<0.15$, the v2-dev grid; 2a:893). Freezing the structure makes the elasticities smooth in $\theta^{\text{out}}$.
-- **At the solution:** re-select the tree structure (run the full inner loop again), re-solve once, and confirm all three elasticities are within tolerance.
-- **Outputs.** The new demand file must keep the `tax_shells: <id>` stamp that `validate_tax_shells()` (`load_tax_shells.R:39`, called at 3a:51) checks.
-
----
-
-## Part 6. Testing plan
-
-A 1% calibration sample (`-a 1`) cannot run against the tax shells today: the shells hold taxes for one 100% ACS interface, and `validate_tax_shells()` compares whole-file md5s of `acs_tax_states_<year>.csv`. A fix is proposed (sampled runs borrow each sampled unit's earnings and tax-state rows from the shell-build interface; on the colleague discussion list, item 6, to be discussed with John). Until it lands:
-
-1. **Data step first.** Rewrite 2a's data step (keep `budget()`; replace the probability matrix with our labels at the observed nest; save per-child cost shares; remove the stop guard at 2a:1505–1521) and write `calibration_<type>_2024.csv` (or an `.rds`) on the full 2024 interface [verify: file format for the K-column matrices]. The calibration interface is the merged branch's 2024 ACS interface whose `acs_tax_states_2024.csv` matches the shell manifest (merge verification, step 5).
-2. **Inner loop, staged, with a check-in.**
-   - Build the inner loop (Steps 1–4) first. Develop it standalone on subsampled rows of `calibration_<type>_2024.csv`, sampled by household so all pairs of a family stay together.
-   - Then run it on the full 2024 calibration data and report: fit-to-$\hat p$ TV, the exactness residuals, the diagnostics, the caregiver-unit fit, and the weighted share of units whose $Y$ does not vary with $e$.
-   - Check in before building the outer loop and the simulation changes.
-3. **Smoke test of the full pipeline:** `Rscript src/main.R -r policy_bc_smoke -A <shell interface> --nsece-year 2024 --sim-sample 1` (calibration runs on the full interface; simulation on 1%), and `-C <calibration interface> --nsece-year 2024 --sim-sample 1` for simulation-only checks. On Bouchet, through `slurm/launch_array.sh --nsece-year 2024`. 2019 runs are for comparison.
-4. **Full run**, then compare with **v2-dev's own calibration on the same shell interface** (job 37453946), so that only the calibration method differs. Compare on:
-   - baseline fit: care shares, employment by group, concordance, and the diagnostic cells;
-   - the three elasticities, plus the old reporting set by AGI quintile;
-   - `policy_bc_smoke` results: costs, take-up, employment, and child-earnings effects.
-   The 3d weighting fixes (§2.6) are a separate commit, so their effect on outputs can be reported separately.
-5. **Smoother-$\alpha$ sensitivity.** Refit with half the rounds, or with depth 1, and recalibrate the outer loop. Compare **distributional** results (responses by income, family type, and child age) against the baseline design. This shows how much policy responses depend on the chosen $\alpha^C$ complexity, which the cross-section cannot identify.
-6. **Unit tests** (`tests/`, `Rscript tests/run_tests.R`):
-   - Kanter draws: Laplace transform and within-nest correlation $1-\lambda^2$;
-   - §4.4 coupling: simulated $\Pr(e)$ and $\Pr(\mathbf c\mid e)$ match the closed form for $K=1,3,6$;
-   - §4.3 regression: at $\lambda=1$, 1- and 2-child draws equal today's;
-   - custom-objective gradients by finite differences;
-   - score-equation exactness after the contraction;
-   - base-year employment shift is zero on the calibration data;
-   - weight identities in §2.6 ($\sum_{p\in f}$ `per_weight_pair` $=\tfrac{m_f}{2}W_f$, $\sum_{p\in f}$ `per_weight_pc` $=W_f$);
-   - per-child cost shares sum to the pair's $C$ (§2.7).
-
----
-
-## Part 7. Considered and dropped
-
-- **Shrinkage parameter** ($\alpha = s\,\alpha^{\text{fine}} + (1-s)\,\alpha^{\text{group}}$). Dropped because there is no target for heterogeneous responsiveness to set $s$. The smoother-$\alpha$ sensitivity run covers the question.
-- **Sequential shock draw for 3+ families** (employment first, then care drawn conditionally). Rejected in favor of §4.4, which couples the employment draw to the pairs' own care draws and is exact.
-- **CV for $\alpha^C$ complexity.** Invalid on deterministic labels (§3 Step 1).
-- **Income as a feature** in $\alpha^C$ or $\alpha^E$. Excluded; income effects come only through $V$.
-- **Potential wage in $Z$.** Excluded; wage effects come only through $Y$.
-- **Finer exact-match cells** (e.g. income × nest). Not adopted, because each added exact cell moves the fit toward the old inversion. Income-group constants are contingent (Part 3).
-- **Employment shift on $V$** (today's placement). Dropped: with the averaged family inclusive value it gives 3+ families an $m/2$ times larger shift (§4.6).
-- **Changing `per_weight1/2` to $W/(m-1)$.** Dropped: it would overstate every family-level total by $m/2$ (§2.6).
-- **Target (a) as a price perturbation through `compute_policy_components()`** (raise center prices 1% and recompute subsidy and CDCTC). Not adopted: the target is defined on parents' out-of-pocket cost (§5.1).
-- **Boosted $\alpha^C$ or per-unit inversion for caregiver units.** Not adopted: their labels are a few constant distributions, so a constants-only fit reproduces them (§2.8).
-- **A temporary side path keeping v2-dev's employment RF** so the old 2a could run on this branch. Not adopted (merge plan, decision 11).
-
----
-
-## Part 8. Code touched (planned)
-
-| File | Change |
+| File | Content |
 |---|---|
-| `src/1_processing/1b_acs_processing.R` | save counterfactual-$e$ child care marginals for children in 3+ families (budget-term start; prediction from the chain, ≈1b:1187–1240). Caregiver-unit labels are already in the chain's format (1b:1244–1305) |
-| `src/2_calibration/2a_calibration.R` | data step: keep `budget()` (2a:255–270) and `raise_wages()`; labels from the merged 1b at the observed nest; per-child cost shares; remove the stop guard (2a:1505–1521). Replace `compute_alpha_matrix()` (2a:401) and the 2-target search (2a:840–1005) with the inner loop (Steps 1–4) and 3-target outer loop; new center own-price elasticity (participation and hours); weights per §2.6 (replaces 2a:482–489); caregiver-unit constants; `calibration_details.yaml` header (stale "Paid care elasticity (−0.5)" text) |
-| `src/shared_functions/prepare_parent_units.R` | new `per_weight_pair` $=W/(m-1)$ after `pseudofamily_split()` (leave `per_weight1/2`, `per_weight_pc` unchanged); family index and $m_f$, $K_f$ on pair rows; $Z$ features (`n_members`, `single_father`, partner employment, family-level child ages) |
-| `src/shared_functions/compute_policy_components.R` | per-child out-of-pocket helper (§2.7) for $B$ and target (a), operating on this function's outputs; $B$ stays out of `C_matrix` |
-| new shared functions (one per file) | `compute_nested_probs()`, care custom objective, inclusive values ($I_{p,e}$, $I_{f,e}$), budget term $B_{p,e}$, constants contraction, Kanter draws |
-| `src/shared_functions/compute_probs_from_alpha.R` | unchanged; the nested model does not use it (three reference zeros) |
-| `src/3_simulation/3a_initialize_simulation.R` | load the new model objects ($\alpha^C$, $\kappa$, $\alpha^E$, caregiver constants, $\lambda$, row and family IDs) instead of `alpha_<type>_<year>.rds` (3a:297–319); keep the `validate_tax_shells()` stamp check (3a:51–56) |
-| `src/3_simulation/3b_run_simulation_year.R` | `compute_baseline_employment_rates()` (3b:767–823): keep `per_weight_pc`; update the comments at 3b:126–135 (`p_employment` is now the observed indicator, not RF probabilities) |
-| `src/3_simulation/3c_run_scenario.R` | `match_alpha_to_parent_units()` (3c:311) → match the new objects by the same keys; `compute_base_utility_matrix()` (3c:367) and `compute_base_utility_list()` (3c:874): add $B$ before $u_\rho$; `probs_from_base_utility()` (3c:434): nested probabilities, shift on $\alpha^E$; `build_emp0_cache()` / shift solve (3c:908–1060): family-level $P_f$; `get_total_demand()` (3c:1067): family index; `alpha_full_list` (3c:1248–1261); final budgets and `final_choice_matrices` (3c:1486–1538): store $w/\lambda$, $I$, $\alpha^E$, $\lambda$; draw loop (3c:1762–1821): Cardell shocks, per-nest running maxima, §4.4 coupling, caregiver units pinned |
-| `src/3_simulation/3d_accumulate_results.R` | child-additive fiscal items at `per_weight_pair` (3d:962–985, 3d:1049–1107, 3d:1170–1194); poverty family deltas at $1/K$ and child deltas at $1/(m-1)$ (3d:1767, ≈1910–1925); `aggregate_year_employment()` baseline probability (3d:566–591) from the model's $P_f(e)$ instead of `p_employment` [verify: or keep observed and rename]; one employment outcome per real family |
-| `src/3_simulation/slurm.R` | same changes as 3b where it recomputes base rates (slurm.R ≈316) and calls the draw/collapse code |
-| `src/main.R` | `copy_interface` patterns for the new calibration outputs (main.R:257–259; today `^alpha_.*\\.rds$`) |
-| `src/shared_functions/load_tax_shells.R` | none expected; the new demand file must carry `tax_shells` so `validate_tax_shells()` (:39) passes |
-| `src/misc/config.R`, `slurm/launch_array.sh` | three targets, center-target name (participation or hours), $\lambda$ options; pass-through flags |
-| `src/shared_functions/constants.R` | add $\lambda$ default, boosting settings, `DEFAULT_INCOME_ELASTICITY_TARGET` ($-0.05$). `DEFAULT_CARE_ELASTICITY_TARGET` comment already corrected (37d5ab1). `DEFAULT_NSECE_YEAR` is still 2019 (`constants.R:109`); production runs pass `--nsece-year 2024` [verify: whether to change the default] |
-| `tests/` | unit tests of Part 6 item 6 |
-| `README.md`, `CLAUDE.md` | document the new calibration, outputs, options and testing recipe |
+| `demand_params_<year>.yaml` | $\beta$, $\rho$, $\lambda$; `model: nested_logit`, `calib_method: inversion`, `per_family_preferences: yes`; targets, achieved elasticities, `targets_met`; tax-shell id; employment-model settings |
+| `alpha_c1_<year>.rds`, `alpha_c2plus_<year>.rds` | per row, keyed on (`hh_id`, `parent_unit_id`, `pseudofamily_id`): `care_alpha` (rows × 39 or 507), `a_emp` (rows × 3), `m`, `fixed_emp`, and for pair rows of 3+ child families `p_care_ref` (`export_nested_demand()`). 88,360 one-child rows and 36,783 two-or-more rows in 2024 (saved fit) |
+| `data/calibration_inversion_<year>.rds` | employment model results, check tables, search, summary measures |
+| `data/calibration_employment_fit_<year>.rds` | the employment fit, reusable with `--calib-emp-reuse` |
+| `data/calibration_inner_data_<year>.rds`, `data/calibration_inversion_targets_<year>.rds`, `data/calibration_outer_trace_<year>.csv` | budgets and features; $q$ and $P^0$; the search trace. The first two are not rewritten by a run that reuses an employment fit |
+
+**Parameter precision.** The file is written with 17 significant digits (`write_demand_params_full_precision()`), enough to read a double back exactly. The care terms contain $V^0$ at the exact $\beta$ and $\rho$, so a rounded parameter file would not reproduce the baseline. The default (redesign) path writes 15 digits, which a unit test shows does not round-trip.
+
+### 4.2 How the simulation uses the terms
+
+`3c` matches rows by key (`match_alpha_to_parent_units()`), computes $V$ at the current prices and policies with net income deflated by $\pi$ and $B$ subtracted on pair rows (`compute_base_utility_matrix()`), forms $w=\alpha^C+V$, and gets probabilities from `compute_nested_probs()` (`probs_from_base_utility()`). The simulation reads the export files only; it does not need `--calib-method`.
+
+### 4.3 Shocks
+
+Discrete choices are drawn with Cardell's construction (`draw_nested_choices()`):
+$$\varepsilon_{p,e,\mathbf c}=\eta_{f,e}+\lambda\,\nu_{p,e,\mathbf c},\qquad \nu\ \text{iid standard Gumbel},\qquad \eta_{f,e}=\lambda\log S_{f,e},$$
+with $S$ positive $\lambda$-stable ($\mathbb E[e^{-tS}]=e^{-t^\lambda}$), drawn by Kanter's formula. Conditional on $S$, $\Pr(\varepsilon_j\le x_j\ \forall j)=\prod_e\exp(-S_e\sum_{j\in e}e^{-x_j/\lambda})$; taking the expectation gives $\exp(-\sum_e(\sum_{j\in e}e^{-x_j/\lambda})^\lambda)$, the nested-logit GEV distribution. The same primitive draws are used in every scenario of a year, so differences between scenarios are not draw noise. At $\lambda=1$, $\eta=0$.
+
+### 4.4 Shocks for families with three or more children under 5
+
+For each pair row and nest the realized excess $G_{p,e}=\max_{\mathbf c}(w_{p,e,\mathbf c}/\lambda+\nu_{p,e,\mathbf c})-I_{p,e}$ is standard Gumbel and independent of which cell wins. The family term is $G_{f,e}=-\log(-\log F_K(\bar G_{f,e}))$, with $\bar G_{f,e}$ the mean of the family's $K$ values and $F_K$ the tabulated distribution of the mean of $K$ standard Gumbels (`resources/gumbel_mean_cdf.csv`). It is again standard Gumbel, so employment, chosen as $\arg\max_e\,a_f(e)+\lambda I_{f,e}+\eta_{f,e}+\lambda G_{f,e}$, has exactly the probabilities of §2.2, and each pair row then takes its best cell in that nest.
+
+### 4.5 Price wedges, sub-samples and price models
+
+- **Price wedge.** A family's hourly price is its wedge times the sector price. The wedge is the household's payment per hour used divided by the sector's posted full-time rate per hour, drawn once per family from per-care-type models and held fixed (`compute_price_wedge_cache()`, `PRICE_WEDGE_SPECS`; `price_wedge_investigation.md`).
+- **Wedges are kept from calibration in sub-sampled runs.** Each family's care terms contain $V^0$ at its own calibration wedge. Wedges are random draws over the rows of the tables passed in, so a sub-sample would give every family a new draw. When the parameter file has `per_family_preferences` and `--sim-sample` is below the calibration sample, `3a` draws the wedges on the full tables, as calibration did, and then cuts them to the sample.
+- **Price models are stored in the interface** (`estimation/models/price_qrf_models_<survey year>.rds`), and `-N`, `-A`, `-C` copy them, so a calibration and every simulation built on it use the same models. For an interface built before this (the five candidate calibrations of §5.4), the code folder's cache is accepted only if it reproduces the interface's `price_summary.csv` and carries the current specifications; otherwise the run stops (`integration_report.md`).
+
+### 4.6 Employment targeting in simulated years
+
+*As of this writing the code described here is commit fdbb46e on `integration-inversion`; it is not yet on `v2-dev-rf-calib-revisions`, whose head (db960e6) still computes base rates on the first simulated year's aged weights.*
+
+- **Shift.** In the baseline of each simulated year the solver adds one constant per targeting group to $a_f(\text{pt})$ and $a_f(\text{ft})$, once per real family, so that the group's employment rate equals its target (`solve_employment_shifts()`; the part-time/full-time odds are unchanged). Counterfactual scenarios keep the baseline's shifts. Caregiver units are not targeted. `--no-employment-targeting` skips it.
+- **Target.** $\text{target}_g(t)=\min\{\text{base rate}_g\times\text{projected growth of the group's employment rate from the data year to }t,\ 0.999999\}$ (`get_employment_targets()`; growth from `get_employment_rate_growth_factor()`).
+- **Base rate.** The group's employment rate in the calibration (data) year on that year's weights: the $W_f$-weighted share of primary caregivers at work among parent units with a child under 5, caregiver units excluded (`compute_base_employment_rates()`). It is computed once per run in `initialize_simulation()`, on the base tables before they are aged, and used unchanged in every year by single-process runs and by SLURM year jobs (the setup phase stores it in the handoff). With `--sim-sample` below 100 it is the rate of the simulated sample. On the full sample these are the observed group shares that the employment model's group constants reproduce (§3.2).
+- `-b` refuses a baseline whose recorded targets differ from the current run's.
+- **Before Dec 24, 2026** base rates were computed on aged weights (a single-process run on its first simulated year's; a SLURM year job, until 62f5656, on its own year's), which counted population reweighting on top of the projected growth. All runs cited in §5.4 predate the change.
 
 ---
 
-## Part 9. Open items / deferred
+## Part 5. Parameters and targets
 
-**Before or during implementation**
-- Record the reference $(\beta,\rho)$ from job 37453946 used to freeze tree structure.
-- Recompute the imputation seed-noise TV and the label-smoothness statistics on the merged 2024 interface (stopping threshold).
-- Confirm at check-in: the expense-share attribution of subsidy and CDCTC to children (§2.7; used by target (a) and $B$); caregiver units in target (a); the caregiver-unit concordance constant.
-- Units whose $Y$ does not vary with employment (§2.1): left as is; Harris to discuss with John (move dependents' earnings on the claimant's return, or exclude or down-weight them). Report their 2024 weighted share.
-- 1% calibration samples against the tax shells (colleague discussion list, item 6).
-- Income-group constants: decide after the first full run (add only if diagnostic misfit > ~2 pp).
-- Answered: 3d child-level outputs use child weights in allocation, $Q_d$ and child earnings, but not in fiscal items or poverty; fixed here (§2.6).
+### 5.1 The three targets
 
-**Post-2024** (consolidated list: `/nfs/roberts/project/pi_nrs36/hre2/post_2024_issues.md`)
-- §4.1: revisit all $\alpha^C$ and $\alpha^E$ features (income treatment including non-caregiver income; education, race, nativity, disability, older children; consistency between care and employment features).
-- §4.2 and §6.1: employment definition (ACS at-work vs. alternatives) and employment targets.
-- §5.1: average-over-pairs shock coupling for 3+ families.
-- §5.2: optional toggle that skips Monte Carlo draws and computes expected child earnings (and other per-scenario expectations) from probabilities when transition outputs are not needed. The audit is done: every 3d aggregator except prices, $Q_d$ and targeting uses draws.
-- A family-level CDCTC for 3+ families (removes the per-pair cap overstatement in §2.5).
-- §2.6: the imputation harness rerun on v2-dev labels (2024 first) is running in parallel with the redesign. It may reset the $\alpha^C$ complexity match (Stage A settings and seed-noise TV).
+All three are computed by `calib_elasticities()` from the model's probabilities at baseline budgets and at perturbed budgets, with the per-family terms fixed. Perturbations change net income only; taxes, subsidies and credits are not recomputed.
+
+| | Perturbation (1%) | Outcome | Measure | Who, weights |
+|---|---|---|---|---|
+| (a) (center-care own-price elasticity) | each child's out-of-pocket cost (§2.7) of High- and Low-Priced Center-Based care up 1% | number of children in those two options (part or full time) | $\Delta\log(\text{outcome})/\log(1.01)$ | all children, caregiver units included; child weights |
+| (b) (care-cost elasticity of employment) | all out-of-pocket care costs up 1%, including $B$ | share of caregivers working (part or full time) | $\Delta\log(\text{outcome})/\log(1.01)$ | families with a free employment choice; $W_f$ |
+| (c) (income-effect elasticity) | a lump sum equal to 1% of the family's expected $Y$ at baseline, added to every choice | expected annual work hours of the caregiver | percent change $/\,1\%$ | same as the row above |
+
+- The center-care own-price elasticity has an hours version (outcome: children's annual hours in those options; `--calib-care-measure hours`). It is reported, not targeted.
+- **Where the values come from.** For the center-care own-price elasticity, the audit (`hre2/elasticity_audit/elasticity_audit_summary.md`) found the earlier -0.468 to be a spreadsheet artifact and could not reproduce the Stanford team's -1.3 from its cited papers. The five estimates of center use among all families, working or not, are -0.24 (Blau & Hagy), -0.62 (Chaplin et al.), -0.97 (Heeb & Kilburn), about -1.0 (Michalopoulos & Robins) and -1.40 (Powell), with a median of about -0.97. The care-cost elasticity of employment (-0.15) and the income-effect elasticity (-0.05) are the targets v1 and v2-dev already used; the reports give no further derivation for them.
+- **Not a target:** the wage elasticity of caregiver employment, reported by `calib_wage_elasticity()` (caregiver earnings up 1% in the two working states, taxes and credits from the tax shells' `pt_101` / `ft_101` rows).
+
+### 5.2 The search
+
+`calibrate_outer_inversion()` solves three equations in three unknowns. Each evaluation re-inverts the care terms at the candidate $(\beta,\rho,\lambda)$ and computes the three elasticities; nothing is fit, so the elasticities are smooth in the parameters and an evaluation takes seconds.
+
+- Unknowns on an unconstrained scale: $\log\beta$; $\rho\in(0,0.5)$ and $\lambda\in(0.05,1)$ through logistic transforms. $\lambda=1$ is approached, not attained (a "bound" result in the reports is, for example, $\lambda=0.99998$ in the saved fit); a parameter within 0.001 of a bound is reported as binding.
+- Damped Gauss–Newton (Levenberg–Marquardt) steps with a finite-difference Jacobian, from `CALIB_DEFAULT_START` ($\beta$ = 3e-4, $\rho$ = 0.06, $\lambda$ = 0.9) or `--calib-start`.
+- **Stopping rule:** the sum of squared relative misses of the three targets below 3e-4 (`CALIB_OUTER_STOP_TOL`; each target within about 1%). `targets_met` in the parameter file records it. The search also stops after 150 evaluations (`--calib-max-evals`), or at a least-squares point when a bound binds.
+- If the rule is not met, the run also reports the two solutions that hit two targets exactly at $\lambda=1$.
+- `--calib-lambda` fixes $\lambda$ and searches the other two.
+- 2024 timing on 8 CPUs: 25 minutes with the employment fit (15 for the fit, 5 for the search), 4 minutes when the fit is reused (saved fit; full-sample report).
+
+### 5.3 What each parameter does, and the ceiling at $\lambda=1$
+
+To first order in a small change $\Delta V$ (derived here from the formulas of §3.3, not taken from a report):
+
+- within a state, $\Delta\log P_p(\mathbf c\mid e)=\big(\Delta V_{p,e,\mathbf c}-\mathbb E_q[\Delta V_{p,e,\cdot}]\big)/\lambda$: substitution between care options scales with $1/\lambda$;
+- between states, $\lambda\,\Delta I_{p,e}=\mathbb E_q[\Delta V_{p,e,\cdot}]$, the baseline-probability-weighted mean of $\Delta V$ in the state: $\lambda$ drops out.
+
+Consequences:
+
+- $\beta$ scales both the care-cost elasticity of employment and the center-care own-price elasticity.
+- $\lambda$ below 1 raises the size of the center-care own-price elasticity (through substitution within a work state) and leaves the care-cost elasticity of employment unchanged.
+- $\rho$ sets the income-effect elasticity: a lump sum changes choices only through the curvature of $u_\rho$.
+- So the ratio of the care-cost elasticity of employment to the center-care own-price elasticity at $\lambda=1$ is, to a close approximation, a property of the baseline probabilities and budgets, and it is the largest ratio the model can produce. A pair of targets with a higher ratio cannot be met; a lower ratio is met by lowering $\lambda$.
+
+Numerical evidence (Experiment 3, an earlier set of baseline probabilities; `alpha_inversion.md`): over a twelvefold range of $\beta$ the ratio moved from 0.1411 to 0.1401; lowering $\lambda$ from 1 to 0.5 moved the center-care own-price elasticity from -1.031 to -1.970 and the care-cost elasticity of employment from -0.145 to -0.144. The $\beta$ grid was not rerun on the current model.
+
+Since the ceiling depends on the baseline probabilities, it depends on how sharp the employment model is: a model that is more certain about each family responds less to costs. With the current model the ratio at $\lambda=1$ is 0.1451 (saved fit).
+
+### 5.4 The grid of targets for (a) (center-care own-price elasticity), -1.0 to -1.4
+
+**No value has been chosen.** The five calibrations below use the current employment model on interface `202612231025`, with the other two targets at -0.15 and -0.05. Source: full-sample report.
+
+| Target for the center-care own-price elasticity | -1.0 | -1.1 | -1.2 | -1.3 | -1.4 |
+|---|---|---|---|---|---|
+| Ratio of targets, care-cost elasticity of employment to center-care own-price elasticity | 0.150 | 0.136 | 0.125 | 0.115 | 0.107 |
+| $\beta$ | 1.6784e-4 | 1.7016e-4 | 1.7019e-4 | 1.7022e-4 | 1.7025e-4 |
+| $\rho$ | 0.03861 | 0.03827 | 0.03821 | 0.03816 | 0.03810 |
+| $\lambda$ | 1.000 (bound) | 0.935 | 0.852 | 0.782 | 0.722 |
+| Achieved center-care own-price elasticity | -1.0165 | -1.0999 | -1.1999 | -1.2999 | -1.4020 |
+| Achieved care-cost elasticity of employment | -0.1474 | -0.1500 | -0.1500 | -0.1500 | -0.1500 |
+| Achieved income-effect elasticity | -0.0500 | -0.0500 | -0.0500 | -0.0500 | -0.0500 |
+| Sum of squared relative misses | 5.6e-4 | 7.6e-8 | 7.5e-8 | 7.9e-8 | 2.2e-6 |
+| Stopping rule met | no | yes | yes | yes | yes |
+| Center-care elasticity in hours (not targeted) | -1.238 | -1.340 | -1.462 | -1.584 | -1.708 |
+| Wage elasticity of caregiver employment (not targeted) | 1.413 | 1.437 | 1.439 | 1.440 | 1.441 |
+| Calibration folder (`v2verify/2024/`) | `202612231345` | `202612231413_3` | `202612231413_2` | `202612231413_4` | `202612231412` |
+
+- **At -1.0** the target ratio (0.150) is above the model's ceiling (0.1451), so $\lambda$ goes to its bound and the search ends at a least-squares point that narrowly misses the stopping rule: the center-care own-price elasticity and the care-cost elasticity of employment are each off by about 1.7%. With two targets exact at $\lambda=1$: the center-care own-price and income-effect elasticities exact gives a care-cost elasticity of employment of -0.145; the care-cost elasticity of employment and the income-effect elasticity exact gives a center-care own-price elasticity of -1.034. All three are met exactly at $\lambda=1$ for a center-care target of -1.034.
+- **At -1.1 to -1.4** all three targets are met and only $\lambda$ changes materially.
+- Employment uncertainty (0.202) and the baseline probabilities are the same in all five.
+- The -1.4 search stopped at -1.402 because the rule was already met.
+
+Full-sample simulations on these calibrations (six report scenarios, 2026–2035, one draw per record, single process, L-BFGS-B solver, base rates on the first simulated year; full-sample report):
+
+| Target | -1.0 | -1.1 | -1.2 | -1.3 | -1.4 |
+|---|---|---|---|---|---|
+| Universal subsidy, ten-year net budget effect ($B) | -1,103.8 | -1,203.9 | -1,318.4 | -1,429.6 | -1,539.8 |
+| Mothers employed in 2030: baseline (%) | 63.8 | 63.7 | 63.7 | 63.6 | 63.7 |
+| ... change under the universal subsidy (points) | +7.9 | +8.3 | +8.9 | +9.6 | +10.1 |
+
+The other scenarios and the comparison with v1 and v2-dev are in the full-sample report and `note_for_john_anna_inversion.md`.
+
+---
+
+## Part 6. Known limitations
+
+1. **Wage elasticity of caregiver employment.** The model implies about 1.4 (1.41 to 1.44 across the five targets, §5.4). It is not targeted. The team has accepted this as a known limitation (Dec 22).
+2. **Baseline employment differs within a targeting group × income quintile only through the model's features.** Two families in the same group and quintile have different baseline employment probabilities only as far as the 16 features and the trees separate them. All remaining variation is treated as transitory taste shocks. The care-cost elasticity of employment the model can reach depends on this: a sharper employment model lowers the ceiling of §5.3 (with the stored wage, employment uncertainty was 0.154 and the targets were out of reach; `inversion_build.md`).
+3. **Care probabilities in unobserved work states rest on the cross-section.** They are the chain's prediction for the same family with work status and income percentile changed, so they assume that a caregiver who changed her work state would use care like observably similar families seen in that state. Selection on unobservables into work is not addressed. For families observed not working, the predicted paid-care share if the caregiver worked full time is 0.418 (0.479 among families observed full time; `inversion_build.md`).
+4. **The baseline probabilities are imputed, smoothed predictions**, treated as each family's true probabilities (§3.3). A family with a probability near 0 or 1 for an option responds little to any policy. The parameters are not identified by the cross-section.
+5. **Price wedges mix two hourly bases.** The household price divides the weekly payment by hours used; the sector price divides the posted full-time rate by 40. In 2024, center users under 20 hours a week have a mean wedge of 1.76 and those at 20 or more 1.23; the model draws from the pooled distribution and applies it to full-time hours. `note_for_john_anna_inversion.md` puts the resulting overstatement of subsidy cost at "something like 11%", a rough figure, not a re-simulation. The definition is the same in v1 and v2-dev.
+6. **One draw per record in full-sample runs.** Draw noise in the full-sample results is not measured. The earlier 1% runs with 10 draws gave 88% to 91% of the full-sample ten-year cost of the two subsidy scenarios; sample and draws were not separated (full-sample report).
+7. **Top decile of predicted employment** is under-predicted by 1.1 points (2.9 SE) since the bins were dropped (§3.2).
+8. **Tuning and scoring share folds.** The booster's settings are chosen on the same folds the held-out scores come from; a nested check was not run. The model check was not rerun after the quintile constants were added (they do not enter it).
+9. **Income adjustment details.** Units of the same household are each predicted with only their own caregiver's earnings moved; the observed state keeps past-year earnings of caregivers not now at work (§3.1).
+10. **Families with three or more children under 5:** the pair-average inclusive value is an approximation, $B$ holds the other children's care at calibration, and credits are computed per pair (§2.5).
+11. **Mechanical cost.** Because each family's imputed care probabilities are reproduced, who uses paid care at baseline differs by family; the ten-year mechanical part of the universal demand subsidy was $196B against $140B for the fitted (redesign) model, both in 1% runs (`inversion_targets_grid.md`).
+12. **Scope of what has run.** Processing under the switch needs the full ACS sample. All results here are 2024 data; the 2019 survey year had not been run under inversion when this was written. No full-sample run beyond 2035, with fiscal NPV, or through the SLURM array had been reported on the inversion model (full-sample report, `integration_report.md`); the 1% versions of those paths ran.
+13. **Old interfaces and price models.** For an interface without stored price models, the check cannot tell apart two model files trained on the same rows with the same specifications by different code or package versions (`integration_report.md`).
+
+---
+
+## Part 7. History
+
+What was tried before, and why it was set aside. Each result gives three numbers, in this order: (a) (center-care own-price elasticity), (b) (care-cost elasticity of employment), (c) (income-effect elasticity), against the targets of the time, -1.0, -0.15, -0.05.
+
+- **Fitted preference terms with the money term on (the redesign, Dec 16–20).** Care and employment terms were boosted trees fit inside the calibration, refit at each candidate $(\beta,\rho,\lambda)$. Result: -1.026, -0.053, -0.049; the care-cost elasticity of employment stayed near -0.05 in every run. At the calibrated $\beta$ the money term made the model nearly certain about each family's employment (employment uncertainty 0.110) and gave 10.6% of families less than a 1% chance of their observed state. An evaluation took about 20 minutes. (`checkpoint_stage1.md`, `mle_experiments.md`, `alpha_inversion.md`.)
+- **Intercept-only variants (Experiments 1 and 2, Dec 20).** Trees replaced by intercepts, pooled or by 24 cells. Calibrated to targets, the care-cost elasticity of employment reached only -0.068 and -0.056. With $(\beta,\rho,\lambda)$ estimated by maximum likelihood the estimates ran to the bounds ($\rho$ 0.5, $\lambda$ 0.05) and the elasticities nearly vanished: the cross-section does not support a money gradient of the calibrated size. (`mle_experiments.md`.)
+- **Per-family inversion, first version (Experiment 3, Dec 21).** Care in unobserved states from a care model fit with the money term off; employment from trees fit on the same families. Result: -1.031, -0.145, -0.050 with $\lambda$ at its bound. It showed that under inversion the ratio of the care-cost elasticity of employment to the center-care own-price elasticity is fixed by the baseline probabilities (§5.3). (`alpha_inversion.md`.)
+- **A scale on the family-specific baseline money term (Experiment 4, Dec 21–22).** Scales $\tau_E$, $\tau_C$ between the fitted models (1) and full absorption (0). The likelihood put both at 0; the best run reached -1.095, -0.132, -0.050. Less was gained than by inversion. (`tau_experiments.md`.)
+- **The v2-dev-style fallback (Dec 22).** Flat logit, per-family inversion, employment probabilities from v1's forest, which includes the stored hourly wage; two targets only. It hit -0.150 and -0.050 with the center-care own-price elasticity untargeted at -1.47. It surfaced two defects that the inversion build fixed: the parameter file's precision and the redrawing of price wedges in sub-samples (§4.1, §4.5). (`legacy_fallback.md`.)
+- **Inversion build (Dec 22–23).** First with 13 features including the stored wage: the leak of §3.2, targets not reachable. Then the predicted wage, the three added features, the grid of five targets with bins, and finally quintile constants in place of bins. (`inversion_build.md`, `inversion_targets_grid.md`, full-sample report; decisions in `PROGRESS.md`, Dec 23.)
+
+---
+
+## Part 8. Reproduction
+
+On Bouchet: `module load R/4.4.1-foss-2022b; export R_LIBS_USER=~/R/libs`. Output goes to `<output root>/<timestamp>/`; the root is `roots: output` in `config/default_paths.yaml` unless `--output-root` is given (interfaces named by `-A`, `-C`, `-b` are read from the same root).
+
+**1. Processing** (8 CPUs; full sample required):
+```bash
+Rscript src/main.R -r policy_bc_smoke --nsece-year 2024 --acs-only --calib-method inversion
+```
+Writes `estimation/data/` (ACS and NSECE tables; the enrollment tables carry the per-state columns and the parent units `hourly_earnings_pred1/2`) and `estimation/models/` (`price_qrf_models_2024.rds`, `ecec_state_income_adjustment_2024.csv`).
+
+**2. Calibration** (8 CPUs, 24 GB):
+```bash
+Rscript src/main.R -r policy_bc_smoke -A <processing run> --nsece-year 2024 --setup-only \
+  --calib-method inversion --calib-care-target <center-care target>
+```
+- `--calib-emp-target`, `--calib-hours-target` set the other two targets (defaults -0.15, -0.05).
+- `--calib-emp-reuse <run>/estimation/data/calibration_employment_fit_2024.rds` reads the employment model of an earlier calibration on the same interface (use it for runs that differ only in targets).
+- `--calib-emp-check` adds the model check (§3.2); `--calib-emp-features` selects another feature set (`plus` is the default; `base`, `stored_wage` for reproduction of earlier builds).
+- Outputs: §4.1. The log's summary line gives the parameters, the achieved elasticities and the exactness.
+
+**3. Report run** (six scenarios; `config/runscripts/report_runs.csv` is kept on the cluster and is not in git):
+```bash
+Rscript src/main.R -r report_runs -C <calibration run> --nsece-year 2024 --sim-sample 100 -n 1 [-f]
+```
+- `-n 1`: one draw per record; `-f`: fiscal NPV and child-earnings tables; `--sim-sample 1` for a quick check.
+- The standard horizon is 2026–2055 (set in the runscript). The five runs of §5.4 used a copy of the runscript cut to 2026–2035, which is not committed.
+- The Newton price solver is the default since db960e6; the runs of §5.4 used L-BFGS-B, then the default (`--price-solver lbfgsb`). At full sample the two differ by at most 5.4e-5 $/hour in prices and 2e-6 $B in ten-year budget effects (`integration_report.md`).
+- SLURM array: `./slurm/launch_array.sh -r report_runs -n 1 -C <calibration run> ...` (see the README).
+- Outputs: `simulation/<scenario>/totals/{levels,deltas}/`, one workbook per scenario; figures with `Rscript src/4_output/report_figures.R <run>`.
+
+**Unit tests:** `Rscript tests/run_tests.R`. The inversion's tests are `tests/testthat/test_inversion_calibration.R` and `test_alpha_inversion.R`; the model's are `test_nested_logit.R`, `test_nested_demand_sim.R`, `test_avg_over_pairs.R`, `test_calibrate_outer.R`.
+
+---
+
+## Part 9. Sources
+
+Code (`src/shared_functions/` unless noted): `run_calibration_inversion.R`, `invert_calibration_alphas.R`, `fit_inversion_employment.R`, `fit_calibration_employment.R` (the constants solver and the cross-validation point), `predict_ecec_chain_by_state.R`, `calibrate_outer.R` (`calib_elasticities()`), `build_calibration_inner_data.R`, `export_nested_demand.R`, `compute_nested_probs.R`, `draw_nested_choices.R`, `compute_policy_components.R`, `constants.R`, `src/2_calibration/2a_calibration.R`, `src/1_processing/1b_acs_processing.R`, `src/3_simulation/3a_initialize_simulation.R`, `src/3_simulation/3c_run_scenario.R`; on `integration-inversion`, `compute_base_employment_rates.R` and `get_employment_targets.R`.
+
+Reports, in `/nfs/roberts/project/pi_nrs36/hre2/v2dev_review/`: `inversion_full_sample.md` (current employment model, five calibrations, five full-sample runs), `inversion_targets_grid.md` (predicted wage, feature sets, model checks), `inversion_build.md` (first build, the stored-wage leak, the income adjustment), `integration_report.md` (run paths, price models, solver), `alpha_inversion.md`, `mle_experiments.md`, `tau_experiments.md`, `legacy_fallback.md`, `checkpoint_stage1.md` (history), `price_wedge_investigation.md`, `note_for_john_anna_inversion.md`, `PROGRESS.md` (decisions with dates). Targets: `/nfs/roberts/project/pi_nrs36/hre2/elasticity_audit/elasticity_audit_summary.md`.
