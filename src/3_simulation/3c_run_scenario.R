@@ -1875,6 +1875,9 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                 ),
                 taxes_matrix      = pc$taxes_matrix,
                 subsidy_matrix    = pc$subsidy_matrix,
+                # By child, for the budget totals on children's weights
+                subsidy_child1_matrix = pc$subsidy_child1_matrix,
+                subsidy_child2_matrix = pc$subsidy_child2_matrix,
                 cdctc_matrix      = pc$cdctc_matrix,
                 ctc_matrix        = pc$ctc_matrix,
                 transfer_matrix   = pc$transfer_matrix,
