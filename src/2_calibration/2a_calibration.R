@@ -1648,10 +1648,17 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     return(invisible(NULL))
   }
 
-  # Redesigned calibration (docs/calibration_redesign_memo.md) when the ACS
-  # enrollment tables come from the care-choice chain (actual care given
-  # observed employment, one p_enrollment / p_joint column)
-  if (!'p_enrollment.none' %in% names(processed_acs_2019$enrollment)) {
+  # Older fitted-preference calibration (--calib-method redesign;
+  # docs/calibration_redesign_memo.md) when the ACS enrollment tables come
+  # from the care-choice chain: actual care given observed employment, in the
+  # column p_enrollment / p_joint. An interface processed for the inversion
+  # calibration (the default) has that column too, next to the per-state
+  # columns p_enrollment.none / .pt / .ft, and is calibrated here as well:
+  # the older method reads only the observed-state column. Only an interface
+  # of the pre-chain model (per-state columns and no p_enrollment column)
+  # goes on to the legacy calibration below
+  if ('p_enrollment' %in% names(processed_acs_2019$enrollment) ||
+      !'p_enrollment.none' %in% names(processed_acs_2019$enrollment)) {
     run_calibration_redesign(
       processed_acs         = processed_acs_2019,
       tax_shells            = tax_shells,
