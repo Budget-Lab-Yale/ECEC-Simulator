@@ -6,7 +6,7 @@
 
 **Status of the method in the code.** The inversion calibration is the method the project has settled on and, since Dec 24, 2026 (c997064), the code's default: `--calib-method` defaults to `inversion` in both the processing run and the calibration run. The older method remains available with `--calib-method redesign` until it is removed in a later cleanup.
 
-**Status of the targets.** The target for (a) (center-care own-price elasticity) is **not decided**. Five values, -1.0 to -1.4, have been calibrated and simulated (§5.4). The code default (`DEFAULT_CARE_ELASTICITY_TARGET <- -1.0`) and the -1.0 used in current test runs are placeholders, not a decision. The targets for (b) (care-cost elasticity of employment), -0.15, and (c) (income-effect elasticity), -0.05, are decided.
+**Status of the targets.** All three targets are decided: (a) (center-care own-price elasticity) -1.0, (b) (care-cost elasticity of employment) -0.15, and (c) (income-effect elasticity) -0.05. The value for (a) was chosen on Dec 25, 2026 by Harris Eppsteiner, John Ricco and Anna Rachwalski after five values, -1.0 to -1.4, had been calibrated and simulated at full sample (§5.4); it is the code default (`DEFAULT_CARE_ELASTICITY_TARGET <- -1.0`). On 2024 data the best fit at these targets has lambda at its upper bound with (a) at -1.016 and (b) at -0.147, just short of the stopping rule; that point is used as it is.
 
 ---
 
@@ -312,7 +312,7 @@ Since the ceiling depends on the baseline probabilities, it depends on how sharp
 
 ### 5.4 The grid of targets for (a) (center-care own-price elasticity), -1.0 to -1.4
 
-**No value has been chosen.** The five calibrations below use the current employment model on interface `202612231025`, with the other two targets at -0.15 and -0.05. Source: full-sample report.
+**-1.0 was chosen on Dec 25, 2026.** The other four values are kept here as the record of what was compared. The five calibrations below use the current employment model on interface `202612231025`, with the other two targets at -0.15 and -0.05. Source: full-sample report.
 
 | Target for the center-care own-price elasticity | -1.0 | -1.1 | -1.2 | -1.3 | -1.4 |
 |---|---|---|---|---|---|

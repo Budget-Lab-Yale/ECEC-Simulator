@@ -166,16 +166,18 @@ Rscript src/main.R -r policy_bc_smoke -C 202601151200
 ```
 
 ### Minimal Testing (Quick Verification)
-When doing a quick smoke test to verify code changes, simulate a 1% sample on a finished run's data:
+When doing a quick smoke test to verify code changes, simulate a 1% sample on a finished calibration:
 ```bash
-# Reuse ACS data and calibration from the run the tax shells were built on
-Rscript src/main.R -r policy_bc_smoke -C 202601151200 --sim-sample 1
-# Reuse only its ACS data, and calibrate again (after a change to 2a or to taxes)
-Rscript src/main.R -r policy_bc_smoke -A 202601151200 --sim-sample 1
+# Reuse a finished calibration (and its ACS data); 1% of households in the simulation
+Rscript src/main.R -r policy_bc_smoke -C <calibration run id> --sim-sample 1
+# After a change to 2a or to taxes: reuse a finished ACS interface and calibrate again (100% calibration, about 20 minutes)
+Rscript src/main.R -r policy_bc_smoke -A <ACS interface run id> --sim-sample 1
+# After a change to 1a or 1b: processing only, on 8 CPUs (about 10 minutes), then compare its tables with the previous interface
+Rscript src/main.R -r policy_bc_smoke --acs-only
 ```
-This runs the full policy_bc_smoke runscript with 1% of the ACS sample for fast verification.
+The first command runs the full policy_bc_smoke runscript with 1% of the ACS sample for fast verification. The run ids must be folders under the output root (`--output-root`, or the default in `config/default_paths.yaml`).
 
-`-a 1` also works (since 8db1caa): the tax shells hold taxes for one 100% ACS interface, and a 1% ACS run reuses that interface's work choices and tax states for its sampled parent units. A run on any other 100% interface stops with an error. A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
+Sub-sampled processing and calibration (`-a` below 100) do not work with the default calibration method: the inversion calibration needs the full ACS sample, and a run with `-a 1` stops at the start of 1b with a message. `-a 1` still works with the older method, `--calib-method redesign`, as long as that method is kept. Processing must run on 8 CPUs for the tax-state table to match the tax shells exactly (README, "Reproducibility of processing"). A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
 
 ### Debugging Equilibrium Issues
 - Check `models/equilibrium/` output for solver diagnostics

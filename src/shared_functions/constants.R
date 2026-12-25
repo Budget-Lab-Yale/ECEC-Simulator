@@ -238,9 +238,9 @@ SIM_WEIGHT_RULE <- 'family_follows_children_2026_12_25'
 # Heeb & Kilburn -0.97, Michalopoulos & Robins ~-1.0, Powell -1.40;
 # hre2/elasticity_audit/elasticity_audit_summary.md). Replaces -0.468 (a
 # spreadsheet artifact) and the interim -1.3 (Stanford team's review).
-# PLACEHOLDER: the value to use with the inversion calibration is pending
-# the team's decision (candidates -1.0 to -1.4, Dec 2026); set it with
-# --calib-care-target until then
+# Decided Dec 25, 2026 (Harris Eppsteiner, John Ricco, Anna Rachwalski) after
+# full-sample runs of the inversion calibration at -1.0 to -1.4
+# (hre2/v2dev_review/inversion_full_sample.md)
 DEFAULT_CARE_ELASTICITY_TARGET <- -1.0
 
 # Redesigned calibration, outer loop (calibrate_outer()). Stop once every
