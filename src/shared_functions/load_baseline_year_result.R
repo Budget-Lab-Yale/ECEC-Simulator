@@ -477,6 +477,15 @@ load_baseline_year_result <- function(baseline_interface, year, parent_units_lis
   # wages and shifts. The YAML and CSV keep 15 digits, so values read from
   # them differ in the last bits; runs made before the RDS fall back to them.
   eq_rds_path <- file.path(baseline_dir, 'data', paste0('baseline_equilibrium_', year, '.rds'))
+  # The baseline must have been solved under the current rule for weights
+  # (aging of family weights, weights of the budget totals). The rule is
+  # stored in the RDS; a baseline without the file or without the entry
+  # predates the rule and is refused
+  check_baseline_weight_rule(
+    recorded_rule      = if (file.exists(eq_rds_path)) readRDS(eq_rds_path)$weight_rule else NULL,
+    baseline_interface = baseline_interface,
+    year               = year
+  )
   if (file.exists(eq_rds_path)) {
     exact <- readRDS(eq_rds_path)
     stopifnot(length(exact$prices) == 4, all(is.finite(exact$prices)),

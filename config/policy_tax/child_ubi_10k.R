@@ -47,5 +47,11 @@ do_tax_policy <- function(parent_units_df, n_children, year) {
     parent_units_df[[tax_col]] <- parent_units_df[[tax_col]] - credit_per_child * actual_n_children
   }
 
+  # Declare the credit by child (see child_ubi_1k.R): the budget totals count
+  # it with each child's own weight
+  for (slot in seq_len(n_children)) {
+    parent_units_df[[paste0('policy_child_credit.', slot)]] <- credit_per_child
+  }
+
   return(parent_units_df)
 }

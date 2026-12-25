@@ -2266,6 +2266,13 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
           taxes <- extract_matrix_at_choices(pc_sel, 'taxes', unit_row, choices)
           gross_ecec_cost <- extract_matrix_at_choices(pc_sel, 'gross_ecec_cost', unit_row, choices)
           subsidy <- extract_matrix_at_choices(pc_sel, 'subsidy', unit_row, choices)
+          # Demand subsidy of each child (the budget totals sum it with the
+          # child's own weight); the two add up to the row's subsidy
+          subsidy_by_child <- list(
+            extract_matrix_at_choices(pc_sel, 'subsidy_child1', unit_row, choices),
+            if (n_children == 2) extract_matrix_at_choices(pc_sel, 'subsidy_child2', unit_row, choices) else 0
+          )
+          stopifnot(all(abs(subsidy - (subsidy_by_child[[1]] + subsidy_by_child[[2]])) < 1e-4))
           cdctc <- extract_matrix_at_choices(pc_sel, 'cdctc', unit_row, choices)
           ctc <- extract_matrix_at_choices(pc_sel, 'ctc', unit_row, choices)
           transfer <- extract_matrix_at_choices(pc_sel, 'transfer', unit_row, choices)
@@ -2295,6 +2302,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
               taxes             = taxes,
               gross_ecec_cost   = gross_ecec_cost,
               subsidy           = subsidy,
+              subsidy.1         = subsidy_by_child[[1]],
+              subsidy.2         = subsidy_by_child[[2]],
               cdctc             = cdctc,
               ctc               = ctc,   # memo: already in taxes
               eitc              = eitc,  # memo: already in taxes
@@ -2392,7 +2401,10 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
         # off zero (gain/loss shares in the distributional table)
         saveRDS(
           list(prices = result$prices, w = result$w,
-               employment_shifts = result$employment_shifts),
+               employment_shifts = result$employment_shifts,
+               # Rule for weights this baseline was solved under; -b refuses
+               # a baseline made under another (check_baseline_weight_rule())
+               weight_rule = SIM_WEIGHT_RULE),
           file.path(output_dir, paste0('baseline_equilibrium_', year, '.rds'))
         )
       }

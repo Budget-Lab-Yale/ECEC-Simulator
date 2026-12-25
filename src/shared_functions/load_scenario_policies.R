@@ -61,6 +61,12 @@ apply_tax_policies <- function(parent_units_df, policies, n_children, year) {
   #----------------------------------------------------------------------------
 
   for (emp in EMPLOYMENT_CHOICES) parent_units_df[[paste0('policy_tax_adj.', emp)]] <- 0
+  # Per-child refundable credits a tax policy declares (dollars paid for the
+  # child in slot 1 / slot 2 of the row, the same in every work state; 0 =
+  # none). The budget totals count them with each child's own weight
+  # (child_credit_weight_adjustment(), 3d); the credit itself stays inside
+  # policy_tax_adj. See config/policy_tax/child_ubi_1k.R
+  for (slot in 1:2) parent_units_df[[paste0('policy_child_credit.', slot)]] <- 0
   parent_units_df <- policies$tax(parent_units_df, n_children = n_children, year = year)
 
   for (emp in EMPLOYMENT_CHOICES) {

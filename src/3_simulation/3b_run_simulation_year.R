@@ -520,7 +520,8 @@ run_simulation_year <- function(sim_ctx, year) {
 
 
 
-age_microdata_to_year <- function(exogenous_hh, macro_projections, target_year, acs_base_year) {
+age_microdata_to_year <- function(exogenous_hh, macro_projections, target_year, acs_base_year,
+                                  family_weights_follow_children = TRUE) {
 
   #----------------------------------------------------------------------------
   # Age exogenous household microdata from base year to target year by
@@ -531,13 +532,15 @@ age_microdata_to_year <- function(exogenous_hh, macro_projections, target_year, 
   #   - macro_projections (df): macro projections for growth factors
   #   - target_year (int): year to age data to
   #   - acs_base_year (int): ACS base year of the microdata
+  #   - family_weights_follow_children (lgl): see age_demographics()
   #
   # Returns: (list) household microdata tables aged to target year
   #----------------------------------------------------------------------------
 
   # Apply demographic and economic aging
   aged_hh <- exogenous_hh %>%
-    age_demographics(macro_projections, target_year, acs_base_year) %>%
+    age_demographics(macro_projections, target_year, acs_base_year,
+                     family_weights_follow_children = family_weights_follow_children) %>%
     age_economics(macro_projections, target_year, acs_base_year)
 
   return(aged_hh)
@@ -545,18 +548,45 @@ age_microdata_to_year <- function(exogenous_hh, macro_projections, target_year, 
 
 
 
-age_demographics <- function(processed_acs, macro_projections, target_year, acs_base_year) {
+age_demographics <- function(processed_acs, macro_projections, target_year, acs_base_year,
+                             family_weights_follow_children = TRUE) {
 
   #----------------------------------------------------------------------------
   # Apply demographic growth factors to microdata weights for a given target
   # year. Adjusts household, person, parent unit, child, and tax unit weights
   # based on projected population changes by age and marital status.
   #
+  # Families with a child under 5 follow their children (Dec 25, 2026). Each
+  # person's weight grows with the projected population of that person's age
+  # and marital status. For the parents (or the caregiver) of a parent unit
+  # with at least one child under 5 that rule let the number of such families
+  # drift away from the number of young children: the projections have fewer
+  # children under 5 and more adults of parenting age, and nothing in them
+  # ties the two. Aged from 2019 to 2024 the old rule gave 8% too many such
+  # families while the children were right to 0.3%. So the weights that
+  # stand for such a family (per_weight1, per_weight2 in parent_units, from
+  # which prepare_parent_units() builds per_weight_pc, per_weight_pair and
+  # the pair-row weights) are aged with ONE factor, the family's: the mean of
+  # its under-5 children's growth factors, weighted by their base-year child
+  # weights. A family's weight then moves exactly with its children's, and
+  # weighted counts of families and of children under 5 move together. The
+  # same factor replaces the parents' own in the person table, so the
+  # household-member, household and tax-unit weights of these families are
+  # aged consistently (a person who is a parent in two such units gets the
+  # mean of the two; each unit's own weights get that unit's factor).
+  # Children's weights, and people and units with no child under 5, keep the
+  # age x marital-status rule. Consequence: aged totals of ADULTS by age and
+  # marital status no longer equal the projections for parents of young
+  # children; nothing in the simulation uses those totals.
+  #
   # Params:
   #   - processed_acs (list): processed ACS microdata tables
   #   - macro_projections (df): macro projections with demographic columns
   #   - target_year (int): year to project weights to
   #   - acs_base_year (int): ACS base year of the microdata
+  #   - family_weights_follow_children (lgl): TRUE (default) = the rule above;
+  #       FALSE = the rule before Dec 25, 2026 (every person by own age and
+  #       marital status), kept for backtests and comparisons only
   #
   # Returns: (list) microdata tables with updated weights
   #----------------------------------------------------------------------------
@@ -606,6 +636,43 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
     left_join(growth_factors, by = c('age', 'married')) %>%
     select(ends_with('_id'), growth_factor)
 
+  # Families with a child under 5: one factor per parent unit, the weighted
+  # mean of its under-5 children's factors (base-year child weights)
+  family_factors <- NULL
+  if (family_weights_follow_children) {
+    family_factors <- processed_acs$children %>%
+      filter(age < 5) %>%
+      left_join(
+        person_growth_factors %>%
+          filter(!is.na(child_id)) %>%
+          select(hh_id, child_id, child_factor = growth_factor),
+        by = c('hh_id', 'child_id')
+      ) %>%
+      group_by(hh_id, parent_unit_id) %>%
+      summarise(
+        family_factor = if (sum(child_weight) > 0) sum(child_weight * child_factor) / sum(child_weight) else mean(child_factor),
+        .groups = 'drop'
+      )
+    stopifnot(!anyNA(family_factors$family_factor))
+
+    # The parents (or caregiver) of these units take the family factor in the
+    # person table too, so household and tax-unit weights follow
+    parent_family_factors <- processed_acs$parent_units %>%
+      distinct(hh_id, parent_unit_id, hhm_id1, hhm_id2) %>%
+      inner_join(family_factors, by = c('hh_id', 'parent_unit_id')) %>%
+      pivot_longer(cols = c(hhm_id1, hhm_id2), names_to = NULL, values_to = 'hhm_id') %>%
+      filter(!is.na(hhm_id)) %>%
+      group_by(hh_id, hhm_id) %>%
+      summarise(family_factor = mean(family_factor), .groups = 'drop')
+
+    n_persons <- nrow(person_growth_factors)
+    person_growth_factors <- person_growth_factors %>%
+      left_join(parent_family_factors, by = c('hh_id', 'hhm_id')) %>%
+      mutate(growth_factor = coalesce(family_factor, growth_factor)) %>%
+      select(-family_factor)
+    stopifnot(nrow(person_growth_factors) == n_persons)
+  }
+
   # Aggregate over households and tax units
   hh_growth_factors = person_growth_factors %>%
     group_by(hh_id) %>%
@@ -625,6 +692,8 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
     mutate(per_weight = per_weight * person_growth_factors$growth_factor)
 
   # Apply person-specific growth factors to parent_units
+  base_parent_weights <- processed_acs$parent_units[c('per_weight1', 'per_weight2')]
+  n_parent_unit_rows <- nrow(processed_acs$parent_units)
   processed_acs$parent_units <- processed_acs$parent_units %>%
     left_join(
       person_growth_factors %>%
@@ -643,6 +712,20 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
       per_weight2 = per_weight2 * growth_factor2
     ) %>%
     select(-starts_with('growth_factor'))
+
+  # Units with a child under 5: both weights grow with the unit's own family
+  # factor (overrides the person factors applied above, which differ from it
+  # only for a person who is a parent in two such units)
+  if (!is.null(family_factors)) {
+    processed_acs$parent_units <- processed_acs$parent_units %>%
+      left_join(family_factors, by = c('hh_id', 'parent_unit_id')) %>%
+      mutate(
+        per_weight1 = if_else(is.na(family_factor), per_weight1, base_parent_weights$per_weight1 * family_factor),
+        per_weight2 = if_else(is.na(family_factor), per_weight2, base_parent_weights$per_weight2 * family_factor)
+      ) %>%
+      select(-family_factor)
+  }
+  stopifnot(nrow(processed_acs$parent_units) == n_parent_unit_rows)
 
   # Apply growth factors to children
   processed_acs$children <- processed_acs$children %>%

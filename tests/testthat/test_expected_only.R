@@ -24,8 +24,12 @@ make_pc <- function(n, K, n_children, agi_const = FALSE, scale = 1) {
   gross <- r(0, 2e4); subsidy <- gross * runif(n * K, 0, 0.5); cdctc <- r(0, 2e3)
   Y <- r(2e4, 9e4); C <- gross - subsidy - cdctc
   agi <- if (agi_const) matrix(runif(n, 1e4, 2e5), n, K) else r(1e4, 2e5)
+  # The subsidy by child (the budget totals weight each child's own amount)
+  share1 <- if (n_children == 2) matrix(runif(n * K), n, K) else matrix(1, n, K)
   list(base = list(agi_matrix = agi, gross_ecec_cost_matrix = gross),
        taxes_matrix = r(-5e3, 2e4), subsidy_matrix = subsidy, cdctc_matrix = cdctc,
+       subsidy_child1_matrix = subsidy * share1,
+       subsidy_child2_matrix = if (n_children == 2) subsidy - subsidy * share1 else NULL,
        ctc_matrix = r(0, 4e3), transfer_matrix = r(0, 3e3),
        net_income_matrix = Y - C, Y_matrix = Y, C_matrix = C)
 }
@@ -60,6 +64,10 @@ make_households <- function(n, n_children, big = FALSE) {
     child_age.1 = sample(0:4, n, replace = TRUE),
     child_age.2 = if (n_children == 2) sample(0:4, n, replace = TRUE) else NA_integer_,
     child_category = 'x',
+    n_children_original = if (big) c(3L, 3L, 3L, rep(as.integer(n_children), n - 3)) else rep(as.integer(n_children), n),
+    # A per-child credit declared by the tax policy (children's weights in the totals)
+    policy_child_credit.1 = 700,
+    policy_child_credit.2 = if (n_children == 2) 900 else 0,
     primary_caregiver = sample(1:2, n, replace = TRUE),
     male1 = 0L,
     male2 = ifelse(seq_len(n) %% 3 == 0, NA_integer_, 1L),
@@ -122,6 +130,8 @@ collapse_draws <- function(df, pc, n_children, unit_row, choices, epsilon_id, we
       taxes = extract_matrix_at_choices(pc, 'taxes', unit_row, choices),
       gross_ecec_cost = extract_matrix_at_choices(pc, 'gross_ecec_cost', unit_row, choices),
       subsidy = extract_matrix_at_choices(pc, 'subsidy', unit_row, choices),
+      subsidy.1 = extract_matrix_at_choices(pc, 'subsidy_child1', unit_row, choices),
+      subsidy.2 = if (n_children == 2) extract_matrix_at_choices(pc, 'subsidy_child2', unit_row, choices) else 0,
       cdctc = extract_matrix_at_choices(pc, 'cdctc', unit_row, choices),
       ctc = extract_matrix_at_choices(pc, 'ctc', unit_row, choices),
       eitc = case_when(emp == 'none' ~ eitc.none, emp == 'pt' ~ eitc.pt, emp == 'ft' ~ eitc.ft),
@@ -249,10 +259,13 @@ test_that('mechanical effect equals the limit of the draws', {
   set.seed(9)
   # Policy rules at baseline prices: other budget matrices, same households
   policy_pc <- lapply(fx, function(f) make_pc(nrow(f$df), ncol(f$p), f$n_children))
+  # Per-child credits the scenario's tax policy declares, one value per household (the baseline rows carry 700 / 900)
+  policy_credit <- lapply(fx, function(f) list(rep(1500, nrow(f$df)), if (f$n_children == 2) rep(1100, nrow(f$df)) else NULL))
   mech_ex <- lapply(setNames(nm = names(fx)), function(pu) {
-    list(pc = policy_pc[[pu]], unit_map = map_draws_to_households(ex$parent_units[[pu]]))
+    list(pc = policy_pc[[pu]], unit_map = map_draws_to_households(ex$parent_units[[pu]]), child_credit = policy_credit[[pu]])
   })
-  mech_lim <- lapply(setNames(nm = names(fx)), function(pu) list(pc = policy_pc[[pu]], unit_map = lim$unit_maps[[pu]]))
+  mech_lim <- lapply(setNames(nm = names(fx)), function(pu) list(pc = policy_pc[[pu]], unit_map = lim$unit_maps[[pu]],
+                                                                 child_credit = policy_credit[[pu]]))
   rate <- c(0, 0.4, 0.7, 0)
   m_ex <- compute_mechanical_fiscal_effect(ex, mech_ex, 'any', 2026, rate)
   m_lim <- compute_mechanical_fiscal_effect(lim, mech_lim, 'any', 2026, rate)

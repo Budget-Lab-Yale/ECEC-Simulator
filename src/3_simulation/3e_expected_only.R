@@ -283,6 +283,12 @@ collapse_to_expected_choices <- function(pu_df, choice_mats, n_children) {
   stopifnot(all(abs(expected$C - (expected$gross_ecec_cost - expected$subsidy - expected$cdctc)) < 1e-4))
   stopifnot(all(abs(expected$net_income - (expected$Y - expected$C)) < 1e-4))
 
+  # Expected demand subsidy of each child (summed with the child's own weight
+  # in the budget totals)
+  expected_subsidy_1 <- expected_at_probs(p, get_pc_matrix(pc, 'subsidy_child1'))
+  expected_subsidy_2 <- if (n_children == 2) expected_at_probs(p, get_pc_matrix(pc, 'subsidy_child2')) else 0
+  stopifnot(all(abs(expected$subsidy - (expected_subsidy_1 + expected_subsidy_2)) < 1e-4))
+
   p_emp <- get_employment_marginals(p, n_children)
 
   pu_df %>%
@@ -291,6 +297,8 @@ collapse_to_expected_choices <- function(pu_df, choice_mats, n_children) {
       taxes                = expected$taxes,
       gross_ecec_cost      = expected$gross_ecec_cost,
       subsidy              = expected$subsidy,
+      subsidy.1            = expected_subsidy_1,
+      subsidy.2            = expected_subsidy_2,
       cdctc                = expected$cdctc,
       ctc                  = expected$ctc,  # memo: already in taxes
       eitc                 = expected_by_employment(p_emp, pu_df, 'eitc'),  # memo: already in taxes
@@ -398,24 +406,28 @@ aggregate_year_allocation_expected <- function(result, year) {
 
 
 
-expected_child_subsidies <- function(p, n_children, rate_by_sector) {
+expected_child_subsidies <- function(p, n_children, rate_by_sector, weights) {
 
   #----------------------------------------------------------------------------
-  # Expected annual per-hour sector subsidy (supply or employer) summed over
-  # a family's children
+  # Expected annual per-hour sector subsidy (supply or employer) of each
+  # row's children, each child's amount times the child's own weight
   #
   # Params:
   #   - p (dbl matrix): n_units x n_choices choice probabilities
   #   - n_children (int): 1 or 2
   #   - rate_by_sector (num vec): Rate per hour by sector, length 4
+  #   - weights (list): get_budget_weights() of the rows (3d)
   #
-  # Returns: (dbl vec) Expected amount per household
+  # Returns: (dbl vec) Weighted expected amount per row, in dollars
   #----------------------------------------------------------------------------
 
   cell_rates <- get_child_cell_rates(rate_by_sector)
   total <- numeric(nrow(p))
+  # Each child's expected subsidy times the child's own weight
+  # (get_budget_weights(), 3d): the returned values are weighted dollars
   for (child_idx in 1:n_children) {
-    total <- total + as.vector(get_child_care_marginals(p, n_children, child_idx) %*% cell_rates)
+    child_weight <- if (child_idx == 1) weights$child1 else weights$child2
+    total <- total + as.vector(get_child_care_marginals(p, n_children, child_idx) %*% cell_rates) * child_weight
   }
   total
 }
@@ -446,25 +458,30 @@ aggregate_fiscal_cost_expected <- function(parent_units_df, p, n_children,
                                    'per_weight1', 'child_weight.1'), 'Expected fiscal aggregation')
   stopifnot(nrow(p) == nrow(parent_units_df))
 
-  parent_unit_weight <- (parent_units_df$per_weight1 +
-                           coalesce(parent_units_df$per_weight2, parent_units_df$per_weight1)) / 2
-  # Child-additive items use the pair weight W/(m-1) (see get_pair_factor())
-  pair_weight <- parent_unit_weight * get_pair_factor(parent_units_df)
-  total_child_weight <- parent_units_df$child_weight.1 + coalesce(parent_units_df$child_weight.2, 0)
+  # Weights by kind of item: see get_budget_weights() (3d)
+  weights <- get_budget_weights(parent_units_df)
+  parent_unit_weight <- weights$family
+  pair_weight <- weights$pair
+  total_child_weight <- weights$child1 + weights$child2
+  subsidy_by_child <- get_child_subsidy_columns(parent_units_df, n_children)
   p_emp <- get_employment_marginals(p, n_children)
   taxes_revenue <- parent_units_df$taxes + expected_by_employment(p_emp, parent_units_df, 'employer_payroll_tax')
+  child_credit_adjustment <- child_credit_weight_adjustment(
+    parent_units_df[['policy_child_credit.1']], parent_units_df[['policy_child_credit.2']],
+    parent_units_df, n_children, weights
+  )
 
   tibble(
     sector = 'All (expected)',
     hours_choice = NA_character_,
-    demand_subsidy = sum(parent_units_df$subsidy * pair_weight),
-    supply_subsidy = sum(expected_child_subsidies(p, n_children, supply_subsidy) * pair_weight),
-    employer_subsidy = sum(expected_child_subsidies(p, n_children, employer_subsidy_rate) * pair_weight),
+    demand_subsidy = sum(subsidy_by_child$child1 * weights$child1 + subsidy_by_child$child2 * weights$child2),
+    supply_subsidy = sum(expected_child_subsidies(p, n_children, supply_subsidy, weights)),
+    employer_subsidy = sum(expected_child_subsidies(p, n_children, employer_subsidy_rate, weights)),
     cdctc_cost = sum(parent_units_df$cdctc * pair_weight),
     ctc_cost = sum(parent_units_df$ctc * parent_unit_weight),
     eitc_cost = sum(parent_units_df$eitc * parent_unit_weight),
     transfer_cost = sum(parent_units_df$transfer * parent_unit_weight),
-    tax_revenue = sum(taxes_revenue * parent_unit_weight),
+    tax_revenue = sum(taxes_revenue * parent_unit_weight + child_credit_adjustment),
     n_parent_units_weighted = sum(parent_unit_weight),
     n_children_weighted = sum(total_child_weight)
   )
@@ -498,8 +515,11 @@ aggregate_year_fiscal_cost_by_age_expected <- function(result) {
     if (is.null(pu_df) || nrow(pu_df) == 0) next
     p <- result$choice_probs[[pu_name]]
 
-    parent_unit_weight <- (pu_df$per_weight1 + coalesce(pu_df$per_weight2, pu_df$per_weight1)) / 2
-    pair_weight <- parent_unit_weight * get_pair_factor(pu_df)
+    # Weights by kind of item: see get_budget_weights() (3d)
+    weights <- get_budget_weights(pu_df)
+    parent_unit_weight <- weights$family
+    pair_weight <- weights$pair
+    subsidy_by_child <- get_child_subsidy_columns(pu_df, n_children)
     cost_share <- 1 / n_children
     p_emp <- get_employment_marginals(p, n_children)
     taxes_revenue <- pu_df$taxes + expected_by_employment(p_emp, pu_df, 'employer_payroll_tax')
@@ -508,14 +528,21 @@ aggregate_year_fiscal_cost_by_age_expected <- function(result) {
 
     for (cidx in 1:n_children) {
       cells <- get_child_care_marginals(p, n_children, cidx)
+      this_child_weight <- if (cidx == 1) weights$child1 else weights$child2
+      this_child_subsidy <- if (cidx == 1) subsidy_by_child$child1 else subsidy_by_child$child2
+      this_credit_adjustment <- child_credit_weight_adjustment(
+        if (cidx == 1) pu_df[['policy_child_credit.1']] else NULL,
+        if (cidx == 2) pu_df[['policy_child_credit.2']] else NULL,
+        pu_df, n_children, weights
+      )
       child_rows[[paste0(pu_name, '_c', cidx)]] <- tibble(
         child_age = pu_df[[paste0('child_age.', cidx)]],
-        demand_subsidy = pu_df$subsidy * cost_share * pair_weight,
-        supply_subsidy = as.vector(cells %*% supply_cell) * pair_weight,
-        employer_subsidy = as.vector(cells %*% employer_cell) * pair_weight,
+        demand_subsidy = this_child_subsidy * this_child_weight,
+        supply_subsidy = as.vector(cells %*% supply_cell) * this_child_weight,
+        employer_subsidy = as.vector(cells %*% employer_cell) * this_child_weight,
         cdctc_cost = pu_df$cdctc * cost_share * pair_weight,
         transfer_cost = pu_df$transfer * cost_share * parent_unit_weight,
-        tax_revenue = taxes_revenue * cost_share * parent_unit_weight
+        tax_revenue = taxes_revenue * cost_share * parent_unit_weight + this_credit_adjustment
       )
     }
   }
@@ -571,14 +598,20 @@ compute_mechanical_fiscal_effect_expected <- function(baseline_result, mech_pc_l
     # Expected-only rows are one per household, in the order of the matrices
     stopifnot(identical(unit_map$unit_idx, seq_len(nrow(baseline_pu))), nrow(p) == nrow(baseline_pu))
 
-    parent_unit_weight <- (baseline_pu$per_weight1 + coalesce(baseline_pu$per_weight2, baseline_pu$per_weight1)) / 2
-    pair_weight <- parent_unit_weight * get_pair_factor(baseline_pu)
-    total_child_weight <- baseline_pu$child_weight.1 + coalesce(baseline_pu$child_weight.2, 0)
+    # Weights by kind of item: see get_budget_weights() (3d)
+    weights <- get_budget_weights(baseline_pu)
+    parent_unit_weight <- weights$family
+    pair_weight <- weights$pair
+    total_child_weight <- weights$child1 + weights$child2
+    policy_subsidy_weighted <- expected_at_probs(p, pc$subsidy_child1_matrix) * weights$child1
+    if (n_children == 2) {
+      policy_subsidy_weighted <- policy_subsidy_weighted + expected_at_probs(p, pc$subsidy_child2_matrix) * weights$child2
+    }
 
     fiscal_list[[pu_name]] <- tibble(
-      demand_subsidy = sum(expected_at_probs(p, pc$subsidy_matrix) * pair_weight, na.rm = TRUE),
-      supply_subsidy = sum(expected_child_subsidies(p, n_children, policy_supply_subsidy) * pair_weight, na.rm = TRUE),
-      employer_subsidy = sum(expected_child_subsidies(p, n_children, employer_subsidy_rate) * pair_weight, na.rm = TRUE),
+      demand_subsidy = sum(policy_subsidy_weighted, na.rm = TRUE),
+      supply_subsidy = sum(expected_child_subsidies(p, n_children, policy_supply_subsidy, weights), na.rm = TRUE),
+      employer_subsidy = sum(expected_child_subsidies(p, n_children, employer_subsidy_rate, weights), na.rm = TRUE),
       cdctc_cost = sum(expected_at_probs(p, pc$cdctc_matrix) * pair_weight, na.rm = TRUE),
       transfer_cost = sum(expected_at_probs(p, pc$transfer_matrix) * parent_unit_weight, na.rm = TRUE),
       n_parent_units_weighted = sum(parent_unit_weight, na.rm = TRUE),
@@ -586,8 +619,17 @@ compute_mechanical_fiscal_effect_expected <- function(baseline_result, mech_pc_l
     )
 
     # Mechanical tax change: policy taxes - baseline taxes over baseline choices
+    # (family weights, except per-child credits the scenario's tax policy
+    # declares, which go on children's weights, net of any the baseline declares)
+    policy_credits <- mech_pc_list[[pu_name]]$child_credit %||% list(NULL, NULL)
+    credit_adjustment <- child_credit_weight_adjustment(
+      policy_credits[[1]], policy_credits[[2]], baseline_pu, n_children, weights
+    ) - child_credit_weight_adjustment(
+      baseline_pu[['policy_child_credit.1']], baseline_pu[['policy_child_credit.2']],
+      baseline_pu, n_children, weights
+    )
     tax_change_list[[pu_name]] <- sum((expected_at_probs(p, pc$taxes_matrix) - baseline_pu$taxes) *
-                                        parent_unit_weight, na.rm = TRUE)
+                                        parent_unit_weight + credit_adjustment, na.rm = TRUE)
   }
 
   combined <- bind_rows(fiscal_list)

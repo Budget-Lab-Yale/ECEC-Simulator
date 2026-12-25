@@ -218,6 +218,18 @@ LOG_PROB_FLOOR <- 1e-300
 # Used when computing employment and care shares for percentage changes
 SHARE_FLOOR <- 1e-12
 
+# Rule for the simulation's weights and budget totals. Written into every
+# baseline's baseline_equilibrium_<year>.rds and checked by -b
+# (check_baseline_weight_rule()): a baseline solved under another rule has
+# other aged weights, employment-target populations and budget totals, and
+# cannot be reused. Change the value whenever the aging of weights or the
+# weights of the budget totals change.
+#   'family_follows_children_2026_12_25': families with a child under 5 are
+#   aged with their children's growth factors (age_demographics()), and
+#   child-level dollars are summed with children's weights
+#   (get_budget_weights())
+SIM_WEIGHT_RULE <- 'family_follows_children_2026_12_25'
+
 # Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based):
 # target (a) of the calibration (both methods), a participation elasticity (use
 # of those two options), all families with children under 5. -1.0 (Harris,
