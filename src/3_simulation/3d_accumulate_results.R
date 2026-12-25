@@ -1263,6 +1263,13 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
   # Weights by kind of item: see get_budget_weights()
   weights <- get_budget_weights(parent_units_df)
   subsidy_by_child <- get_child_subsidy_columns(parent_units_df, n_children)
+  # Per-child credits of the tax policy: from family to children's weights.
+  # Computed here, not inside mutate(): the records have a column n_children
+  # that would mask the argument there
+  child_credit_adjustment <- child_credit_weight_adjustment(
+    parent_units_df[['policy_child_credit.1']], parent_units_df[['policy_child_credit.2']],
+    parent_units_df, n_children, weights
+  )
   fiscal_data <- parent_units_df %>%
     mutate(
       parent_unit_weight = weights$family,
@@ -1273,11 +1280,7 @@ aggregate_fiscal_cost <- function(parent_units_df, n_children, supply_subsidy = 
       # Demand subsidy at children's weights
       demand_subsidy_weighted = subsidy_by_child$child1 * weights$child1 + subsidy_by_child$child2 * weights$child2,
       taxes_revenue = taxes + get_employer_payroll_tax(parent_units_df),
-      # Per-child credits of the tax policy: from family to children's weights
-      child_credit_adjustment = child_credit_weight_adjustment(
-        parent_units_df[['policy_child_credit.1']], parent_units_df[['policy_child_credit.2']],
-        parent_units_df, n_children, weights
-      )
+      child_credit_adjustment = child_credit_adjustment
     )
 
   # Compute child-specific supply/employer subsidies

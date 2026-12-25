@@ -177,7 +177,7 @@ make_budget_rows <- function(credit = 0) {
   pairs <- list(c('a', 'b'), c('a', 'c'), c('b', 'c'))
   two <- tibble(
     hh_id = c(1L, 1L, 1L, 2L), parent_unit_id = 1L, pseudofamily_id = c(1L, 2L, 3L, 1L),
-    pair_factor = c(1.5, 1.5, 1.5, 1), n_children_original = c(3L, 3L, 3L, 2L),
+    pair_factor = c(1.5, 1.5, 1.5, 1), n_children_original = c(3L, 3L, 3L, 2L), n_children = 2L,   # as in the records
     per_weight1 = c(100, 100, 100, 500), per_weight2 = c(100, 100, 100, 400),
     child_weight.1 = c(child_w[c('a', 'a', 'b')] / 2, 520), child_weight.2 = c(child_w[c('b', 'c', 'c')] / 2, 480),
     child_age.1 = c(0L, 0L, 2L, 1L), child_age.2 = c(2L, 4L, 4L, 3L),
@@ -190,7 +190,7 @@ make_budget_rows <- function(credit = 0) {
   ) %>% mutate(subsidy = subsidy.1 + subsidy.2,
                taxes = 3000 - credit * n_children_original)   # the policy pays the family's whole credit in taxes
   one <- tibble(
-    hh_id = c(3L, 4L), parent_unit_id = 1L, pseudofamily_id = 1L, pair_factor = 1, n_children_original = 1L,
+    hh_id = c(3L, 4L), parent_unit_id = 1L, pseudofamily_id = 1L, pair_factor = 1, n_children_original = 1L, n_children = 1L,
     per_weight1 = c(250, 150), per_weight2 = c(NA, 170),
     child_weight.1 = c(300, 140), child_weight.2 = NA_real_, child_age.1 = c(4L, 0L), child_age.2 = NA_integer_,
     subsidy.1 = c(900, 0), subsidy.2 = 0,

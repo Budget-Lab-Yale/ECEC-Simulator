@@ -78,6 +78,8 @@ make_households <- function(n, n_children, big = FALSE) {
     employer_payroll_tax.pt = runif(n, 500, 3e3),
     employer_payroll_tax.ft = runif(n, 2e3, 6e3)
   )
+  # The records carry this column; the accounting must not mistake it for its n_children argument
+  df$n_children <- as.integer(n_children)
   df
 }
 
@@ -123,6 +125,7 @@ collapse_draws <- function(df, pc, n_children, unit_row, choices, epsilon_id, we
     out[[w]] <- out[[w]] * weight_factor
   }
   emp <- catalog$employment_choice[choices]
+  subsidy_2 <- if (n_children == 2) extract_matrix_at_choices(pc, 'subsidy_child2', unit_row, choices) else 0
   out <- out %>%
     mutate(
       choice = choices,
@@ -131,7 +134,7 @@ collapse_draws <- function(df, pc, n_children, unit_row, choices, epsilon_id, we
       gross_ecec_cost = extract_matrix_at_choices(pc, 'gross_ecec_cost', unit_row, choices),
       subsidy = extract_matrix_at_choices(pc, 'subsidy', unit_row, choices),
       subsidy.1 = extract_matrix_at_choices(pc, 'subsidy_child1', unit_row, choices),
-      subsidy.2 = if (n_children == 2) extract_matrix_at_choices(pc, 'subsidy_child2', unit_row, choices) else 0,
+      subsidy.2 = subsidy_2,
       cdctc = extract_matrix_at_choices(pc, 'cdctc', unit_row, choices),
       ctc = extract_matrix_at_choices(pc, 'ctc', unit_row, choices),
       eitc = case_when(emp == 'none' ~ eitc.none, emp == 'pt' ~ eitc.pt, emp == 'ft' ~ eitc.ft),
