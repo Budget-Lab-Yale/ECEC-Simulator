@@ -1,10 +1,10 @@
 # Demand calibration by inversion: method memo
 
-*Dec 24, 2026. Describes the code at the head of `v2-dev-rf-calib-revisions` (db960e6) and, for employment targeting (§4.6), commit fdbb46e on `integration-inversion`. Production data year: 2024 (NSECE 2024 + ACS 2024). It replaces the Dec 17 design memo for the "redesign" (preference terms fitted by machine learning inside the calibration). That version is in git: `git show 198af46:docs/calibration_redesign_memo.md`. The redesign code is still in the repository and its file headers cite that version's Part 3 and §5.2. Part, §2.5, §2.7 and §4.4 numbers are kept so that the other code references still land.*
+*Dec 24, 2026. Describes the code at the head of `v2-dev-rf-calib-revisions` (981b810: inversion is the default calibration method; employment targeting uses the data year's base rates). Production data year: 2024 (NSECE 2024 + ACS 2024). It replaces the Dec 17 design memo for the "redesign" (preference terms fitted by machine learning inside the calibration). That version is in git: `git show 198af46:docs/calibration_redesign_memo.md`. The redesign code is still in the repository and its file headers cite that version's Part 3 and §5.2. Part, §2.5, §2.7 and §4.4 numbers are kept so that the other code references still land.*
 
 *Every figure below names its source. "Full-sample report" is `hre2/v2dev_review/inversion_full_sample.md`; the other reports are listed in Part 9. Figures marked "(saved fit)" were read from `estimation/data/calibration_inversion_2024.rds` and `estimation/demand_params_2024.yaml` of calibration `v2verify/2024/202612231345`.*
 
-**Status of the method in the code.** The inversion calibration is the method the project has settled on, but it is not the code's default: `--calib-method` defaults to `redesign` (`src/misc/config.R`, `src/main.R`) and must be set to `inversion` in both the processing run and the calibration run.
+**Status of the method in the code.** The inversion calibration is the method the project has settled on and, since Dec 24, 2026 (c997064), the code's default: `--calib-method` defaults to `inversion` in both the processing run and the calibration run. The older method remains available with `--calib-method redesign` until it is removed in a later cleanup.
 
 **Status of the targets.** The target for (a) (center-care own-price elasticity) is **not decided**. Five values, -1.0 to -1.4, have been calibrated and simulated (§5.4). The code default (`DEFAULT_CARE_ELASTICITY_TARGET <- -1.0`) and the -1.0 used in current test runs are placeholders, not a decision. The targets for (b) (care-cost elasticity of employment), -0.15, and (c) (income-effect elasticity), -0.05, are decided.
 
@@ -232,7 +232,7 @@ Under `<run>/estimation/`:
 | `data/calibration_employment_fit_<year>.rds` | the employment fit, reusable with `--calib-emp-reuse` |
 | `data/calibration_inner_data_<year>.rds`, `data/calibration_inversion_targets_<year>.rds`, `data/calibration_outer_trace_<year>.csv` | budgets and features; $q$ and $P^0$; the search trace. The first two are not rewritten by a run that reuses an employment fit |
 
-**Parameter precision.** The file is written with 17 significant digits (`write_demand_params_full_precision()`), enough to read a double back exactly. The care terms contain $V^0$ at the exact $\beta$ and $\rho$, so a rounded parameter file would not reproduce the baseline. The default (redesign) path writes 15 digits, which a unit test shows does not round-trip.
+**Parameter precision.** The file is written with 17 significant digits (`write_demand_params_full_precision()`), enough to read a double back exactly. The care terms contain $V^0$ at the exact $\beta$ and $\rho$, so a rounded parameter file would not reproduce the baseline. The older (redesign) path writes 15 digits, which a unit test shows does not round-trip.
 
 ### 4.2 How the simulation uses the terms
 
@@ -256,7 +256,6 @@ For each pair row and nest the realized excess $G_{p,e}=\max_{\mathbf c}(w_{p,e,
 
 ### 4.6 Employment targeting in simulated years
 
-*As of this writing the code described here is commit fdbb46e on `integration-inversion`; it is not yet on `v2-dev-rf-calib-revisions`, whose head (db960e6) still computes base rates on the first simulated year's aged weights.*
 
 - **Shift.** In the baseline of each simulated year the solver adds one constant per targeting group to $a_f(\text{pt})$ and $a_f(\text{ft})$, once per real family, so that the group's employment rate equals its target (`solve_employment_shifts()`; the part-time/full-time odds are unchanged). Counterfactual scenarios keep the baseline's shifts. Caregiver units are not targeted. `--no-employment-targeting` skips it.
 - **Target.** $\text{target}_g(t)=\min\{\text{base rate}_g\times\text{projected growth of the group's employment rate from the data year to }t,\ 0.999999\}$ (`get_employment_targets()`; growth from `get_employment_rate_growth_factor()`).
