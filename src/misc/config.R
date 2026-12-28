@@ -829,10 +829,9 @@ save_run_metadata <- function() {
         seed_base              = as.integer(global('random_seed_base', 76)),
         seed_offset            = as.integer(global('seed_offset', 0)),
         price_solver           = global('price_solver', 'newton'),
-        solver_workers         = if (is.null(workers)) {
-          paste0('default (CPUs of the SLURM allocation, else 1): ', solver_default_workers(),
-                 if (in_array) ' in this job; year jobs use their own allocation')
-        } else as.integer(workers),
+        solver_workers         = if (in_array) 'set by each year job (see year_jobs)' else solver_default_workers(),
+        solver_workers_set_by  = if (!is.null(workers) && !in_array) '--solver-workers'
+                                 else 'default: CPUs of the SLURM allocation, else 1',
         price_wedges           = !isTRUE(global('disable_price_wedge', FALSE)),
         labor_cost_multipliers = !isTRUE(global('disable_labor_cost_multipliers', FALSE)),
         employment_targeting   = list(

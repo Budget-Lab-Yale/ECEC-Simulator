@@ -247,6 +247,7 @@ update_run_metadata <- function(run_dir, change, create = FALSE, ...) {
   #----------------------------------------------------------------------------
 
   path <- run_metadata_path(run_dir)
+  if (!create && !file.exists(path)) stop('no metadata file to update: ', path)
   lock <- lock_run_metadata(path, ...)
   if (is.null(lock)) {
     cat('  Note: run metadata lock not obtained (', path, '.lock); updating without it\n', sep = '')
@@ -1025,6 +1026,8 @@ start_array_job <- function(run_dir, scope, year = NULL) {
   try_update_run_metadata(run_dir, function(meta) {
     if (scope == 'year') {
       if (is.null(meta$year_jobs)) meta$year_jobs <- list()
+      # Year jobs size the solver's worker pool from their own allocation
+      record$solver_workers <- solver_default_workers()
       meta$year_jobs[[as.character(year)]] <- record
     } else {
       meta$finalize_job <- record
