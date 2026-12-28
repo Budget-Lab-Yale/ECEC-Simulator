@@ -722,7 +722,6 @@ save_run_metadata <- function() {
   interfaces <- resolve_interface_hierarchy(nsece_interface, acs_interface, calibration_interface)
   acs_only_run   <- isTRUE(global('acs_only', FALSE))
   setup_only_run <- isTRUE(global('setup_only', FALSE))
-  calib_data_only_run <- isTRUE(global('calib_data_only', FALSE))
   in_array <- !is.null(slurm_phase)
 
   # What each stage of the run does
@@ -735,9 +734,9 @@ save_run_metadata <- function() {
     acs_processing   = stage(interfaces$acs),
     calibration      = stage(interfaces$calibration, if (acs_only_run) 'not run (--acs-only)'),
     simulation       = if (acs_only_run) 'not run (--acs-only)' else if (setup_only_run) 'not run (--setup-only)'
-                       else if (calib_data_only_run) 'not run (--calib-data-only)' else 'ran in this run'
+                       else 'ran in this run'
   )
-  run_type <- if (acs_only_run) 'processing' else if (setup_only_run || calib_data_only_run) 'calibration' else 'simulation'
+  run_type <- if (acs_only_run) 'processing' else if (setup_only_run) 'calibration' else 'simulation'
 
   # Calibration options apply where this run processes ACS data or calibrates
   # (the method also shapes ACS processing); a run that copies a calibration
@@ -774,7 +773,8 @@ save_run_metadata <- function() {
         max_evaluations          = global('calib_max_evals', 'default'),
         employment_model_features = if (is.null(features)) 'default (plus)' else paste(features, collapse = ', '),
         employment_model_reused_from = global('calib_emp_reuse'),
-        employment_model_check   = isTRUE(global('calib_emp_check', FALSE))
+        employment_model_check   = isTRUE(global('calib_emp_check', FALSE)),
+        data_only                = isTRUE(global('calib_data_only', FALSE))
       ),
       # Options of the pre-2026 two-target calibration: recorded only when given
       if (length(legacy_targets) > 0) list(legacy_two_target_options = as.list(legacy_targets))

@@ -377,9 +377,7 @@ Not all columns are required. A runscript can omit columns that have defaults, s
 ```
 {output_root}/{timestamp}/
 ├── metadata/
-│   ├── run_info.txt            # Command line args, runtime parameters, data dependency paths
-│   ├── tax_shells.yaml         # Id of the tax shells the run used
-│   └── runscript.csv           # Copy of the runscript used
+│   └── run_metadata.yaml       # The one metadata file of the run: code, inputs, settings, where it ran, how it ended
 ├── estimation/                 # Processed data, models, calibrated params
 └── simulation/
     ├── baseline/
@@ -389,6 +387,32 @@ Not all columns are required. A runscript can omit columns that have defaults, s
             ├── levels/         # Absolute values
             └── deltas/         # Differences from baseline
 ```
+
+### Run metadata
+
+Every run writes one file, `metadata/run_metadata.yaml`, which says what code, what inputs and what settings produced the run folder, where the run ran, and whether it finished properly. It replaces `run_info.txt`, `runscript.csv` and `tax_shells.yaml`, which runs before Dec 28, 2026 wrote. Code: `src/shared_functions/run_metadata.R`; `save_run_metadata()` in `src/misc/config.R` gathers the contents.
+
+| Section | Contents |
+|---------|----------|
+| `status`, `completion` | `did not finish`, `completed` or `failed`; start and end time, wall time, the error message of a failed run, equilibria solved and converged (with the scenario and year of any that did not), solver fallbacks (Newton to L-BFGS-B), number of R warnings and the first five distinct ones, peak memory of the main R process |
+| `code` | Git commit, branch, whether tracked files had uncommitted changes (their names, never their contents), code folder |
+| `run` | What each stage did (ran here or copied from which run), runscript id, every scenario with its policies, years and phase-in, years simulated, the settings that change results (samples, draws per record, seeds, price solver and workers, price wedges, labor-cost multipliers, employment targeting and its base year, the weight rule, fiscal NPV), the calibration options of a run that calibrates (method and the three elasticity targets as requested), and the command line |
+| `calibration` | Summary of the calibration the run uses, copied from its `demand_params_<year>.yaml`: the run that calibrated, method, the three targets and the values reached, whether the stopping rule was met, beta, rho, lambda, and the employment model's features and settings |
+| `inputs` | The runs that made the calibration, the ACS data and the NSECE data (followed back through `-N`, `-A`, `-C` copies), the NSECE and ACS years, the tax shells' id and folder, the MD5 fingerprint of the price models, the source of a reused baseline (`-b`), and the data dependency paths |
+| `environment` | SLURM job id, node, CPUs, memory requested, partition, R version, and the versions of the packages that matter for results |
+| `setup_job`, `year_jobs`, `finalize_job` | SLURM array runs only: one record per job, with its own status, times, job id, node, solver counts, warnings, and memory |
+
+The three calibration targets have descriptive names in the file: `center_care_own_price` (own-price elasticity of center care), `employment_care_cost` (elasticity of the caregiver's employment to the cost of care), and `hours_income` (income elasticity of the caregiver's hours).
+
+How the status works:
+
+- The file is written when the run starts, with `status: did not finish`. When the run ends, the status becomes `completed`, or `failed` with the R error message. A run that is killed (time limit, out of memory, `scancel`) cannot record its end, so its file keeps `did not finish`. A run that is still going has the same status; `environment: slurm_job_id` tells the two apart (`squeue -j <id>`).
+- Every change to the file is written to a temporary file and renamed onto it, so a crash cannot leave a half-written file. The change is made inside a lock (a folder `run_metadata.yaml.lock` that exists for a fraction of a second), so jobs that finish at the same moment do not overwrite each other's records. A lock left behind by a killed job is removed after 60 seconds.
+- In a SLURM array run, the setup job writes the file and lists every year under `year_jobs` as `not started`. Each year job writes its own record when it starts (`did not finish`) and when it ends. The finalize job sets the status of the whole run: `completed` only if the setup job, every year job and the finalize job completed. A year job that stops on an R error sets the run to `failed` at once, because the finalize job then never starts. Year and finalize jobs create no run folder of their own.
+- Only R warnings raised with `warning()` in the main process are counted. Messages that the model prints with `cat()` and warnings inside solver worker processes are not.
+- The file never holds environment variables or other secrets. It reads a fixed list of SLURM variables and nothing else from the environment. The tax shells are recorded by id and folder only.
+
+`--baseline-interface` (`-b`) checks the reused run against this file (baseline policies, samples, seed, draws per record, price wedges, tax shells) and prints a warning when that run's status is not `completed`. For a run made before the file existed, it reads the three older files instead.
 
 Each scenario also gets an Excel workbook with formatted summary tables. Cell styles are applied in batches (`src/shared_functions/excel_style_queue.R`), which gives the same workbook as styling cell by cell in a fraction of the time.
 
