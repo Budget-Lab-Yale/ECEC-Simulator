@@ -846,7 +846,13 @@ save_run_metadata <- function() {
       calibration_options = calibration_options,
       command_line = paste(c('Rscript src/main.R', commandArgs(trailingOnly = TRUE)), collapse = ' ')
     ),
-    calibration = calibration %||% if (calibrates) 'not yet run' else 'none',
+    calibration = calibration %||% if (acs_only_run) {
+      'none (--acs-only)'
+    } else if (calibrates) {
+      'not yet run'
+    } else {
+      paste('not found at the start of the run: demand parameters of run', interfaces$calibration)
+    },
     inputs = list(
       calibration_run_id    = if (acs_only_run) NULL else origin('calibration'),
       acs_interface         = origin('acs'),

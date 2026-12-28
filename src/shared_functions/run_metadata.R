@@ -965,7 +965,7 @@ finish_job_record <- function(record, status, error = NULL, with_solves = TRUE) 
   record$status <- status
   record$ended <- metadata_time(ended)
   record$wall_time_seconds <- as.integer(round(as.numeric(difftime(ended, started, units = 'secs'))))
-  record['error'] <- list(if (is.null(error)) NULL else substr(paste(error, collapse = ' '), 1, 2000))
+  record['error'] <- list(error)
   if (with_solves) record$equilibrium_solves <- solve_counts_for_metadata()
   record$warnings <- warning_counts_for_metadata()
   record['peak_memory_mb'] <- list(get_peak_memory_mb())
@@ -1133,7 +1133,7 @@ finish_run_metadata <- function(status = RUN_STATUS_COMPLETED, error = NULL, who
   year  <- .run_meta$year
   ended <- Sys.time()
   failed <- !identical(status, RUN_STATUS_COMPLETED)
-  error_text <- if (is.null(error)) NULL else substr(trimws(paste(error, collapse = ' ')), 1, 2000)
+  error_text <- if (is.null(error)) NULL else substr(trimws(gsub('\\s+', ' ', paste(error, collapse = ' '))), 1, 2000)
 
   try_update_run_metadata(run_dir, function(meta) {
     fail_run <- function(meta, what) {
