@@ -1924,6 +1924,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       supply_final <- list(w = NULL, L = NULL, actual_delta = NULL, target_delta = NULL)
     }
 
+    # Count this equilibrium for the run's metadata file (completion record)
+    note_equilibrium_solve(
+      scenario_id = scenario_info$id,
+      year        = year,
+      converged   = solution_found,
+      solved      = is.null(solved_prices),
+      fallback    = is.null(solved_prices) && identical(get_price_solver(), 'newton') &&
+        identical(solver_method, 'L-BFGS-B')
+    )
+
     # Matched alpha and the fixed budget parts are not needed past this point:
     # the solver closures and the equilibrium block above were their last readers
     rm(alpha_full_list, policy_fixed_list)

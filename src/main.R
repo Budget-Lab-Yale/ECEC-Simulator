@@ -129,6 +129,13 @@ walk(
              !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
+# Run metadata (metadata/run_metadata.yaml): written now with status 'did not
+# finish', updated when the run ends. SLURM year and finalize jobs add their
+# own records to the setup job's file (slurm.R). Batch runs also count R
+# warnings and record an R error that stops the run
+if (is.null(slurm_phase) || slurm_phase == 'setup') save_run_metadata()
+if (!interactive()) install_run_metadata_handlers()
+
 # Tax shells, crosswalks must come from John Iselin's newest production income
 # run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
 # Full --acs-only runs build the interface before the shells exist.
@@ -153,9 +160,11 @@ if ((is.null(slurm_phase) || slurm_phase == 'setup') && (!isTRUE(acs_only) || ca
 if (!is.null(slurm_phase)) {
   if (slurm_phase == 'year') {
     slurm_run_year(slurm_scratch_dir, slurm_year_index)
+    finish_run_metadata()
     quit(status = 0)
   } else if (slurm_phase == 'finalize') {
     slurm_finalize(slurm_scratch_dir)
+    finish_run_metadata()
     quit(status = 0)
   }
   # slurm_phase == 'setup' falls through to normal processing + calibration
@@ -335,6 +344,8 @@ if (acs_only) {
   } else {
     cat('Reuse this sample for calibration with -A', time_stamp, '-a', calib_sample, '\n')
   }
+  record_estimation_in_metadata()
+  finish_run_metadata(whole_run = TRUE)
   quit(status = 0)
 }
 
@@ -347,8 +358,8 @@ if (acs_only) {
 # - Run demand estimation (CRRA utility model calibration)
 # - Write alpha matrices and demand parameters
 #
-# Calibration targets configured via --calib-target1-name/value and
-# --calib-target2-name/value. Defaults: part_cost (-0.15), hours_income (-0.05)
+# Method and elasticity targets: --calib-method, --calib-care-target,
+# --calib-emp-target, --calib-hours-target (defaults in constants.R)
 #
 #------------------------------------------------------------------------------
 
@@ -361,11 +372,16 @@ if (is.null(interfaces$calibration)) {
   copy_interface('calibration', interfaces$calibration, time_stamp)
 }
 
+# The estimation folder is complete: record the calibration summary and the
+# price-model fingerprint in the run's metadata file
+record_estimation_in_metadata()
+
 # Exit early if --setup-only flag was passed
 if (setup_only) {
   cat('\n--setup-only flag set. Processing and calibration complete.\n')
   cat('Output:', output_root, '\n')
   cat('ECEC Simulator setup completed successfully!\n')
+  finish_run_metadata(whole_run = TRUE)
   quit(status = 0)
 }
 
@@ -412,3 +428,6 @@ if (!is.null(slurm_phase) && slurm_phase == 'setup') {
 }
 
 cat('ECEC Simulator completed successfully!\n')
+
+# Record the end of the run (of the setup job, in a SLURM array) in its metadata file
+finish_run_metadata()

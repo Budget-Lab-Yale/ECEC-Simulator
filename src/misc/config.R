@@ -692,114 +692,213 @@ get_scenario_info <- function(scenario_id) {
 save_run_metadata <- function() {
 
   #----------------------------------------------------------------------------
-  # Saves run metadata to output folder for reproducibility.
-  # Creates a metadata/ subdirectory containing:
-  #   - run_info.txt: Command line args and runtime parameters
-  #   - runscript.csv: Copy of the runscript used for this run
+  # Writes the run's metadata file, metadata/run_metadata.yaml, at the start
+  # of the run: code version, what the run does, its settings, the chain of
+  # inputs, where it runs, and status 'did not finish'. The end of the run
+  # updates the status (finish_run_metadata()); main.R adds the calibration
+  # summary and price-model fingerprint once the estimation folder is filled
+  # (record_estimation_in_metadata()). See src/shared_functions/run_metadata.R.
   #
   # Params: none (uses global variables)
   #
   # Returns: nothing (side effects only)
   #----------------------------------------------------------------------------
 
-
-  # Create metadata directory
-  metadata_dir <- file.path(output_root, 'metadata')
-  dir.create(metadata_dir, showWarnings = FALSE)
-
-  # Build run info content
-  null_or_val <- function(x) {
+  global <- function(name, default = NULL) {
     #--------------------------------------------------------------------------
-    # Returns 'NULL' string if x is NULL, otherwise x.
-    #
-    # Params:
-    #   - x (any): Value to check
-    #
-    # Returns: (any) x or 'NULL' string
-    #--------------------------------------------------------------------------
-    if (is.null(x)) 'NULL' else x
-  }
-  exist_or_default <- function(name, default) {
-    #--------------------------------------------------------------------------
-    # Returns the value of a variable if it exists, otherwise the default.
+    # Value of a global variable, or a default when it is absent or NULL.
     #
     # Params:
     #   - name (chr): Variable name to look up
-    #   - default (any): Default value if variable does not exist
+    #   - default (any): Default value
     #
     # Returns: (any) Variable value or default
     #--------------------------------------------------------------------------
-    if (exists(name)) get(name) else default
+    value <- get0(name, envir = globalenv(), ifnotfound = NULL)
+    if (is.null(value)) default else value
   }
 
-  arg_fields <- list(
-    runscript_id             = runscript_id,
-    nsece_interface          = null_or_val(nsece_interface),
-    acs_interface            = null_or_val(acs_interface),
-    calibration_interface    = null_or_val(calibration_interface),
-    baseline_interface       = null_or_val(exist_or_default('baseline_interface', NULL)),
-    calib_sample             = calib_sample,
-    sim_sample               = sim_sample,
-    n_draws_per_record       = exist_or_default('n_draws_per_record', 10),
-    expected_only            = exist_or_default('expected_only', FALSE),
-    seed_offset              = exist_or_default('seed_offset', 0),
-    price_solver             = exist_or_default('price_solver', 'newton'),
-    solver_workers           = if (exists('solver_workers') && !is.null(solver_workers)) solver_workers else 'default (CPUs of the SLURM allocation, else 1)',
-    nsece_year               = exist_or_default('nsece_year', DEFAULT_NSECE_YEAR),
-    acs_base_year            = paste(acs_base_year, '(ACS year paired with the NSECE year; model base year)'),
-    slurm_phase              = null_or_val(slurm_phase),
-    slurm_scratch_dir        = null_or_val(slurm_scratch_dir),
-    slurm_year_index         = null_or_val(slurm_year_index),
-    fiscal_npv               = fiscal_npv,
-    disable_price_wedge      = exist_or_default('disable_price_wedge', FALSE),
-    disable_labor_cost_multipliers = exist_or_default('disable_labor_cost_multipliers', FALSE),
-    allow_old_tax_inputs     = exist_or_default('allow_old_tax_inputs', FALSE),
-    calib_target1_name       = exist_or_default('calib_target1_name', 'part_cost'),
-    calib_target1_value      = if (exists('calib_target1_value') && !is.null(calib_target1_value)) calib_target1_value else 'default',
-    calib_target2_name       = exist_or_default('calib_target2_name', 'hours_income'),
-    calib_target2_value      = if (exists('calib_target2_value') && !is.null(calib_target2_value)) calib_target2_value else 'default'
+  roots <- unique(c(default_paths$roots$output, default_paths$shared_output))
+  interfaces <- resolve_interface_hierarchy(nsece_interface, acs_interface, calibration_interface)
+  acs_only_run   <- isTRUE(global('acs_only', FALSE))
+  setup_only_run <- isTRUE(global('setup_only', FALSE))
+  calib_data_only_run <- isTRUE(global('calib_data_only', FALSE))
+  in_array <- !is.null(slurm_phase)
+
+  # What each stage of the run does
+  stage <- function(source, skipped = NULL) {
+    if (!is.null(skipped)) return(skipped)
+    if (is.null(source)) 'ran in this run' else paste('copied from run', source)
+  }
+  stages <- list(
+    nsece_processing = stage(interfaces$nsece),
+    acs_processing   = stage(interfaces$acs),
+    calibration      = stage(interfaces$calibration, if (acs_only_run) 'not run (--acs-only)'),
+    simulation       = if (acs_only_run) 'not run (--acs-only)' else if (setup_only_run) 'not run (--setup-only)'
+                       else if (calib_data_only_run) 'not run (--calib-data-only)' else 'ran in this run'
   )
-  arg_lines <- paste('  ', names(arg_fields), ':', sapply(arg_fields, as.character))
+  run_type <- if (acs_only_run) 'processing' else if (setup_only_run || calib_data_only_run) 'calibration' else 'simulation'
 
-  # Resolve data dependency paths (from config/default_paths.yaml) so every
-  # run records exactly which upstream data vintages it consumed
-  dependency_lines <- c(
-    paste('  ', 'input root', ':', default_paths$roots$input),
-    paste('  ', 'output root', ':', default_paths$roots$output),
-    sapply(names(default_paths$dependencies), function(dep) {
-      full_path <- gsub('//', '/', get_dependency_paths()[[dep]])
-      paste('  ', dep, ':', full_path)
-    })
+  # Calibration options apply where this run processes ACS data or calibrates
+  # (the method also shapes ACS processing); a run that copies a calibration
+  # carries that calibration's summary instead
+  calibrates <- is.null(interfaces$calibration) && !acs_only_run
+  calibration_options <- if (calibrates || is.null(interfaces$acs)) {
+    targets <- build_redesign_targets(
+      care_target  = global('calib_care_target'),
+      care_measure = global('calib_care_measure', 'participation'),
+      emp_target   = global('calib_emp_target'),
+      hours_target = global('calib_hours_target')
+    )
+    features <- global('calib_emp_features')
+    legacy_targets <- c(
+      if (!identical(global('calib_target1_name', 'part_cost'), 'part_cost') || !is.null(global('calib_target1_value'))) {
+        paste0(global('calib_target1_name', 'part_cost'), ' = ', global('calib_target1_value', 'default'))
+      },
+      if (!identical(global('calib_target2_name', 'hours_income'), 'hours_income') || !is.null(global('calib_target2_value'))) {
+        paste0(global('calib_target2_name', 'hours_income'), ' = ', global('calib_target2_value', 'default'))
+      }
+    )
+    c(
+      list(
+        method = get_calib_method(),
+        targets = list(
+          center_care_own_price = unname(targets[1]),
+          center_care_measure   = global('calib_care_measure', 'participation'),
+          employment_care_cost  = unname(targets[['employment_cost']]),
+          hours_income          = unname(targets[['hours_income']])
+        ),
+        lambda_fixed_at          = global('calib_lambda'),
+        start                    = if (is.null(global('calib_start'))) 'default' else as.list(global('calib_start')),
+        start_from_grid          = isTRUE(global('calib_grid', FALSE)),
+        max_evaluations          = global('calib_max_evals', 'default'),
+        employment_model_features = if (is.null(features)) 'default (plus)' else paste(features, collapse = ', '),
+        employment_model_reused_from = global('calib_emp_reuse'),
+        employment_model_check   = isTRUE(global('calib_emp_check', FALSE))
+      ),
+      # Options of the pre-2026 two-target calibration: recorded only when given
+      if (length(legacy_targets) > 0) list(legacy_two_target_options = as.list(legacy_targets))
+    )
+  } else {
+    paste('not used: calibration copied from run', interfaces$calibration)
+  }
+
+  # Chain of inputs: the runs that made the data this run stands on
+  origin <- function(type) {
+    if (is.null(interfaces[[type]])) return(time_stamp)
+    trace_interface_origin(interfaces[[type]], type, roots)
+  }
+  shell_dir <- tryCatch(get_tax_shell_dir(acs_base_year), error = function(e) NULL)
+  shell_id <- tryCatch(suppressWarnings(read_shell_manifest(shell_dir)$shell_id), error = function(e) NULL)
+  dependencies <- lapply(get_dependency_paths(), function(p) gsub('//+', '/', p))
+  baseline_source <- global('baseline_interface')
+
+  # Calibration summary of a copied calibration (a run that calibrates gets
+  # its own once calibration has run)
+  calibration <- if (!is.null(interfaces$calibration)) {
+    source_dir <- find_run_dir(interfaces$calibration, roots)
+    if (!is.null(source_dir)) {
+      tryCatch(read_calibration_summary(file.path(source_dir, 'estimation'), acs_base_year, origin('calibration')),
+               error = function(e) NULL)
+    }
+  }
+
+  scenarios <- runscript_as_scenarios(runscript)
+  baseline_years <- as.integer(strsplit(as.character(runscript$years[1]), ':')[[1]])
+  workers <- global('solver_workers')
+
+  meta <- list(
+    run_id   = time_stamp,
+    run_type = run_type,
+    code     = collect_code_version('.'),
+    run      = list(
+      stages       = stages,
+      runscript_id = runscript_id,
+      scenarios    = scenarios,
+      years        = if (run_type == 'simulation') {
+        list(first = baseline_years[1], last = baseline_years[2],
+             count = baseline_years[2] - baseline_years[1] + 1L)
+      } else 'none simulated',
+      settings = list(
+        nsece_year             = as.integer(global('nsece_year', DEFAULT_NSECE_YEAR)),
+        acs_base_year          = as.integer(acs_base_year),
+        calib_sample_pct       = as.integer(calib_sample),
+        sim_sample_pct         = as.integer(sim_sample),
+        draws_per_record       = as.integer(global('n_draws_per_record', 10)),
+        expected_only          = isTRUE(global('expected_only', FALSE)),
+        seed_base              = as.integer(global('random_seed_base', 76)),
+        seed_offset            = as.integer(global('seed_offset', 0)),
+        price_solver           = global('price_solver', 'newton'),
+        solver_workers         = if (is.null(workers)) {
+          paste0('default (CPUs of the SLURM allocation, else 1): ', solver_default_workers(),
+                 if (in_array) ' in this job; year jobs use their own allocation')
+        } else as.integer(workers),
+        price_wedges           = !isTRUE(global('disable_price_wedge', FALSE)),
+        labor_cost_multipliers = !isTRUE(global('disable_labor_cost_multipliers', FALSE)),
+        employment_targeting   = list(
+          enabled   = !isTRUE(global('disable_employment_targeting', FALSE)),
+          base_year = NULL
+        ),
+        weight_rule            = SIM_WEIGHT_RULE,
+        fiscal_npv             = isTRUE(global('fiscal_npv', FALSE)),
+        allow_old_tax_inputs   = isTRUE(global('allow_old_tax_inputs', FALSE)),
+        reference_run          = global('reference_interface')
+      ),
+      calibration_options = calibration_options,
+      command_line = paste(c('Rscript src/main.R', commandArgs(trailingOnly = TRUE)), collapse = ' ')
+    ),
+    calibration = calibration %||% if (calibrates) 'not yet run' else 'none',
+    inputs = list(
+      calibration_run_id    = if (acs_only_run) NULL else origin('calibration'),
+      acs_interface         = origin('acs'),
+      nsece_interface       = origin('nsece'),
+      nsece_year            = as.integer(global('nsece_year', DEFAULT_NSECE_YEAR)),
+      acs_base_year         = as.integer(acs_base_year),
+      tax_shells            = list(id = shell_id, folder = if (is.null(shell_dir)) NULL else gsub('//+', '/', shell_dir),
+                                   checked_against_run_data = FALSE),
+      price_models          = 'not yet recorded',
+      baseline_reuse_source = baseline_source,
+      data_dependencies     = c(list(input_root = default_paths$roots$input,
+                                     output_root = default_paths$roots$output),
+                                dependencies)
+    ),
+    environment = collect_run_environment()
   )
 
-  run_info <- c(
-    'ECEC Simulator Run Metadata',
-    paste(rep('=', 50), collapse = ''),
-    '',
-    paste('Timestamp:', time_stamp),
-    paste('Run Date:', format(Sys.time(), '%Y-%m-%d %H:%M:%S')),
-    '',
-    'Command Line Arguments:',
-    paste(rep('-', 30), collapse = ''),
-    arg_lines,
-    '',
-    'Raw Command Line (if non-interactive):',
-    paste(rep('-', 30), collapse = ''),
-    paste(' ', paste(commandArgs(trailingOnly = TRUE), collapse = ' ')),
-    '',
-    'Data Dependencies (from config/default_paths.yaml):',
-    paste(rep('-', 30), collapse = ''),
-    dependency_lines
-  )
+  start_run_metadata(output_root, meta, scope = if (in_array) 'setup' else 'run')
+  cat('Run metadata:', run_metadata_path(output_root), '\n')
+}
 
-  # Write run info
-  writeLines(run_info, file.path(metadata_dir, 'run_info.txt'))
 
-  # Copy runscript to metadata folder
-  runscript_source <- file.path('./config/runscripts/', paste0(runscript_id, '.csv'))
-  file.copy(runscript_source, file.path(metadata_dir, 'runscript.csv'))
 
-  cat('Run metadata saved to', metadata_dir, '\n')
+record_estimation_in_metadata <- function() {
+
+  #----------------------------------------------------------------------------
+  # Adds to the run's metadata file what is known once its estimation folder
+  # is filled (processing and calibration run or copied): the calibration
+  # summary from the run's own demand parameters, the fingerprint of its
+  # price models, and the base year of employment targeting.
+  #
+  # Params: none (uses global variables)
+  #
+  # Returns: nothing (side effects only)
+  #----------------------------------------------------------------------------
+
+  estimation_dir <- file.path(output_root, 'estimation')
+  price_models <- tryCatch(fingerprint_price_models(estimation_dir, nsece_year), error = function(e) NULL)
+  try_update_run_metadata(output_root, function(meta) {
+    summary <- tryCatch(
+      read_calibration_summary(estimation_dir, acs_base_year, meta$inputs$calibration_run_id),
+      error = function(e) NULL
+    )
+    if (!is.null(summary)) {
+      meta$calibration <- summary
+      meta$run$settings$employment_targeting$base_year <- summary$year
+    }
+    if (!is.null(price_models)) meta$inputs$price_models <- price_models
+    meta
+  })
+  invisible(NULL)
 }
 
 
@@ -857,9 +956,9 @@ if (seed_offset != 0) {
 }
 output_root <- file.path(default_paths$roots$output, time_stamp)
 
-# Save run metadata (command line args and runscript) for reproducibility.
-# SLURM year and finalize jobs write into the setup job's folder
-# (restore_globals_from_config()), so they create none of their own
+# Create the run folder. main.R then writes its metadata file
+# (save_run_metadata()). SLURM year and finalize jobs write into the setup
+# job's folder (restore_globals_from_config()), so they create none of their own
 if (is.null(slurm_phase) || slurm_phase == 'setup') {
   # Two runs started in the same minute: the second takes the next free name.
   # dir.create() reports whether it made the folder, so only one run gets each
@@ -875,5 +974,4 @@ if (is.null(slurm_phase) || slurm_phase == 'setup') {
     time_stamp  <- paste0(base_stamp, '_', run_number)
     output_root <- file.path(default_paths$roots$output, time_stamp)
   }
-  save_run_metadata()
 }
