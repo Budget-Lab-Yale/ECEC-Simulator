@@ -24,9 +24,7 @@
 #      caregiver does not work), additive with the group constants and
 #      estimated jointly with them and with s
 #      (calib_fit_employment_scale_cells()): shares exact by group AND by
-#      quintile. (Constants for 10 bins of the predicted probability of
-#      working, calib_fit_employment_bins(), were tried in the first builds
-#      and dropped Dec 23, 2026; the function remains, unused.)
+#      quintile.
 #
 # Also here: the model check (other learners on the same folds, and feature
 # challengers for any of region, household size and other household income
@@ -45,23 +43,20 @@
 #     household size, other household income
 #   base (13): the caregiver's hourly earnings enter as the wage model's
 #     noiseless prediction (pc_hourly_earnings_pred, 1b's
-#     hourly_earnings_pred1/2), available for workers and non-workers alike
-#   stored_wage (13): the first build's list, with hourly earnings as stored
-#     (reported for workers, imputed for non-workers). Kept to reproduce
-#     that build only: the stored value reveals who works
+#     hourly_earnings_pred1/2), available for workers and non-workers alike.
+#     Hourly earnings as stored (reported for workers, imputed for
+#     non-workers) are not a feature: the stored value reveals who works
 CALIB_INVERSION_EMP_FEATURE_SETS <- local({
   base <- c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married',
             'pc_hourly_earnings_pred', 'has_partner', 'partner_earnings', 'partner_hours',
             'n_under5', 'youngest_age', 'oldest_age')
   list(base = base,
-       plus = c(base, 'region', 'n_members', 'other_income'),
-       stored_wage = sub('^pc_hourly_earnings_pred$', 'pc_hourly_earnings', base))
+       plus = c(base, 'region', 'n_members', 'other_income'))
 })
 CALIB_INVERSION_EMP_FEATURES <- CALIB_INVERSION_EMP_FEATURE_SETS$plus
 
 # Every feature the employment model can be given
-CALIB_INVERSION_EMP_KNOWN_FEATURES <- c(CALIB_INVERSION_EMP_FEATURE_SETS$plus, 'pc_hourly_earnings',
-                                        'partner_employment')
+CALIB_INVERSION_EMP_KNOWN_FEATURES <- c(CALIB_INVERSION_EMP_FEATURE_SETS$plus, 'partner_employment')
 
 # Feature challengers of the model check (not used by the calibration)
 CALIB_INVERSION_EMP_CHALLENGERS <- list(
@@ -79,8 +74,10 @@ calib_inversion_employment_features <- function(data, parent_units, households) 
   # Replaces each type's employment feature frame Z by the inversion
   # calibration's: every feature of CALIB_INVERSION_EMP_KNOWN_FEATURES
   # (pc_hourly_earnings_pred only when the parent units carry
-  # hourly_earnings_pred1/2, i.e. were processed with the switch after the
-  # noiseless wage prediction was added).
+  # hourly_earnings_pred1/2, i.e. were processed after the noiseless wage
+  # prediction was added). Z also keeps the stored hourly earnings
+  # (pc_hourly_earnings) for the saved inner-loop data; the model cannot be
+  # given it.
   #
   # other_income = household income (households$income, ACS
   # HHINCOME) - the caregiver's observed annual earnings - the partner's
@@ -537,44 +534,6 @@ calib_weighted_bins <- function(v, w, n_bins = 10) {
   cw <- cumsum(w[o]) / sum(w)
   breaks <- vapply(seq_len(n_bins - 1) / n_bins, function(q) v[o][which(cw >= q)[1]], numeric(1))
   structure(findInterval(v, breaks, left.open = TRUE) + 1L, breaks = breaks)
-}
-
-
-
-calib_fit_employment_bins <- function(F, s, y, w, group, groups, P_work, n_bins = 10,
-                                      min_n = 30, pseudo_n = 10, tol = 1e-12) {
-
-  #----------------------------------------------------------------------------
-  # Step 4 of the file header (reserve option): part-time and full-time
-  # constants for n_bins bins of the predicted probability of working,
-  # additive with the group constants; s is held at its estimate. Group
-  # shares stay exact; bin shares are exact too except in the reference bin
-  # of calib_solve_employment_cell_constants() when a thin bin is shrunk.
-  #
-  # Params:
-  #   - F (dbl matrix): n x 3 scores, none = 0
-  #   - s (dbl): scale
-  #   - y, w, group, groups: as calib_fit_employment_scale()
-  #   - P_work (dbl vec): predicted probability of working that defines the
-  #       bins (after the scale and group constants)
-  #   - n_bins (int): bins
-  #   - min_n (int), pseudo_n (dbl): shrinkage rule for thin bins
-  #   - tol (dbl): solver tolerance
-  #
-  # Returns: (list) bin (int vec), breaks, delta (groups x 3), delta_bin
-  #   (n_bins x 3), P (n x 3), resid (groups x 3), max_resid (groups),
-  #   resid_bin, loglik
-  #----------------------------------------------------------------------------
-
-  bin <- calib_weighted_bins(P_work, w, n_bins)
-  ec <- calib_solve_employment_cell_constants(s * F, y, w, group, groups, as.integer(bin), n_bins,
-                                              min_n, pseudo_n, tol)
-  gi <- match(group, groups)
-  P <- calib_softmax_rows(s * F + ec$delta[gi, , drop = FALSE] + ec$delta_cell[as.integer(bin), , drop = FALSE])$P
-  colnames(P) <- c('none', 'pt', 'ft')
-  list(bin = as.integer(bin), breaks = attr(bin, 'breaks'), delta = ec$delta, delta_bin = ec$delta_cell,
-       P = P, resid = ec$resid, max_resid = max(abs(ec$resid)), resid_bin = ec$resid_cell,
-       loglik = calib_emp_loglik(P, y, w))
 }
 
 

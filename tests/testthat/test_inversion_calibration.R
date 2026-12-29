@@ -3,8 +3,8 @@
 #
 # Tests for the inversion calibration: care
 # probabilities by work state with the income adjustment (1b), the
-# employment model fit once (out-of-fold scores, scale, group constants,
-# bins), the care targets from the per-state columns, the inversion on them,
+# employment model fit once (out-of-fold scores, scale, group and
+# income-quintile constants), the care targets from the per-state columns, the inversion on them,
 # and the parameter file.
 #------------------------------------------------------------------------------
 
@@ -348,11 +348,10 @@ test_that('employment model: household-grouped folds, out-of-fold scores, CV cho
   # Named sets: base has the predicted wage and not the stored one; plus adds three
   expect_identical(CALIB_INVERSION_EMP_FEATURES, CALIB_INVERSION_EMP_FEATURE_SETS$plus)
   expect_true('pc_hourly_earnings_pred' %in% CALIB_INVERSION_EMP_FEATURE_SETS$base)
-  expect_false('pc_hourly_earnings' %in% CALIB_INVERSION_EMP_FEATURE_SETS$plus)
+  expect_false('pc_hourly_earnings' %in% CALIB_INVERSION_EMP_KNOWN_FEATURES)
+  expect_identical(names(CALIB_INVERSION_EMP_FEATURE_SETS), c('base', 'plus'))
   expect_identical(setdiff(CALIB_INVERSION_EMP_FEATURE_SETS$plus, CALIB_INVERSION_EMP_FEATURE_SETS$base),
                    c('region', 'n_members', 'other_income'))
-  expect_identical(setdiff(CALIB_INVERSION_EMP_FEATURE_SETS$stored_wage, CALIB_INVERSION_EMP_FEATURE_SETS$base),
-                   'pc_hourly_earnings')
   expect_true(all(unlist(CALIB_INVERSION_EMP_FEATURE_SETS) %in% CALIB_INVERSION_EMP_KNOWN_FEATURES))
   # Folds keep a household's families together
   expect_true(all(tapply(emp_fit$fold, es$hh, function(f) length(unique(f))) == 1))
@@ -477,7 +476,7 @@ test_that('scale with group and income-quintile constants: both sets of shares e
 
 
 
-test_that('bins of predicted employment: groups stay exact, bins match, additive with the groups', {
+test_that('deciles of predicted employment and the calibration table by group', {
   groups <- sort(unique(es$group))
   sc <- calib_fit_employment_scale(emp_fit$F, es$y, es$w, es$group, groups)
   pw <- sc$P[, 2] + sc$P[, 3]
@@ -487,17 +486,7 @@ test_that('bins of predicted employment: groups stay exact, bins match, additive
   expect_lt(max(abs(share - 0.1)), 0.01)
   expect_true(all(diff(tapply(pw, bin, mean)) > 0))
 
-  bn <- calib_fit_employment_bins(emp_fit$F, sc$s, es$y, es$w, es$group, groups, pw)
-  expect_lt(bn$max_resid, 1e-10)
-  expect_lt(max(abs(bn$resid_bin)), 1e-8)
-  gi <- match(es$group, groups)
-  expect_equal(unname(bn$P), unname(calib_softmax_rows(sc$s * emp_fit$F + bn$delta[gi, ] + bn$delta_bin[bn$bin, ])$P),
-               tolerance = 1e-12)
-  expect_gte(bn$loglik, sc$loglik - 1e-12)
-
-  # Calibration table: within the bins the bins model has no gap
-  tab <- calib_emp_calibration_table(bn$P, es$y, es$w, es$hh, bn$bin)
-  expect_lt(max(abs(tab$gap)), 1e-8)
+  # Calibration table by targeting group: the group constants leave no gap
   tab0 <- calib_emp_calibration_table(sc$P, es$y, es$w, es$hh, es$group, 'groups')
   expect_lt(max(abs(tab0$gap)), 1e-10)
   expect_lt(max(abs(tab0$pt_pred - tab0$pt_obs)), 1e-10)
@@ -633,7 +622,7 @@ test_that('employment features: v1 caregiver and partner definitions, other inco
   # Parent units without the prediction columns: the feature is absent, the others are there
   out_old <- calib_inversion_employment_features(data, pu %>% select(-hourly_earnings_pred1, -hourly_earnings_pred2), hh)$c1$Z
   expect_false('pc_hourly_earnings_pred' %in% names(out_old))
-  expect_true(all(CALIB_INVERSION_EMP_FEATURE_SETS$stored_wage %in% names(out_old)))
+  expect_true(all(setdiff(CALIB_INVERSION_EMP_KNOWN_FEATURES, 'pc_hourly_earnings_pred') %in% names(out_old)))
   # Unit 1: caregiver is parent 2; partner is parent 1
   expect_equal(unlist(out[1, c('pc_male', 'pc_age', 'pc_educ', 'pc_race', 'pc_hispanic', 'pc_married',
                                'pc_hourly_earnings', 'has_partner', 'partner_earnings', 'partner_hours')],
@@ -827,7 +816,7 @@ test_that('parameter file: 17 significant digits read back exactly', {
   expect_identical(back$model, 'nested_logit')
   expect_true(back$per_family_preferences)
   expect_identical(back$n, 3L)
-  # The default calibration's writer (15 digits) does not read back exactly
+  # yaml::write_yaml() at its highest precision (15 digits) does not read back exactly
   f2 <- tempfile(fileext = '.yaml')
   yaml::write_yaml(p, f2, precision = 15)
   expect_false(identical(yaml::read_yaml(f2)$beta, p$beta))
