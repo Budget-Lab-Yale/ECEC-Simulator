@@ -16,6 +16,13 @@
 #   slurm_run_year()          → load context, run one year, save result to disk
 #   slurm_finalize()          → load all year results, combine, write output
 #
+# Handoff between the three jobs (files in the scratch directory):
+#   build_slurm_parallel_ctx(), build_slurm_run_config(), write_slurm_handoff()
+#                             → setup writes parallel_ctx.rds and run_config.rds
+#   read_slurm_handoff()      → year and finalize jobs read them back
+#   get_slurm_year_result_path(), list_slurm_year_results()
+#                             → year results, written by year jobs, found by finalize
+#
 # Core worker functions (reused by SLURM and sequential paths):
 #   run_year_standalone()     → processes one year, returns results (no mutation)
 #   run_counterfactual_standalone() → processes one counterfactual, returns results
@@ -56,28 +63,21 @@ restore_globals_from_config <- function(run_config) {
 
 
 
-slurm_setup_simulation <- function(scratch_dir) {
+build_slurm_parallel_ctx <- function(sim_ctx) {
 
   #----------------------------------------------------------------------------
-  # SLURM setup phase: initialize simulation context and save to scratch dir.
-  #
-  # Runs after processing + calibration have completed (normal Sections 1-2).
-  # Builds the immutable parallel_ctx and saves it along with run config
-  # so that SLURM array workers can load and run individual years.
+  # Immutable context the setup job hands to the year jobs: scenario
+  # definitions, base-year microdata, supply and demand parameters, macro
+  # projections, price wedges, and the run settings a year job needs (read
+  # from the globals of the setup job).
   #
   # Params:
-  #   - scratch_dir (chr): Path to scratch directory for inter-job communication
+  #   - sim_ctx (list): initialize_simulation() output
   #
-  # Returns: nothing (side effects only; writes parallel_ctx.rds and run_config.rds to scratch_dir)
+  # Returns: (list) parallel context (run_year_standalone()'s ctx)
   #----------------------------------------------------------------------------
 
-  cat('=== SLURM Setup Phase ===\n')
-  cat('Interface:', time_stamp, '\n\n')
-
-  sim_ctx <- initialize_simulation()
-
-  # Build immutable context for year workers
-  parallel_ctx <- list(
+  list(
     baseline_id          = sim_ctx$baseline_id,
     counterfactual_ids   = sim_ctx$counterfactual_ids,
     baseline_info        = sim_ctx$baseline_info,
@@ -100,9 +100,24 @@ slurm_setup_simulation <- function(scratch_dir) {
     base_employment_rates = sim_ctx$base_employment_rates,
     baseline_interface   = if (exists('baseline_interface')) baseline_interface else NULL
   )
+}
 
-  # Save run config (globals needed by year workers and finalize)
-  run_config <- list(
+
+
+build_slurm_run_config <- function(sim_ctx) {
+
+  #----------------------------------------------------------------------------
+  # Run config the setup job hands to the year jobs and the finalize job:
+  # the globals they restore (restore_globals_from_config()) and the years
+  # and scenarios of the run.
+  #
+  # Params:
+  #   - sim_ctx (list): initialize_simulation() output
+  #
+  # Returns: (list) run config
+  #----------------------------------------------------------------------------
+
+  list(
     time_stamp         = time_stamp,
     output_root        = output_root,
     runscript_id       = runscript_id,
@@ -120,6 +135,24 @@ slurm_setup_simulation <- function(scratch_dir) {
     acs_base_year      = acs_base_year,
     nsece_year         = nsece_year
   )
+}
+
+
+
+write_slurm_handoff <- function(scratch_dir, parallel_ctx, run_config) {
+
+  #----------------------------------------------------------------------------
+  # Writes the setup job's handoff files to the scratch directory and creates
+  # the folder for the year results.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #   - parallel_ctx (list): build_slurm_parallel_ctx() output
+  #   - run_config (list): build_slurm_run_config() output
+  #
+  # Returns: nothing (side effects only; writes parallel_ctx.rds and
+  #   run_config.rds)
+  #----------------------------------------------------------------------------
 
   # Create scratch directory structure
   dir.create(scratch_dir, recursive = TRUE, showWarnings = FALSE)
@@ -128,6 +161,90 @@ slurm_setup_simulation <- function(scratch_dir) {
   # Save scratch handoff files uncompressed for faster setup and worker load
   saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'), compress = FALSE)
   saveRDS(run_config, file.path(scratch_dir, 'run_config.rds'))
+}
+
+
+
+read_slurm_handoff <- function(scratch_dir, what) {
+
+  #----------------------------------------------------------------------------
+  # Reads one of the setup job's handoff files.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #   - what (chr): 'run_config' or 'parallel_ctx'
+  #
+  # Returns: (list) the saved object
+  #----------------------------------------------------------------------------
+
+  readRDS(file.path(scratch_dir, paste0(what, '.rds')))
+}
+
+
+
+get_slurm_year_result_path <- function(scratch_dir, year) {
+
+  #----------------------------------------------------------------------------
+  # File a year job writes its result to.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #   - year (int): simulation year
+  #
+  # Returns: (chr) path
+  #----------------------------------------------------------------------------
+
+  file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
+}
+
+
+
+list_slurm_year_results <- function(scratch_dir) {
+
+  #----------------------------------------------------------------------------
+  # Year result files the year jobs left in the scratch directory.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #
+  # Returns: (chr vec) paths, sorted by file name
+  #----------------------------------------------------------------------------
+
+  list.files(
+    file.path(scratch_dir, 'year_results'),
+    pattern = '^year_.*\\.rds$',
+    full.names = TRUE
+  )
+}
+
+
+
+slurm_setup_simulation <- function(scratch_dir) {
+
+  #----------------------------------------------------------------------------
+  # SLURM setup phase: initialize simulation context and save to scratch dir.
+  #
+  # Runs after processing + calibration have completed (normal Sections 1-2).
+  # Builds the immutable parallel_ctx and saves it along with run config
+  # so that SLURM array workers can load and run individual years.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory for inter-job communication
+  #
+  # Returns: nothing (side effects only; writes parallel_ctx.rds and run_config.rds to scratch_dir)
+  #----------------------------------------------------------------------------
+
+  cat('=== SLURM Setup Phase ===\n')
+  cat('Interface:', time_stamp, '\n\n')
+
+  sim_ctx <- initialize_simulation()
+
+  # Immutable context for year workers; run config (globals needed by year
+  # workers and finalize)
+  parallel_ctx <- build_slurm_parallel_ctx(sim_ctx)
+  run_config   <- build_slurm_run_config(sim_ctx)
+
+  write_slurm_handoff(scratch_dir, parallel_ctx, run_config)
 
   # List the year jobs in the run's metadata file, each 'not started'
   record_array_plan(output_root, sim_ctx$years_to_run)
@@ -162,11 +279,11 @@ slurm_run_year <- function(scratch_dir, year_index) {
   cat('  Scratch dir:', scratch_dir, '\n\n')
 
   # Load run config and restore globals
-  run_config <- readRDS(file.path(scratch_dir, 'run_config.rds'))
+  run_config <- read_slurm_handoff(scratch_dir, 'run_config')
   restore_globals_from_config(run_config)
 
   # Load parallel context
-  parallel_ctx <- readRDS(file.path(scratch_dir, 'parallel_ctx.rds'))
+  parallel_ctx <- read_slurm_handoff(scratch_dir, 'parallel_ctx')
 
   # Determine year from index
   year <- run_config$years[year_index]
@@ -189,7 +306,7 @@ slurm_run_year <- function(scratch_dir, year_index) {
   stop_solver_cluster()
 
   # Save year result uncompressed to scratch (read once by finalize)
-  result_path <- file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
+  result_path <- get_slurm_year_result_path(scratch_dir, year)
   saveRDS(result, result_path, compress = FALSE)
 
   cat('\nSLURM year phase complete.\n')
@@ -217,7 +334,7 @@ slurm_finalize <- function(scratch_dir) {
   cat('  Scratch dir:', scratch_dir, '\n\n')
 
   # Load run config and restore globals
-  run_config <- readRDS(file.path(scratch_dir, 'run_config.rds'))
+  run_config <- read_slurm_handoff(scratch_dir, 'run_config')
   restore_globals_from_config(run_config)
 
   # This job's record in the run's metadata file; the end of the job sets the
@@ -225,11 +342,7 @@ slurm_finalize <- function(scratch_dir) {
   start_array_job(output_root, 'finalize')
 
   # Load all year results
-  year_result_files <- list.files(
-    file.path(scratch_dir, 'year_results'),
-    pattern = '^year_.*\\.rds$',
-    full.names = TRUE
-  )
+  year_result_files <- list_slurm_year_results(scratch_dir)
 
   if (length(year_result_files) == 0) {
     stop('Error: no year result files found in ', file.path(scratch_dir, 'year_results'))
