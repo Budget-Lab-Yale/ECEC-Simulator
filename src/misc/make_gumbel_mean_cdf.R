@@ -4,7 +4,7 @@
 # Rebuilds resources/gumbel_mean_cdf.csv: the CDF F_K of the mean of K iid
 # standard Gumbel variables, for K = choose(m, 2), m = 3..M_MAX under-5
 # children. draw_nested_choices() uses it for the average-over-pairs rule of
-# families with m >= 3 (docs/calibration_redesign_memo.md, section 4.4):
+# families with m >= 3 (docs/calibration_memo.md, section 4.4):
 # G_f = -log(-log F_K(mean_p G_p)) is again standard Gumbel.
 #
 # Method: numerical convolution by FFT. A standard Gumbel is discretized on a

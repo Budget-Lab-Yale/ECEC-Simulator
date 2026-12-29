@@ -1,8 +1,8 @@
 #------------------------------------------------------------------------------
 # compute_nested_probs.R
 #
-# Choice probabilities of the nested logit in the calibration redesign
-# (docs/calibration_redesign_memo.md, Part 2): nests are the primary
+# Choice probabilities of the nested logit of the demand model
+# (docs/calibration_memo.md, Part 2): nests are the primary
 # caregiver's employment states e in {none, pt, ft}, one dissimilarity
 # parameter lambda for all families.
 #
@@ -18,7 +18,7 @@
 # the family's pairs of I_{p,e}; each pair then chooses care within the nest.
 # Units with a pinned employment state (caregiver units) have P(e) = 1 on it.
 #
-# Called from: 2a (calibration inner loop), 3c (demand at given prices)
+# Called from: calibration (invert_calibration_alphas.R), 3c (demand at given prices)
 #------------------------------------------------------------------------------
 
 

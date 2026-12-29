@@ -1,10 +1,10 @@
 # Demand calibration by inversion: method memo
 
-*Dec 24, 2026. Describes the code at the head of `v2-dev-rf-calib-revisions` (981b810: inversion is the default calibration method; employment targeting uses the data year's base rates). Production data year: 2024 (NSECE 2024 + ACS 2024). It replaces the Dec 17 design memo for the "redesign" (preference terms fitted by machine learning inside the calibration). That version is in git: `git show 198af46:docs/calibration_redesign_memo.md`. The redesign code is still in the repository and its file headers cite that version's Part 3 and §5.2. Part, §2.5, §2.7 and §4.4 numbers are kept so that the other code references still land.*
+*Dec 24, 2026. Describes the code at the head of `v2-dev-rf-calib-revisions` (981b810: inversion is the default calibration method; employment targeting uses the data year's base rates). Production data year: 2024 (NSECE 2024 + ACS 2024). It replaces the Dec 17 design memo for the "redesign" (preference terms fitted by machine learning inside the calibration). That version is in git: `git show 198af46:docs/calibration_redesign_memo.md`. The redesign code was removed from the repository on Dec 29, 2026, when this file was renamed from `calibration_redesign_memo.md`. Part, §2.5, §2.7 and §4.4 numbers are kept so that the other code references still land.*
 
 *Every figure below names its source. "Full-sample report" is `hre2/v2dev_review/inversion_full_sample.md`; the other reports are listed in Part 9. Figures marked "(saved fit)" were read from `estimation/data/calibration_inversion_2024.rds` and `estimation/demand_params_2024.yaml` of calibration `v2verify/2024/202612231345`.*
 
-**Status of the method in the code.** The inversion calibration is the method the project has settled on and, since Dec 24, 2026 (c997064), the code's default: `--calib-method` defaults to `inversion` in both the processing run and the calibration run. The older method remains available with `--calib-method redesign` until it is removed in a later cleanup.
+**Status of the method in the code.** The inversion calibration is the method the project has settled on and, since Dec 24, 2026 (c997064), the code's default. Since Dec 29, 2026 it is the only method in the code: the older method and the `--calib-method` switch were removed.
 
 **Status of the targets.** All three targets are decided: (a) (center-care own-price elasticity) -1.0, (b) (care-cost elasticity of employment) -0.15, and (c) (income-effect elasticity) -0.05. The value for (a) was chosen on Dec 25, 2026 by Harris Eppsteiner, John Ricco and Anna Rachwalski after five values, -1.0 to -1.4, had been calibrated and simulated at full sample (§5.4); it is the code default (`DEFAULT_CARE_ELASTICITY_TARGET <- -1.0`). On 2024 data the best fit at these targets has lambda at its upper bound with (a) at -1.016 and (b) at -0.147, just short of the stopping rule; that point is used as it is.
 
@@ -118,7 +118,7 @@ Children with no parent in the household are attached to a responsible adult (`c
 
 ### 3.1 Care terms by inversion
 
-**Care probabilities by work state** (processing, `predict_ecec_chain_by_state.R`, under `--calib-method inversion`):
+**Care probabilities by work state** (processing, `predict_ecec_chain_by_state.R`):
 
 - **Observed state.** The chain's ordinary output, unchanged (`p_enrollment`, `p_joint`). The per-state column for the observed state is a copy of it; processing stops if a re-prediction there differs by more than 1e-12.
 - **Each unobserved state.** The whole fitted chain (six stages; child marginals and pair joints) is predicted again with two features changed and everything else held at observed values (who the caregiver is, the partner's work status, demographics):
@@ -128,7 +128,7 @@ Children with no parent in the household are attached to a responsible adult (`c
     where household income is ACS `HHINCOME` and her earnings in the state are those the budgets and tax shells use (`earnings_choice`). Adjusted incomes at or below the lowest cutpoint, zero and negative included, are percentile 1 (6,610 of 228,400 unobserved unit-states have adjusted income at or below zero; the percentile moves in 93% of them; `inversion_build.md`).
 - In a household with several parent units, only the unit's own caregiver's earnings move.
 - At the observed state income is left as reported, also for caregivers not at work who earned in the past year (26% of non-working caregivers, `inversion_build.md`).
-- Output: columns `p_enrollment.none/.pt/.ft` and `p_joint.none/.pt/.ft` in the enrollment tables. Prediction uses no random draws. Processing with the switch needs the full ACS sample (`-a 100`).
+- Output: columns `p_enrollment.none/.pt/.ft` and `p_joint.none/.pt/.ft` in the enrollment tables. Prediction uses no random draws. Processing always uses the full ACS sample.
 
 **Inversion** (`calib_inversion_care_targets()`, `invert_calibration_alphas()`). With $V^0$ the money term at baseline prices and policies:
 $$\alpha^C_p(e,\mathbf c)=\lambda\log q_p(\mathbf c\mid e)-V^0_{p,e,\mathbf c}.$$
@@ -193,7 +193,7 @@ All families: 0.3533 not working, 0.1605 part time, 0.4862 full time. **Employme
 - *Learner comparison.* Rule: boosted trees stay unless another learner beats them by more than one household SE. On the 16 features: multinomial logit -0.9497 and random forest -0.9521 against -0.9362, behind by about 20 SE (`inversion_targets_grid.md`). Neither alternative was tuned.
 - *Feature challengers.* Rule: a feature is adopted only if its gain exceeds 2 household SE and 1 Nadeau–Bengio SE. Added to the 13 features without them: region +0.0026, household size +0.0044, other household income +0.0038, all three +0.0101 (19.5 household SE, 16.9 Nadeau–Bengio SE), at a cost of 0.003 in employment uncertainty (`inversion_targets_grid.md`). All three were adopted (Dec 23). The partner's work status did not meet the rule (`inversion_build.md`).
 - *Calibration tables.* Predicted against actual share working by decile of predicted probability, by targeting group and by quintile, with household-clustered SEs. With the final model the groups and quintiles are exact; nine deciles are within 1.6 SE, and the top decile is under-predicted by 1.1 points (0.884 predicted, 0.895 actual, 2.9 SE) (full-sample report).
-- *Correction by bins, tried and dropped.* The first builds added constants for 10 bins of predicted employment whenever some decile was off by more than two SE. The rule fired on thin evidence (largest gap 2.0 and 2.9 SE in the two feature sets; a well-calibrated model trips it about a third of the time) and moved $\lambda$ by 0.002 to 0.004 (`inversion_targets_grid.md`). It was dropped on Dec 23 in favor of the quintile constants; before them the model overstated top-quintile employment by 1.2 points. `calib_fit_employment_bins()` remains in the code, unused.
+- *Correction by bins, tried and dropped.* The first builds added constants for 10 bins of predicted employment whenever some decile was off by more than two SE. The rule fired on thin evidence (largest gap 2.0 and 2.9 SE in the two feature sets; a well-calibrated model trips it about a third of the time) and moved $\lambda$ by 0.002 to 0.004 (`inversion_targets_grid.md`). It was dropped on Dec 23 in favor of the quintile constants; before them the model overstated top-quintile employment by 1.2 points. The function that fitted them was removed on Dec 29, 2026.
 
 ### 3.3 Employment terms and the normalization
 
@@ -232,11 +232,11 @@ Under `<run>/estimation/`:
 | `data/calibration_employment_fit_<year>.rds` | the employment fit, reusable with `--calib-emp-reuse` |
 | `data/calibration_inner_data_<year>.rds`, `data/calibration_inversion_targets_<year>.rds`, `data/calibration_outer_trace_<year>.csv` | budgets and features; $q$ and $P^0$; the search trace. The first two are not rewritten by a run that reuses an employment fit |
 
-**Parameter precision.** The file is written with 17 significant digits (`write_demand_params_full_precision()`), enough to read a double back exactly. The care terms contain $V^0$ at the exact $\beta$ and $\rho$, so a rounded parameter file would not reproduce the baseline. The older (redesign) path writes 15 digits, which a unit test shows does not round-trip.
+**Parameter precision.** The file is written with 17 significant digits (`write_demand_params_full_precision()`), enough to read a double back exactly. The care terms contain $V^0$ at the exact $\beta$ and $\rho$, so a rounded parameter file would not reproduce the baseline. A file written with 15 digits, as `yaml::write_yaml()` does at most, does not round-trip (unit test).
 
 ### 4.2 How the simulation uses the terms
 
-`3c` matches rows by key (`match_alpha_to_parent_units()`), computes $V$ at the current prices and policies with net income deflated by $\pi$ and $B$ subtracted on pair rows (`compute_base_utility_matrix()`), forms $w=\alpha^C+V$, and gets probabilities from `compute_nested_probs()` (`probs_from_base_utility()`). The simulation reads the export files only; it does not need `--calib-method`.
+`3c` matches rows by key (`match_alpha_to_parent_units()`), computes $V$ at the current prices and policies with net income deflated by $\pi$ and $B$ subtracted on pair rows (`compute_base_utility_matrix()`), forms $w=\alpha^C+V$, and gets probabilities from `compute_nested_probs()` (`probs_from_base_utility()`). The simulation reads the export files only.
 
 ### 4.3 Shocks
 
@@ -286,10 +286,10 @@ All three are computed by `calib_elasticities()` from the model's probabilities 
 `calibrate_outer_inversion()` solves three equations in three unknowns. Each evaluation re-inverts the care terms at the candidate $(\beta,\rho,\lambda)$ and computes the three elasticities; nothing is fit, so the elasticities are smooth in the parameters and an evaluation takes seconds.
 
 - Unknowns on an unconstrained scale: $\log\beta$; $\rho\in(0,0.5)$ and $\lambda\in(0.05,1)$ through logistic transforms. $\lambda=1$ is approached, not attained (a "bound" result in the reports is, for example, $\lambda=0.99998$ in the saved fit); a parameter within 0.001 of a bound is reported as binding.
-- Damped Gauss–Newton (Levenberg–Marquardt) steps with a finite-difference Jacobian, from `CALIB_DEFAULT_START` ($\beta$ = 3e-4, $\rho$ = 0.06, $\lambda$ = 0.9) or `--calib-start`.
-- **Stopping rule:** the sum of squared relative misses of the three targets below 3e-4 (`CALIB_OUTER_STOP_TOL`; each target within about 1%). `targets_met` in the parameter file records it. The search also stops after 150 evaluations (`--calib-max-evals`), or at a least-squares point when a bound binds.
+- Damped Gauss–Newton (Levenberg–Marquardt) steps with a finite-difference Jacobian, from `CALIB_DEFAULT_START` ($\beta$ = 3e-4, $\rho$ = 0.06, $\lambda$ = 0.9).
+- **Stopping rule:** the sum of squared relative misses of the three targets below 3e-4 (`CALIB_OUTER_STOP_TOL`; each target within about 1%). `targets_met` in the parameter file records it. The search also stops after 150 evaluations, or at a least-squares point when a bound binds.
 - If the rule is not met, the run also reports the two solutions that hit two targets exactly at $\lambda=1$.
-- `--calib-lambda` fixes $\lambda$ and searches the other two.
+- `run_calibration_inversion(fixed_lambda = )` fixes $\lambda$ and searches the other two (no command-line flag).
 - 2024 timing on 8 CPUs: 25 minutes with the employment fit (15 for the fit, 5 for the search), 4 minutes when the fit is reused (saved fit; full-sample report).
 
 ### 5.3 What each parameter does, and the ceiling at $\lambda=1$
@@ -383,18 +383,18 @@ On Bouchet: `module load R/4.4.1-foss-2022b; export R_LIBS_USER=~/R/libs`. Outpu
 
 **1. Processing** (8 CPUs; full sample required):
 ```bash
-Rscript src/main.R -r policy_bc_smoke --nsece-year 2024 --acs-only --calib-method inversion
+Rscript src/main.R -r policy_bc_smoke --nsece-year 2024 --acs-only
 ```
 Writes `estimation/data/` (ACS and NSECE tables; the enrollment tables carry the per-state columns and the parent units `hourly_earnings_pred1/2`) and `estimation/models/` (`price_qrf_models_2024.rds`, `ecec_state_income_adjustment_2024.csv`).
 
 **2. Calibration** (8 CPUs, 24 GB):
 ```bash
 Rscript src/main.R -r policy_bc_smoke -A <processing run> --nsece-year 2024 --setup-only \
-  --calib-method inversion --calib-care-target <center-care target>
+  --calib-care-target <center-care target>
 ```
 - `--calib-emp-target`, `--calib-hours-target` set the other two targets (defaults -0.15, -0.05).
 - `--calib-emp-reuse <run>/estimation/data/calibration_employment_fit_2024.rds` reads the employment model of an earlier calibration on the same interface (use it for runs that differ only in targets).
-- `--calib-emp-check` adds the model check (§3.2); `--calib-emp-features` selects another feature set (`plus` is the default; `base`, `stored_wage` for reproduction of earlier builds).
+- `--calib-emp-check` adds the model check (§3.2); `--calib-emp-features` selects another feature set (`plus` is the default; `base` is the first 13 features).
 - Outputs: §4.1. The log's summary line gives the parameters, the achieved elasticities and the exactness.
 
 **3. Report run** (six scenarios; `config/runscripts/report_runs.csv` is kept on the cluster and is not in git):
@@ -407,12 +407,12 @@ Rscript src/main.R -r report_runs -C <calibration run> --nsece-year 2024 --sim-s
 - SLURM array: `./slurm/launch_array.sh -r report_runs -n 1 -C <calibration run> ...` (see the README).
 - Outputs: `simulation/<scenario>/totals/{levels,deltas}/`, one workbook per scenario; figures with `Rscript src/4_output/report_figures.R <run>`.
 
-**Unit tests:** `Rscript tests/run_tests.R`. The inversion's tests are `tests/testthat/test_inversion_calibration.R` and `test_alpha_inversion.R`; the model's are `test_nested_logit.R`, `test_nested_demand_sim.R`, `test_avg_over_pairs.R`, `test_calibrate_outer.R`.
+**Unit tests:** `Rscript tests/run_tests.R`. The inversion's tests are `tests/testthat/test_inversion_calibration.R` and `test_alpha_inversion.R`; the model's are `test_nested_logit.R`, `test_nested_demand_sim.R`, `test_avg_over_pairs.R`.
 
 ---
 
 ## Part 9. Sources
 
-Code (`src/shared_functions/` unless noted): `run_calibration_inversion.R`, `invert_calibration_alphas.R`, `fit_inversion_employment.R`, `fit_calibration_employment.R` (the constants solver and the cross-validation point), `predict_ecec_chain_by_state.R`, `calibrate_outer.R` (`calib_elasticities()`), `build_calibration_inner_data.R`, `export_nested_demand.R`, `compute_nested_probs.R`, `draw_nested_choices.R`, `compute_policy_components.R`, `constants.R`, `src/2_calibration/2a_calibration.R`, `src/1_processing/1b_acs_processing.R`, `src/3_simulation/3a_initialize_simulation.R`, `src/3_simulation/3c_run_scenario.R`; on `integration-inversion`, `compute_base_employment_rates.R` and `get_employment_targets.R`.
+Code (`src/shared_functions/` unless noted): `run_calibration_inversion.R`, `invert_calibration_alphas.R`, `fit_inversion_employment.R`, `calib_solve_employment_constants.R` and `calib_solve_constants.R` (the constants solvers and the cross-validation point), `calib_prepare_inner_data.R`, `predict_ecec_chain_by_state.R`, `calib_elasticities.R`, `build_calibration_inner_data.R`, `export_nested_demand.R`, `compute_nested_probs.R`, `draw_nested_choices.R`, `compute_policy_components.R`, `constants.R`, `src/2_calibration/2a_calibration.R`, `src/1_processing/1b_acs_processing.R`, `src/3_simulation/3a_initialize_simulation.R`, `src/3_simulation/3c_run_scenario.R`; on `integration-inversion`, `compute_base_employment_rates.R` and `get_employment_targets.R`.
 
 Reports, in `/nfs/roberts/project/pi_nrs36/hre2/v2dev_review/`: `inversion_full_sample.md` (current employment model, five calibrations, five full-sample runs), `inversion_targets_grid.md` (predicted wage, feature sets, model checks), `inversion_build.md` (first build, the stored-wage leak, the income adjustment), `integration_report.md` (run paths, price models, solver), `alpha_inversion.md`, `mle_experiments.md`, `tau_experiments.md`, `legacy_fallback.md`, `checkpoint_stage1.md` (history), `price_wedge_investigation.md`, `note_for_john_anna_inversion.md`, `PROGRESS.md` (decisions with dates). Targets: `/nfs/roberts/project/pi_nrs36/hre2/elasticity_audit/elasticity_audit_summary.md`.

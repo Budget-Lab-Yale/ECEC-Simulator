@@ -1,8 +1,8 @@
 #------------------------------------------------------------------------------
 # test_nested_logit.R
 #
-# compute_nested_probs(): nested-logit probabilities of the calibration
-# redesign (memo Part 2).
+# compute_nested_probs(): nested-logit probabilities of the demand model
+# (docs/calibration_memo.md, Part 2).
 #------------------------------------------------------------------------------
 
 

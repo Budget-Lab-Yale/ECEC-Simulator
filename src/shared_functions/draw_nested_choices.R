@@ -1,8 +1,8 @@
 #------------------------------------------------------------------------------
 # draw_nested_choices.R
 #
-# Discrete choices under the nested logit of the calibration redesign
-# (docs/calibration_redesign_memo.md, Part 4), with Cardell's construction
+# Discrete choices under the nested logit of the demand model
+# (docs/calibration_memo.md, Part 4), with Cardell's construction
 # of the shocks: eps_{e,c} = eta_e + lambda nu_{e,c}, nu iid Gumbel and
 # eta_e = lambda log S_e, S_e positive lambda-stable (Kanter's formula).
 # The joint shock then has the nested-logit GEV distribution, so the argmax

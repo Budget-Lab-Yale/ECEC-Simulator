@@ -307,7 +307,7 @@ initialize_simulation <- function(for_reference_labor = FALSE) {
           }
         }
       } else if (identical(demand_yaml_data$model, 'nested_logit')) {
-        # Redesigned calibration: one beta, rho and nest parameter lambda
+        # Nested logit: one beta, rho and nest parameter lambda
         if (is.null(demand_yaml_data$lambda)) {
           stop('demand_params.yaml: nested_logit model without lambda. Re-run calibration.')
         }

@@ -292,7 +292,7 @@ test_that('the calibration summary is copied exactly, under descriptive names', 
   yaml::write_yaml(params, file.path(estimation_dir, 'demand_params_2024.yaml'), precision = 15)
   expect_equal(read_calibration_summary(estimation_dir, 2024, 'X')$targets$employment_care_cost, -0.15)
 
-  # The older method's file has no method field
+  # A parameter file of the removed fitted-preference method (in older runs) has no method field
   params$calib_method <- NULL
   expect_equal(summarise_calibration(params)$method, 'redesign')
 })

@@ -215,7 +215,7 @@ child_oop_matrices <- function(pc, n_children) {
   # config/policy_demand/). With zero subsidies (calibration) n_k = gross_k
   # and this is bit for bit the earlier gross-cost-share split (approach A).
   # Used for the budget term of 3+ child families and the center-only price
-  # perturbation of the calibration (calibration redesign memo, 2.7).
+  # perturbation of the calibration (docs/calibration_memo.md, 2.7).
   #
   # Known limitations:
   #   - The credit is split at the pair level by expense shares. A pair whose

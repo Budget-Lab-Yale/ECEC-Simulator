@@ -41,7 +41,9 @@ RUN_STATUS_NOT_STARTED <- 'not started'
 
 # Packages whose versions are recorded: the ones that fit models, draw
 # numbers, or carry the solver's arithmetic. The solver itself is base R
-# (stats::optim) plus matrixStats, Rcpp (calibration kernels) and parallel
+# (stats::optim) plus matrixStats and parallel. Rcpp stays in the list so the
+# recorded fields do not change (the calibration's compiled kernels, removed
+# Dec 29, 2026, used it)
 RUN_METADATA_PACKAGES <- c('data.table', 'dplyr', 'xgboost', 'ranger', 'randomForestSRC',
                            'glmnet', 'sampleSelection', 'yaml', 'matrixStats', 'Rcpp', 'arrow')
 

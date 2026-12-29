@@ -158,7 +158,7 @@ build_calibration_inner_data <- function(parent_units_by_type, child_features, e
       caregiver = pu$caregiver_unit %in% 1L,
       group     = pu$pc_group,
       hh_id     = pu$hh_id,
-      # Extras for the outer loop
+      # Extras for the elasticities
       C          = pc$C_matrix,
       oop1       = oop$child1,
       oop2       = oop$child2,
