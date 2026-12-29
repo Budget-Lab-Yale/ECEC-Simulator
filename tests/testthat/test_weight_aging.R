@@ -128,40 +128,36 @@ test_that('a family with a child under 5 is aged with its children: family and c
   p3 <- aged$parent_units %>% filter(hh_id == 3L, employment_choice == 'none')
   expect_equal(c(p3$per_weight1 / 200, p3$per_weight2 / 210), c(1 + 0.004 * 45, 1 + 0.004 * 47), tolerance = 1e-12)
 
-  # Children's weights follow the child projections, with either rule
-  old <- age_demographics(base, macro, 2030, 2024, family_weights_follow_children = FALSE)
+  # Children's weights follow the child projections
   expect_equal(aged$children$child_weight, base$children$child_weight * (0.85 + 0.01 * base$children$age))
-  expect_identical(aged$children, old$children)
 
   # The same factor reaches the parents in the person table, hence household and tax-unit weights
   hm <- aged$household_members
   expect_equal(hm$per_weight[hm$hh_id == 1L & hm$hhm_id %in% 1:2] / c(100, 110), rep(p1$per_weight1 / 100, 2), tolerance = 1e-12)
   expect_equal(hm$per_weight[hm$hh_id == 2L & hm$hhm_id %in% 3L], 60 * (1 + 0.004 * 50 + 0.10))   # adult with no child: own rule
-  expect_false(isTRUE(all.equal(aged$households$hh_weight[1], old$households$hh_weight[1])))
-  expect_equal(aged$households$hh_weight[3], old$households$hh_weight[3])
-  expect_equal(aged$tax_units$tax_unit_weight[5], old$tax_units$tax_unit_weight[5])
+  # Household 1: the parents carry the family factor, the three children their own (ages 1, 3, 8)
+  family_factor_1 <- (120 * 0.86 + 90 * 0.88) / 210
+  expect_equal(aged$households$hh_weight[1], 100 * mean(c(family_factor_1, family_factor_1, 0.86, 0.88, 0.93)), tolerance = 1e-12)
+  # Household 3 and its tax unit have no child under 5: the mean of the members' own factors
+  # (married 45 and 47, child aged 9)
+  own_3 <- mean(c(1 + 0.004 * 45, 1 + 0.004 * 47, 0.85 + 0.01 * 9))
+  expect_equal(aged$households$hh_weight[3], 200 * own_3, tolerance = 1e-12)
+  expect_equal(aged$tax_units$tax_unit_weight[5], 200 * own_3, tolerance = 1e-12)
 
-  # Aggregate counts of children under 5 by family weights and by children's weights now grow at nearly the same
-  # rate (not exactly: families differ in their base-year ratio); under the old rule they move apart
+  # Aggregate counts of children under 5 by family weights and by children's weights grow at nearly the same
+  # rate (not exactly: families differ in their base-year ratio)
   growth <- function(tabs) {
     u <- unit_table(tabs)[young, ]
     c(family = sum(u$family * u$n_under5), children = sum(u$children))
   }
   g_new <- growth(aged) / growth(base)
-  g_old <- growth(old) / growth(base)
   expect_lt(abs(g_new[['family']] - g_new[['children']]), 0.005)
-  expect_gt(g_old[['family']] - g_old[['children']], 0.20)
 })
 
 
-test_that('the rule before Dec 25, 2026 stays reachable and the base year is untouched', {
+test_that('the base year is untouched', {
   base <- make_aging_tables()
   macro <- make_projections()
-  old <- age_demographics(base, macro, 2030, 2024, family_weights_follow_children = FALSE)
-  # Old rule: each parent by own age and marital status (married 30 and 33; unmarried 40)
-  p1 <- old$parent_units %>% filter(hh_id == 1L, employment_choice == 'none')
-  expect_equal(c(p1$per_weight1 / 100, p1$per_weight2 / 110), c(1.12, 1.132), tolerance = 1e-12)
-  expect_equal(old$parent_units %>% filter(hh_id == 2L, parent_unit_id == 'a') %>% pull(per_weight1), rep(80 * 1.26, 3))
   expect_identical(age_demographics(base, macro, 2024, 2024), base)
   expect_identical(age_microdata_to_year(base, macro, 2024, 2024), base)
 })
