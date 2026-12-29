@@ -1,15 +1,14 @@
 #------------------------------------------------------------------------------
 # fit_inversion_employment.R
 #
-# Employment probabilities of the inversion calibration (--calib-method
-# inversion). Fit ONCE, before the search for (beta, rho, lambda), with no
-# money term:
+# Employment probabilities of the calibration (docs/calibration_memo.md).
+# Fit ONCE, before the search for (beta, rho, lambda), with no money term:
 #
 #   1. A three-class model (none / pt / ft) of the caregiver's observed work
 #      state on CALIB_INVERSION_EMP_FEATURES, one row per real non-caregiver
 #      family, family weights. Boosted trees (xgboost multi:softprob); depth,
-#      min_child_weight and rounds by household-grouped K-fold CV, as the
-#      default calibration's employment step.
+#      min_child_weight and rounds by household-grouped K-fold CV
+#      (calib_emp_cv_point()).
 #   2. Each family's scores F_f(e) are OUT-OF-FOLD: predicted by the model
 #      fit on the other folds (same household-grouped folds), normalized so
 #      F_f(none) = 0.
@@ -182,7 +181,7 @@ calib_inversion_family_table <- function(data, features) {
 calib_grouped_folds <- function(hh, n_folds, seed) {
 
   #----------------------------------------------------------------------------
-  # Household-grouped folds, drawn as calib_fit_employment() draws them.
+  # Household-grouped folds.
   #
   # Params:
   #   - hh (chr vec): household id per row

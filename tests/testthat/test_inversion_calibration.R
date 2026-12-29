@@ -763,7 +763,7 @@ test_that('inversion on chain care targets and model employment targets reproduc
   for (pt in list(c(2e-4, 0.1, 0.6), c(1e-3, 0.02, 1), c(5e-5, 0.45, 0.15), c(3e-4, 0.07, 0.98))) {
     fit <- invert_calibration_alphas(d0, tg, pt[1], pt[2], pt[3])
     expect_lt(max(fit$exactness), 1e-10)
-    pred <- predict_calibration_inner(fit, d0)
+    pred <- predict_calibration_inversion(fit, d0)
     for (type in names(d0)) {
       d <- d0[[type]]
       free <- !d$caregiver
@@ -784,7 +784,7 @@ test_that('inversion on chain care targets and model employment targets reproduc
   }
   # 3+ child families: pair rows share the family's employment probabilities
   fit <- invert_calibration_alphas(d0, tg, 3e-4, 0.07, 0.9)
-  pe <- predict_calibration_inner(fit, d0)$c2plus$probs$p_emp
+  pe <- predict_calibration_inversion(fit, d0)$c2plus$probs$p_emp
   big <- which(d0$c2plus$m >= 3 & !d0$c2plus$caregiver)
   first <- match(d0$c2plus$family_id[big], d0$c2plus$family_id)
   expect_lt(max(abs(pe[big, ] - pe[first, ])), 1e-12)
@@ -840,7 +840,7 @@ test_that('summary measures: uncertainty, cost gap, paid care by state', {
   d0 <- apply_budget_term(et$data, budget_term_B(et$data, expected_child_oop(et$data, lapply(tg, `[[`, 'q'))))
   for (type in names(tg)) tg[[type]]$p_emp <- matrix(c(0.4, 0.2, 0.4), nrow(d0[[type]]$NI), 3, byrow = TRUE)
   fit <- invert_calibration_alphas(d0, tg, 2e-4, 0.1, 0.8)
-  s <- calib_inversion_summary(predict_calibration_inner(fit, d0), d0)
+  s <- calib_inversion_summary(predict_calibration_inversion(fit, d0), d0)
   expect_equal(s$uncertainty, 0.6 * 0.4, tolerance = 1e-9)
   expect_equal(s$employment, 0.6, tolerance = 1e-9)
   expect_equal(nrow(s$by_income), 5)

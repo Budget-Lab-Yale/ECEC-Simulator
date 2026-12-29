@@ -1,11 +1,11 @@
 #------------------------------------------------------------------------------
 # test_alpha_inversion.R
 #
-# Per-family alpha inversion (invert_calibration_alphas.R, Experiment 3):
+# Per-family alpha inversion (invert_calibration_alphas.R):
 # the inverted model reproduces its target probabilities at baseline budgets
 # for any (beta, rho, lambda), incl. pair rows of 3+ child families and
-# caregiver units; the production prediction, elasticity and export code
-# reads the result. Synthetic population of helper_calibration_sim.R.
+# caregiver units; the prediction, elasticity and export code reads the
+# result. Synthetic population of helper_calibration_sim.R.
 #------------------------------------------------------------------------------
 
 sim_i <- sim_calibration_population(seed = 47, n1 = 500, n_m2 = 200, n_m3 = 40, n_m4 = 10)
@@ -57,7 +57,7 @@ test_that('inversion reproduces the targets to 1e-10 at several (beta, rho, lamb
   for (pt in points_i) {
     fit <- invert_calibration_alphas(data_i, tg_i, pt[1], pt[2], pt[3])
     expect_lt(max(fit$exactness), 1e-10)
-    pred <- predict_calibration_inner(fit, data_i)
+    pred <- predict_calibration_inversion(fit, data_i)
     for (type in names(data_i)) {
       d <- data_i[[type]]
       pr <- pred[[type]]$probs
@@ -77,7 +77,7 @@ test_that('inversion reproduces the targets to 1e-10 at several (beta, rho, lamb
 test_that('pair rows of 3+ child families and caregiver units are handled as in the model', {
   fit <- invert_calibration_alphas(data_i, tg_i, 3e-4, 0.07, 0.8)
   d <- data_i$c2plus
-  pr <- predict_calibration_inner(fit, data_i)$c2plus$probs
+  pr <- predict_calibration_inversion(fit, data_i)$c2plus$probs
   big <- d$m >= 3 & !d$caregiver
   expect_gt(sum(big), 50)
   expect_lt(max(abs(pr$p_emp[big, ] - tg_i$c2plus$p_emp[big, ])), 1e-10)
@@ -93,7 +93,7 @@ test_that('pair rows of 3+ child families and caregiver units are handled as in 
     dd <- data_i[[type]]
     cg <- which(dd$caregiver)
     expect_gt(length(cg), 0)
-    p <- predict_calibration_inner(fit, data_i)[[type]]$probs
+    p <- predict_calibration_inversion(fit, data_i)[[type]]$probs
     expect_equal(unname(p$p_emp[cbind(cg, match(dd$e_obs[cg], states_i))]), rep(1, length(cg)))
     expect_lt(max(abs(p$p_care_given_emp[cg, ] - tg_i[[type]]$q[cg, ])), 1e-10)
     expect_identical(fit$types[[type]]$fixed_emp[cg], dd$e_obs[cg])
@@ -106,7 +106,7 @@ test_that('pair rows of 3+ child families and caregiver units are handled as in 
 test_that('baseline probabilities do not move with the parameters; responses do', {
   f1 <- invert_calibration_alphas(data_i, tg_i, 1e-4, 0.1, 0.9)
   f2 <- invert_calibration_alphas(data_i, tg_i, 4e-4, 0.1, 0.9)
-  p1 <- predict_calibration_inner(f1, data_i); p2 <- predict_calibration_inner(f2, data_i)
+  p1 <- predict_calibration_inversion(f1, data_i); p2 <- predict_calibration_inversion(f2, data_i)
   expect_lt(max(abs(p1$c2plus$probs$p - p2$c2plus$probs$p)), 1e-10)
   e1 <- calib_elasticities(f1, data_i); e2 <- calib_elasticities(f2, data_i)
   expect_equal(e1$levels, e2$levels, tolerance = 1e-9)
@@ -130,7 +130,7 @@ test_that('tiny target probabilities are floored and the floor is reported', {
   expect_true(all(is.finite(fit$types$c2plus$care_alpha)))
   expect_equal(unname(fit$floored$c1['care_cells']), sum(tg0$c1$q < 1e-12))
   expect_lt(max(fit$exactness), 1e-10)
-  pr <- predict_calibration_inner(fit, data_i)
+  pr <- predict_calibration_inversion(fit, data_i)
   # Against the raw targets: off by at most floor x options
   expect_lt(max(abs(pr$c1$probs$p_care_given_emp - tg0$c1$q)), 13 * 1e-12)
   expect_lt(max(abs(pr$c2plus$probs$p_care_given_emp - tg0$c2plus$q)), 169 * 1e-12)
@@ -155,28 +155,31 @@ test_that('bad targets are refused', {
 
 
 
-test_that('targets from a fitted model use the labels in the observed nest', {
-  fit0 <- fit_calibration_inner(data_i, 1e-12, 0.07, 1,
-                                control = list(max_rounds = 0, emp_max_rounds = 0, verbose = FALSE))
-  tg <- calib_inversion_targets(fit0, data_i)
-  pred0 <- predict_calibration_inner(fit0, data_i)
+test_that('targets that carry the imputed labels in the observed nest are reproduced there', {
+  # As the calibration's care targets: the chain's labels at the observed
+  # work state, other probabilities at the other two
+  tg <- tg_i
   for (type in names(data_i)) {
     d <- data_i[[type]]
     emp_choice <- get_choice_catalog(if (type == 'c1') 1 else 2)$employment_choice
     for (e in states_i) {
-      r <- d$e_obs == e
-      expect_equal(tg[[type]]$q[r, emp_choice == e], d$labels[r, ], tolerance = 1e-14)
-      expect_equal(tg[[type]]$q[!r, emp_choice == e],
-                   pred0[[type]]$probs$p_care_given_emp[!r, emp_choice == e], tolerance = 1e-14)
+      r <- which(d$e_obs == e)
+      tg[[type]]$q[r, emp_choice == e] <- d$labels[r, , drop = FALSE]
     }
-    expect_equal(tg[[type]]$p_emp, pred0[[type]]$probs$p_emp)
   }
-  # Inverted at these targets: the labels are reproduced within the observed
-  # nest, and employment shares by targeting group stay exact
   fit <- invert_calibration_alphas(data_i, tg, 3e-4, 0.07, 0.9)
-  diag <- calib_inner_diagnostics(predict_calibration_inner(fit, data_i), data_i)
-  expect_lt(diag$max_residual$care_share, 1e-9)
-  expect_lt(diag$max_residual$employment, 1e-9)
+  pred <- predict_calibration_inversion(fit, data_i)
+  for (type in names(data_i)) {
+    d <- data_i[[type]]
+    emp_choice <- get_choice_catalog(if (type == 'c1') 1 else 2)$employment_choice
+    for (e in states_i) {
+      r <- which(d$e_obs == e)
+      expect_gt(length(r), 0)
+      expect_lt(max(abs(pred[[type]]$probs$p_care_given_emp[r, emp_choice == e] - d$labels[r, , drop = FALSE])), 1e-9)
+    }
+    free <- !d$caregiver
+    expect_lt(max(abs(pred[[type]]$probs$p_emp[free, ] - tg[[type]]$p_emp[free, ])), 1e-10)
+  }
 })
 
 
@@ -270,7 +273,7 @@ test_that('caregiver units are outside the center-care own-price elasticity, as 
 
   # The center outcome is the children of the other families only
   center_types <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
-  base <- predict_calibration_inner(f, data_i)
+  base <- predict_calibration_inversion(f, data_i)
   by_hand <- 0
   for (type in names(data_i)) {
     d <- data_i[[type]]

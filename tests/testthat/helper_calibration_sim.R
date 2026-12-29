@@ -1,9 +1,51 @@
 #------------------------------------------------------------------------------
 # helper_calibration_sim.R
 #
-# Synthetic population for the calibration tests (test_calibration_inner.R,
-# test_calibrate_outer.R); testthat sources helper files before the tests.
+# Synthetic population for the calibration tests (test_alpha_inversion.R,
+# test_inversion_calibration.R); testthat sources helper files before the
+# tests.
 #------------------------------------------------------------------------------
+
+
+
+sim_cell_maps <- function() {
+
+  #----------------------------------------------------------------------------
+  # Index maps between child care classes, care types, and the 169 pair cells
+  # of one nest (catalog order: child 1 slowest, child 2 fastest).
+  #
+  # Params: none
+  #
+  # Returns: (list) n_class (13), po (Parent Only class index), types (chr
+  #   vec of 7 types), class_type (int vec, type of each class), c1, c2
+  #   (int vec, class of child 1 / 2 in each of the 169 cells), M1, M2
+  #   (169 x 13 indicator matrices), Tm (169 x 7 same-type indicators), Fv
+  #   (169 same-cell indicator)
+  #----------------------------------------------------------------------------
+
+  classes <- CHILD_CARE_CHOICES
+  nC <- nrow(classes)
+  types <- unique(classes$ecec_type)
+  class_type <- match(classes$ecec_type, types)
+  c1 <- rep(seq_len(nC), each = nC)
+  c2 <- rep(seq_len(nC), times = nC)
+
+  # Check the cell order against the catalog
+  cat2 <- get_choice_catalog(2)
+  nest_rows <- cat2[cat2$employment_choice == 'none', ]
+  if (!all(nest_rows$child1_choice_id == c1) || !all(nest_rows$child2_choice_id == c2)) {
+    stop('sim_cell_maps: pair cells do not follow the catalog order (child 1 slowest).')
+  }
+
+  I13 <- diag(nC)
+  same_type <- class_type[c1] == class_type[c2]
+  Tm <- matrix(0, nC^2, length(types))
+  Tm[cbind(which(same_type), class_type[c1][same_type])] <- 1
+
+  list(n_class = nC, po = which(classes$ecec_type == 'Parent Only'), types = types,
+       class_type = class_type, c1 = c1, c2 = c2, M1 = I13[c1, ], M2 = I13[c2, ],
+       Tm = Tm, Fv = as.numeric(c1 == c2))
+}
 
 
 
@@ -25,7 +67,7 @@ sim_calibration_population <- function(seed = 11, n1 = 1200, n_m2 = 450, n_m3 = 
   #----------------------------------------------------------------------------
 
   set.seed(seed)
-  maps <- calib_cell_maps()
+  maps <- sim_cell_maps()
   states <- c('none', 'pt', 'ft')
   cls <- CHILD_CARE_CHOICES
   is_ctr <- cls$ecec_type %in% c('High-Priced Center-Based', 'Low-Priced Center-Based',
@@ -178,32 +220,6 @@ sim_calibration_population <- function(seed = 11, n1 = 1200, n_m2 = 450, n_m3 = 
 
 
 
-employment_rate <- function(pred, data) {
-
-  #----------------------------------------------------------------------------
-  # Weighted caregiver employment rate (pt + ft) over non-caregiver real
-  # families from model predictions.
-  #
-  # Params:
-  #   - pred (list): predict_calibration_inner() output (or same layout)
-  #   - data (list): inner-loop input
-  #
-  # Returns: (dbl) employment rate
-  #----------------------------------------------------------------------------
-
-  num <- 0; den <- 0
-  for (nm in c('c1', 'c2plus')) {
-    d <- data[[nm]]
-    nc <- !d$caregiver
-    pe <- pred[[nm]]$probs$p_emp
-    num <- num + sum(d$w_emp[nc] * (pe[nc, 'pt'] + pe[nc, 'ft']))
-    den <- den + sum(d$w_emp[nc])
-  }
-  num / den
-}
-
-
-
 add_outer_extras <- function(data, seed = 1) {
 
   #----------------------------------------------------------------------------
@@ -238,40 +254,3 @@ add_outer_extras <- function(data, seed = 1) {
   }
   data
 }
-
-
-add_sim_cells <- function(data) {
-
-  #----------------------------------------------------------------------------
-  # Cells for the intercept-by-cell models on the synthetic population:
-  # has_partner (2) x child age bin (0-1, 2, 3-4) = 6 cells. Care: each
-  # child's own age bin. Employment: the age bin of the family's youngest
-  # child.
-  #
-  # Params:
-  #   - data (list): inner-loop input (sim_calibration_population()$data)
-  #
-  # Returns: (list) data with care_cell and emp_cell
-  #----------------------------------------------------------------------------
-
-  bin <- function(age) ifelse(age <= 1, 1L, ifelse(age == 2, 2L, 3L))
-  for (type in names(data)) {
-    d <- data[[type]]
-    if (type == 'c1') {
-      d$care_cell <- 3L * d$X$has_partner + bin(d$X$age)
-      d$emp_cell <- d$care_cell
-    } else {
-      d$care_cell <- cbind(3L * d$X1$has_partner + bin(d$X1$age), 3L * d$X2$has_partner + bin(d$X2$age))
-      youngest <- tapply(pmin(d$X1$age, d$X2$age), d$family_id, min)
-      d$emp_cell <- 3L * d$X1$has_partner + bin(youngest[as.character(d$family_id)])
-    }
-    d$care_cell <- matrix(as.integer(d$care_cell), nrow(d$NI))
-    d$emp_cell <- as.integer(d$emp_cell)
-    data[[type]] <- d
-  }
-  data
-}
-
-
-
-#--- Shared fixtures (fit once; each fit takes a few seconds)

@@ -1,8 +1,8 @@
 #------------------------------------------------------------------------------
 # run_calibration_inversion.R
 #
-# The inversion calibration (the default method; --calib-method inversion). Every family gets
-# its own preference terms, solved in closed form so that the nested logit
+# The inversion calibration (docs/calibration_memo.md). Every family gets its
+# own preference terms, solved in closed form so that the nested logit
 # reproduces given baseline probabilities exactly for any (beta, rho,
 # lambda):
 #
@@ -10,8 +10,8 @@
 #   employment  a_f(e) = log P_f(e) - log P_f(none)
 #
 # q_f(c | e): the imputation chain's care probabilities with the caregiver
-#   in work state e (1b with the same switch: p_enrollment.<e>, p_joint.<e>;
-#   the observed state is the chain's ordinary output).
+#   in work state e (1b: p_enrollment.<e>, p_joint.<e>; the observed state
+#   is the chain's ordinary output).
 # P_f(e): the employment model of fit_inversion_employment.R, fit once
 #   before the search (out-of-fold boosted-tree scores, one scale, constants
 #   by targeting group and by income quintile).
@@ -23,7 +23,7 @@
 # with nothing refit inside the search (calibrate_outer_inversion(), damped
 # Gauss-Newton; lambda at most 1).
 #
-# Called from: 2a (run_calibration), unless --calib-method redesign
+# Called from: 2a (run_calibration)
 #------------------------------------------------------------------------------
 
 
@@ -47,10 +47,9 @@ calib_inversion_care_targets <- function(data, enrollment, enrollment_joint, tol
 
   states <- c('none', 'pt', 'ft')
   if (!all(paste0('p_enrollment.', states) %in% names(enrollment))) {
-    stop('The inversion calibration (the default method) needs an ACS interface processed with --calib-method inversion ',
+    stop('The calibration needs an ACS interface with care probabilities for the caregiver in each work state ',
          '(the enrollment table has no p_enrollment.none / .pt / .ft columns; the interface was processed ',
-         'with --calib-method redesign or before inversion became the default). Rerun ACS processing and pass ',
-         'that interface with -A, or pass --calib-method redesign to calibrate this interface with the older method.')
+         'by an older version of the code). Rerun ACS processing and pass that interface with -A.')
   }
   classes <- CHILD_CARE_CHOICES
   class_key <- paste(classes$ecec_type, classes$hours_choice)
@@ -73,7 +72,7 @@ calib_inversion_care_targets <- function(data, enrollment, enrollment_joint, tol
       }
     } else {
       if (!all(paste0('p_joint.', states) %in% names(enrollment_joint))) {
-        stop('--calib-method inversion: the pair-joint enrollment table has no p_joint.none / .pt / .ft columns.')
+        stop('calib_inversion_care_targets: the pair-joint enrollment table has no p_joint.none / .pt / .ft columns.')
       }
       ej <- data.table::as.data.table(enrollment_joint)
       idx <- match(paste(ej$hh_id, ej$parent_unit_id, ej$child_id_1, ej$child_id_2),
@@ -114,8 +113,7 @@ calib_income_quintiles <- function(data) {
   #----------------------------------------------------------------------------
   # Income quintile of every row: family income net of taxes if the
   # caregiver does not work, before care costs; quintile cutpoints over
-  # non-caregiver families (family weights). (As the calibration experiments'
-  # drivers, tests/analyze_calib_mle_experiments.R.)
+  # non-caregiver families (family weights).
   #
   # Params:
   #   - data (list): inner-loop data
@@ -153,7 +151,7 @@ calib_inversion_summary <- function(pred, data) {
   #   - employment rate by income quintile (calib_income_quintiles())
   #
   # Params:
-  #   - pred (list): predict_calibration_inner() output
+  #   - pred (list): predict_calibration_inversion() output
   #   - data (list): inner-loop data
   #
   # Returns: (list) uncertainty, employment, cost_gap (all, c1, c2plus),
@@ -166,7 +164,7 @@ calib_inversion_summary <- function(pred, data) {
   paid_types <- c('High-Priced Center-Based', 'Low-Priced Center-Based', 'Home-Based', 'Other Paid')
   q5 <- calib_income_quintiles(data)
   fam <- list(); paid <- list()
-  for (type in setdiff(names(pred), 'margins')) {
+  for (type in names(pred)) {
     d <- data[[type]]
     pr <- pred[[type]]$probs
     pair <- !is.null(d$oop2)
@@ -217,7 +215,7 @@ write_demand_params_full_precision <- function(params, path) {
   #----------------------------------------------------------------------------
   # Writes the demand parameter file with every number at 17 significant
   # digits (enough to read a double back exactly). yaml::write_yaml()'s
-  # `precision` caps at 15, which is what the default calibration writes.
+  # `precision` caps at 15.
   #
   # Params:
   #   - params (list): parameter list
@@ -249,7 +247,7 @@ raise_caregiver_wages <- function(parent_units_wide) {
   #----------------------------------------------------------------------------
   # Parent units with the caregiver's earnings 1% higher in part-time and
   # full-time work: the tax shells' pt_101 and ft_101 states take the place
-  # of pt and ft (as the legacy calibration's wage elasticity did).
+  # of pt and ft.
   #
   # Params:
   #   - parent_units_wide (df): prepare_parent_units() output of one type
@@ -281,7 +279,7 @@ calib_wage_elasticity <- function(fit, data, pert = 0.01) {
   # target.
   #
   # Params:
-  #   - fit (calib_inner_fit or calib_inversion_fit): model
+  #   - fit (calib_inversion_fit): invert_calibration_alphas() result
   #   - data (list): inner-loop data with NI_wage_raw
   #   - pert (dbl): the earnings change the data carry
   #
@@ -291,8 +289,8 @@ calib_wage_elasticity <- function(fit, data, pert = 0.01) {
   #   working states, dollars)
   #----------------------------------------------------------------------------
 
-  base <- predict_calibration_inner(fit, data)
-  types <- setdiff(names(base), 'margins')
+  base <- predict_calibration_inversion(fit, data)
+  types <- names(base)
   ni_w <- lapply(types, function(type) {
     d <- data[[type]]
     if (is.null(d$NI_wage_raw)) stop('calib_wage_elasticity: the data have no NI_wage_raw (', type, ').')
@@ -300,7 +298,7 @@ calib_wage_elasticity <- function(fit, data, pert = 0.01) {
     d$NI_wage_raw - B
   })
   names(ni_w) <- types
-  up <- predict_calibration_inner(fit, data, NI = ni_w, margins = base$margins)
+  up <- predict_calibration_inversion(fit, data, NI = ni_w)
   agg <- function(pred, female_only) {
     emp <- 0; hours <- 0; w <- 0
     for (type in types) {
@@ -347,15 +345,14 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
                                       emp_reuse = NULL) {
 
   #----------------------------------------------------------------------------
-  # Runs the inversion calibration and writes its outputs (same files as the
-  # default calibration, so the simulation reads them unchanged, plus
+  # Runs the inversion calibration and writes its outputs (the demand
+  # parameters and per-family preference files the simulation reads, plus
   # calibration_inversion_<year>.rds with the employment model, its check
   # tables and the search).
   #
   # Params:
   #   - processed_acs (list): ACS tables (households, household_members,
-  #       parent_units, children, enrollment, enrollment_joint), processed
-  #       with --calib-method inversion
+  #       parent_units, children, enrollment, enrollment_joint)
   #   - tax_shells (list): load_tax_shells() for the calibration year
   #   - tax_shell_id (chr): validate_tax_shells() id, recorded in the output
   #   - price_wedge_cache (df): compute_price_wedge_cache() output
@@ -409,7 +406,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   }
   cat('Inversion calibration: targets', paste(names(targets), round(targets, 3), sep = ' = ', collapse = ', '), '\n')
 
-  #--- Inner-loop data (as the default calibration builds it)
+  #--- Inner-loop data
   parent_units_by_type <- prepare_parent_units(
     parent_units       = tibble(processed_acs$parent_units),
     children           = tibble(processed_acs$children),
@@ -463,7 +460,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   if (!all(emp_features %in% have_features)) {
     stop('run_calibration_inversion: the ACS interface lacks the employment feature(s) ',
          paste(setdiff(emp_features, have_features), collapse = ', '), '. pc_hourly_earnings_pred needs ',
-         'hourly_earnings_pred1/2 in the parent units: rerun ACS processing with --calib-method inversion.')
+         'hourly_earnings_pred1/2 in the parent units: rerun ACS processing.')
   }
   fam <- calib_inversion_family_table(data, have_features)
   groups <- sort(unique(fam$group))
@@ -610,7 +607,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
         rm(r2)
       }
     }
-    res$summary <- calib_inversion_summary(predict_calibration_inner(res$fit, data), data)
+    res$summary <- calib_inversion_summary(predict_calibration_inversion(res$fit, data), data)
     res$wage <- calib_wage_elasticity(res$fit, data)
     cat(sprintf('  wage elasticity of caregiver employment %.3f (expected hours %.3f) | uncertainty %.4f | cost gap $%.0f\n',
                 res$wage[['employment']], res$wage[['hours']], res$summary$uncertainty, res$summary$cost_gap[['all']]))
@@ -650,7 +647,7 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
   }
 
   minutes_total <- as.numeric(difftime(Sys.time(), t_start, units = 'mins'))
-  strip <- function(r) { r$fit <- NULL; r$inv_targets <- NULL; r$elasticities$margins <- NULL; r }
+  strip <- function(r) { r$fit <- NULL; r$inv_targets <- NULL; r }
   saveRDS(list(
     par = result$par, targets = targets, elasticities = unlist(el[names(targets)]), center_hours = el$center_hours,
     err = result$err, hit = result$hit, binding = result$binding, method = result$method,

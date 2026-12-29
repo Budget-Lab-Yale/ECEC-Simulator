@@ -1,13 +1,13 @@
 #------------------------------------------------------------------------------
 # build_calibration_inner_data.R
 #
-# Data step of the calibration redesign (docs/calibration_redesign_memo.md,
-# Parts 2-3): turns the ACS tables and the parent units of
-# prepare_parent_units() into the per-type input of fit_calibration_inner(),
-# plus the matrices the outer loop's elasticities and the 3+ family budget
-# term need. Budgets come from compute_policy_components() only.
+# Data step of the calibration (docs/calibration_memo.md): turns the ACS
+# tables and the parent units of prepare_parent_units() into the per-type
+# inner-loop data (calib_prepare_inner_data.R), plus the matrices the
+# elasticities and the 3+ family budget term need. Budgets come from
+# compute_policy_components() only.
 #
-# Called from: 2a (run_calibration)
+# Called from: run_calibration_inversion()
 #------------------------------------------------------------------------------
 
 
@@ -27,7 +27,7 @@ build_calibration_inner_data <- function(parent_units_by_type, child_features, e
                                          enrollment_joint, budget_fn) {
 
   #----------------------------------------------------------------------------
-  # Per-type input of fit_calibration_inner().
+  # Per-type inner-loop data of the calibration.
   #
   # Params:
   #   - parent_units_by_type (list): prepare_parent_units() output by type
@@ -44,9 +44,9 @@ build_calibration_inner_data <- function(parent_units_by_type, child_features, e
   #       compute_policy_components() output for those rows at baseline
   #       prices and policies
   #
-  # Returns: (list) by type: the fields fit_calibration_inner() reads (NI,
+  # Returns: (list) by type: the inner-loop fields (NI,
   #   labels, e_obs, X / X1, X2, Z, w_care, w_child, w_emp, family_id, m,
-  #   caregiver, group, hh_id) and extras for the outer loop: C, oop1, oop2
+  #   caregiver, group, hh_id) and extras for the elasticities: C, oop1, oop2
   #   (per-child out-of-pocket cost, n x K), work_hours (n x K), units (ids)
   #----------------------------------------------------------------------------
 
@@ -265,8 +265,7 @@ apply_budget_term <- function(data, B) {
 
   #----------------------------------------------------------------------------
   # Net income net of the budget term: NI_{e,c} - B_e, stored as NI (the
-  # field fit_calibration_inner() reads); the budget-free net income is kept
-  # as NI_raw.
+  # field the inversion reads); the budget-free net income is kept as NI_raw.
   #
   # Params:
   #   - data (list): build_calibration_inner_data() output

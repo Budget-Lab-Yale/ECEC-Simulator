@@ -237,10 +237,6 @@ INFEASIBLE_NET_INCOME <- -1e9
 # Used when computing log-probabilities for discrete simulation with Gumbel shocks
 LOG_PROB_FLOOR <- 1e-300
 
-# Minimum share floor to avoid log(0) in elasticity calculations
-# Used when computing employment and care shares for percentage changes
-SHARE_FLOOR <- 1e-12
-
 # Rule for the simulation's weights and budget totals. Written into every
 # baseline's baseline_equilibrium_<year>.rds and checked by -b
 # (check_baseline_weight_rule()): a baseline solved under another rule has
@@ -263,7 +259,7 @@ SIM_WEIGHT_RULE <- 'family_follows_children_2026_12_25'
 REFERENCE_LABOR_RULE <- 'model_labor_demand_at_base_prices_fixed_2026_12_29'
 
 # Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based):
-# target (a) of the calibration (both methods), a participation elasticity (use
+# target (a) of the calibration, a participation elasticity (use
 # of those two options), all families with children under 5. -1.0 (Harris,
 # Dec 19 2026): median of the five literature estimates of center use among
 # all families, working or not (Blau & Hagy -0.24, Chaplin et al. -0.62,
@@ -275,38 +271,22 @@ REFERENCE_LABOR_RULE <- 'model_labor_demand_at_base_prices_fixed_2026_12_29'
 # (hre2/v2dev_review/inversion_full_sample.md)
 DEFAULT_CARE_ELASTICITY_TARGET <- -1.0
 
-# Redesigned calibration, outer loop (calibrate_outer()). Stop once every
-# target is within about 1% (squared relative error summed over the three
-# targets below 3e-4), or when the best error improves by less than 0.5% over
-# 10 evaluations (targets not jointly reachable; Dec 17 trace: stops at
-# evaluation 43, err 0.463 vs 0.462 after 52). Speed audit option A
-CALIB_OUTER_STOP_TOL     <- 3e-4
-CALIB_OUTER_STALL_WINDOW <- 10L
-CALIB_OUTER_STALL_REL    <- 0.005
+# Search for (beta, rho, lambda) (calibrate_outer_inversion()): the targets
+# count as met once every one is within about 1% (squared relative error
+# summed over the three targets below 3e-4)
+CALIB_OUTER_STOP_TOL <- 3e-4
 
-# Default reference point (beta, rho, lambda) of the outer loop, used instead
-# of the coarse start grid (speed audit option C; --calib-grid restores the
-# grid, --calib-start overrides). Near where target (a) of about -1.0 to -1.3
-# sits at lambda near 1 (Dec 17-18 diagnostics); update to the last
-# production solution after each calibration
+# Starting point (beta, rho, lambda) of the search. Near where target (a) of
+# about -1.0 to -1.3 sits at lambda near 1 (Dec 17-18 diagnostics)
 CALIB_DEFAULT_START <- c(beta = 3e-4, rho = 0.06, lambda = 0.9)
 
-# Care cost employment elasticity target for demand calibration
-# Measures employment response to childcare cost changes
-# Alpha-based CRRA utility model: V = beta * u(NI) where NI = Y - C
+# Caregiver employment w.r.t. child care cost, target (b) of the calibration
+# CRRA utility model: V = beta * u(NI) where NI = Y - C
 DEFAULT_CARE_COST_ELASTICITY_TARGET <- -0.15
 
-# Caregiver work hours w.r.t. non-labor income (lump sum), third target of
-# the calibration redesign (2a's previous default second target)
+# Caregiver work hours w.r.t. non-labor income (lump sum), target (c) of the
+# calibration
 DEFAULT_INCOME_ELASTICITY_TARGET <- -0.05
-
-# Wage elasticity target for demand calibration
-# Measures employment response to wage changes
-DEFAULT_WAGE_ELASTICITY_TARGET <- 0.35
-
-# Paid care elasticity target for demand calibration
-# Measures paid care hours response to cost changes
-DEFAULT_PAID_CARE_ELASTICITY_TARGET <- -0.5
 
 
 

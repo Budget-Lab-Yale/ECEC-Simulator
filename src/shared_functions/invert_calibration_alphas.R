@@ -2,10 +2,8 @@
 # invert_calibration_alphas.R
 #
 # Per-family alpha inversion for the nested-logit demand model: the core of
-# the inversion calibration, the default method (run_calibration_inversion()).
-# Instead of fitting preference
-# terms as functions of features, every calibration row gets its own
-# preference terms, solved in closed form so that the model reproduces given
+# the calibration (run_calibration_inversion()). Every calibration row gets
+# its own preference terms, solved in closed form so that the model reproduces given
 # target probabilities exactly at baseline budgets, for any (beta, rho,
 # lambda):
 #
@@ -21,53 +19,18 @@
 # target log odds. Caregiver units keep their pinned employment state.
 #
 # The result (class 'calib_inversion_fit') is read by
-# predict_calibration_inner(), so calib_elasticities() and
-# export_nested_demand() run unchanged on it.
+# predict_calibration_inversion(), calib_elasticities() and
+# export_nested_demand().
 #
 # Also here: calibrate_outer_inversion(), the damped Gauss-Newton search for
 # (beta, rho, lambda) with nothing refit.
 #
-# Called from: run_calibration_inversion() (2a), tests/analyze_calib_alpha_inversion.R, tests
+# Called from: run_calibration_inversion() (2a), tests
 #------------------------------------------------------------------------------
 
 
 
 CALIB_INVERSION_FLOOR <- 1e-12
-
-
-
-calib_inversion_targets <- function(fit, data) {
-
-  #----------------------------------------------------------------------------
-  # Target probabilities for the inversion from a fitted inner loop (meant
-  # for a fit with the money term off, beta ~ 0): care within each nest from
-  # the model's prediction, replaced by the imputed labels in the row's
-  # observed nest; employment from the model's probabilities (caregiver
-  # units pinned).
-  #
-  # Params:
-  #   - fit (calib_inner_fit): fit_calibration_inner() result
-  #   - data (list): inner-loop data the fit was made on (with labels)
-  #
-  # Returns: (list) by type: q (n x K care probabilities within nest, catalog
-  #   order), p_emp (n x 3 employment probabilities, columns none, pt, ft)
-  #----------------------------------------------------------------------------
-
-  states <- c('none', 'pt', 'ft')
-  pred <- predict_calibration_inner(fit, data, margins = fit$margins)
-  out <- list()
-  for (type in setdiff(names(pred), 'margins')) {
-    d <- data[[type]]
-    q <- pred[[type]]$probs$p_care_given_emp
-    emp_choice <- get_choice_catalog(if (ncol(q) == 507) 2 else 1)$employment_choice
-    for (e in states) {
-      r <- which(as.character(d$e_obs) == e)
-      if (length(r) > 0) q[r, emp_choice == e] <- d$labels[r, , drop = FALSE]
-    }
-    out[[type]] <- list(q = q, p_emp = pred[[type]]$probs$p_emp)
-  }
-  out
-}
 
 
 
@@ -183,7 +146,7 @@ invert_calibration_alphas <- function(data, targets, beta, rho, lambda,
   }
 
   structure(list(beta = beta, rho = rho, lambda = lambda, floor = floor, types = types,
-                 floored = floored, exactness = exact, margins = NULL),
+                 floored = floored, exactness = exact),
             class = 'calib_inversion_fit')
 }
 
@@ -192,8 +155,7 @@ invert_calibration_alphas <- function(data, targets, beta, rho, lambda,
 calib_inversion_rows <- function(d, type) {
 
   #----------------------------------------------------------------------------
-  # Row structure of one type as predict_calibration_inner() builds it: real
-  # family id, under-5 children m, pinned employment state of caregiver
+  # Row structure of one type: real family id, under-5 children m, pinned employment state of caregiver
   # units.
   #
   # Params:
@@ -225,13 +187,15 @@ calib_inversion_rows <- function(d, type) {
 predict_calibration_inversion <- function(fit, data, NI = NULL) {
 
   #----------------------------------------------------------------------------
-  # predict_calibration_inner() for an inversion fit: utilities and nested
-  # probabilities at (possibly perturbed) budgets, U = care_alpha + V(NI).
+  # Model quantities of an inversion fit: utilities and nested probabilities
+  # at (possibly perturbed) budgets, U = care_alpha + V(NI). Caregiver units
+  # are pinned to their observed nest.
   #
   # Params:
   #   - fit (calib_inversion_fit): invert_calibration_alphas() result
   #   - data (list): the inner-loop data the inversion was made on
   #   - NI (list): optional NI matrices by type replacing data[[type]]$NI
+  #     (e.g. perturbed costs for the elasticities)
   #
   # Returns: (list) by type: U (n x K), a_emp (n x 3), probs
   #   (compute_nested_probs() output)
@@ -269,7 +233,7 @@ calibrate_outer_inversion <- function(data, inv_targets, targets, start, max_ite
   # probabilities are the inversion targets at every candidate. Three
   # equations in three unknowns (fewer with fixed_lambda or a subset of the
   # targets): Gauss-Newton steps with a finite-difference
-  # Jacobian on the unconstrained scale of calibrate_outer() (log beta, rho
+  # Jacobian on an unconstrained scale (log beta, rho
   # in (0, 0.5), lambda in (0.05, 1)), damped (Levenberg-Marquardt) so the
   # search ends at the least-squares point when a bound binds.
   #
