@@ -332,7 +332,7 @@ See existing policy files for function signatures and examples.
 
 ## Runscripts
 
-Scenarios are defined in CSV files under `config/runscripts/`. The score runscript, `report_runs.csv`, is kept on Bouchet and is not in this repository (`.gitignore` lists it). Example from `smooth_match_ref.csv`:
+Scenarios are defined in CSV files under `config/runscripts/`. The score runscript is `report_runs.csv` (six scenarios, 2026 to 2055); `report_runs_2035.csv` is the same set cut to 2026 to 2035 for quick ten-year comparisons. Example from `smooth_match_ref.csv`:
 
 ```csv
 id,policy_demand,policy_supply,policy_cdctc,policy_tax,employer_subsidy,wage_floor,years,phase_in_years
