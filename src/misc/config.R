@@ -851,6 +851,7 @@ save_run_metadata <- function() {
           base_year = NULL
         ),
         weight_rule            = SIM_WEIGHT_RULE,
+        reference_labor_rule   = REFERENCE_LABOR_RULE,
         fiscal_npv             = isTRUE(global('fiscal_npv', FALSE)),
         allow_old_tax_inputs   = isTRUE(global('allow_old_tax_inputs', FALSE)),
         reference_run          = global('reference_interface')

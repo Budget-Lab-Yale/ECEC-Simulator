@@ -12,7 +12,8 @@
 #   (a) own-price participation elasticity of paid center care: out-of-pocket
 #       cost of High- and Low-Priced Center-Based care +1% (each child's
 #       share of the pair's cost), outcome = children in those options, child
-#       weights, caregiver units included
+#       weights, caregiver units (children with no parent in the household)
+#       excluded, as in (b) and (c)
 #       (or, as center_hours, outcome = center child-hours, the hours option
 #       of target (a))
 #   (b) employment w.r.t. care cost: all out-of-pocket costs +1% (incl. the
@@ -89,13 +90,16 @@ calib_elasticities <- function(fit, data, pert = 0.01, margins = NULL) {
       p <- pred[[type]]$probs$p
       catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
       wc <- if (is.matrix(d$w_child)) d$w_child else cbind(d$w_child)
+      # Caregiver units are outside all three targets (children's weights set
+      # to 0 here for (a); rows dropped below for (b) and (c))
+      keep <- !d$caregiver
+      wc <- wc * as.numeric(keep)
       center <- center + sum(wc[, 1] * rowSums(p[, catalog$child1_ecec_type %in% center_types, drop = FALSE]))
       center_h <- center_h + sum(wc[, 1] * (p %*% center_hours_of(catalog, 1)))
       if (!is.null(d$oop2)) {
         center <- center + sum(wc[, 2] * rowSums(p[, catalog$child2_ecec_type %in% center_types, drop = FALSE]))
         center_h <- center_h + sum(wc[, 2] * (p %*% center_hours_of(catalog, 2)))
       }
-      keep <- !d$caregiver
       working <- catalog$employment_choice != 'none'
       emp <- emp + sum(d$w_emp[keep] * rowSums(p[keep, working, drop = FALSE]))
       hours <- hours + sum(d$w_emp[keep] * rowSums(p[keep, , drop = FALSE] * d$work_hours[keep, , drop = FALSE]))

@@ -285,9 +285,10 @@ copy_interface <- function(type, source_interface, target_interface) {
       folders = NULL,
       file_patterns = list(
         data = c('^acs_.*\\.csv(\\.gz)?$', '^calibration_.*\\.csv$'),
-        '.'  = c('^demand_params.*\\.yaml$', '^alpha_.*\\.rds$', '^calibration_details\\.yaml$')
+        '.'  = c('^demand_params.*\\.yaml$', '^alpha_.*\\.rds$', '^calibration_details\\.yaml$',
+                 '^reference_labor_.*\\.yaml$')
       ),
-      count_pattern = '(acs_|calibration_|demand_params|alpha_)',
+      count_pattern = '(acs_|calibration_|demand_params|alpha_|reference_labor_)',
       label = 'calibration'
     )
   )
@@ -368,6 +369,12 @@ if (is.null(interfaces$calibration)) {
   cat('No calibration interface specified. Running calibration with interface', time_stamp, '\n')
   run_calibration(nsece_year)
   gc()
+  # Reference labor quantity of the supply side: the calibrated model's own
+  # labor demand at base prices in the data year (the simulation reads it)
+  if (!isTRUE(calib_data_only)) {
+    compute_reference_labor()
+    gc()
+  }
 } else {
   cat('Copying calibration data from interface', interfaces$calibration, '\n')
   copy_interface('calibration', interfaces$calibration, time_stamp)

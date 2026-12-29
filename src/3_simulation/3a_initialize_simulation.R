@@ -7,19 +7,27 @@
 
 
 
-initialize_simulation <- function() {
+initialize_simulation <- function(for_reference_labor = FALSE) {
 
   #----------------------------------------------------------------------------
   # Initialize simulation context with all configuration and base data.
   # Loads scenarios, microdata, supply/demand parameters, price models,
   # and computes caches needed for the simulation loop.
   #
-  # Params: none
+  # Params:
+  #   - for_reference_labor (logical): TRUE when compute_reference_labor()
+  #       calls this at the end of calibration: the full calibration sample
+  #       is kept whatever --sim-sample says, and the reference labor
+  #       quantity, which does not exist yet, is not read
   #
   # Returns: (list) simulation context containing scenarios, microdata,
   #   supply/demand params, macro projections, summary accumulators,
   #   price models, and cached price wedges
   #----------------------------------------------------------------------------
+
+  # The reference labor quantity is a property of the calibration: always on
+  # the calibration's sample
+  if (for_reference_labor) sim_sample <- calib_sample
 
   all_scenarios <- runscript %>%
     pull(id) %>%
@@ -219,11 +227,28 @@ initialize_simulation <- function() {
           'so labor demand and payroll subsidies count cost hours. Rerun 1a to separate them.\n')
     }
 
+    # Reference labor quantity L_0 of the wage equation: the calibrated
+    # model's own labor demand at base prices in the data year, fixed over the
+    # projection (compute_reference_labor(), end of calibration). The supply
+    # file's provider-side workforce is kept for reference only (L_provider)
+    L_provider <- c(supply_yaml_data$labor_supply$no_ba, supply_yaml_data$labor_supply$ba)
+    if (for_reference_labor) {
+      L_reference <- L_provider  # placeholder: the caller evaluates demand only
+    } else {
+      reference_labor <- read_reference_labor(file.path(output_root, 'estimation'), acs_base_year)
+      L_reference <- c(reference_labor$labor_demand$no_ba, reference_labor$labor_demand$ba)
+      cat(sprintf(paste0('  Reference labor quantity (model labor demand at base prices, %d; billion worker hours): ',
+                         'no BA %.4f, BA %.4f (supply file\'s provider-side workforce: %.4f, %.4f)\n'),
+                  as.integer(acs_base_year), L_reference[1] / 1e9, L_reference[2] / 1e9,
+                  L_provider[1] / 1e9, L_provider[2] / 1e9))
+    }
+
     base_supply_params <- list(
       L_req   = L_req,
       M       = M,
       w       = c(supply_yaml_data$wages$no_ba, supply_yaml_data$wages$ba),
-      L       = c(supply_yaml_data$labor_supply$no_ba, supply_yaml_data$labor_supply$ba),
+      L       = L_reference,
+      L_provider = L_provider,
       e       = c(supply_yaml_data$elasticities$no_ba, supply_yaml_data$elasticities$ba),
       delta_0 = c(
         supply_yaml_data$per_unit_residual$unpaid_center_based,

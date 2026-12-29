@@ -477,7 +477,8 @@ summarise_calibration <- function(demand_params, calibration_run_id = NULL) {
 read_calibration_summary <- function(estimation_dir, year, calibration_run_id = NULL) {
 
   #----------------------------------------------------------------------------
-  # summarise_calibration() of the demand parameters in an estimation folder.
+  # summarise_calibration() of the demand parameters in an estimation folder,
+  # with the calibration's reference labor quantity (rule and values).
   #
   # Params:
   #   - estimation_dir (chr): <run>/estimation
@@ -490,7 +491,18 @@ read_calibration_summary <- function(estimation_dir, year, calibration_run_id = 
 
   path <- file.path(estimation_dir, paste0('demand_params_', year, '.yaml'))
   if (!file.exists(path)) return(NULL)
-  summarise_calibration(yaml::read_yaml(path), calibration_run_id)
+  summary <- summarise_calibration(yaml::read_yaml(path), calibration_run_id)
+
+  # Reference labor quantity L_0 of the wage equation (compute_reference_labor())
+  ref_path <- get_reference_labor_path(estimation_dir, year)
+  summary$reference_labor <- if (file.exists(ref_path)) {
+    ref <- yaml::read_yaml(ref_path)
+    ref[intersect(c('rule', 'description', 'labor_demand', 'provider_side_labor', 'ratio_to_provider_side',
+                    'base_prices', 'survey_wages', 'employment_targeting', 'sample_pct'), names(ref))]
+  } else {
+    'none: calibration made before L_0 was the model\'s own labor demand (cannot be simulated with this code)'
+  }
+  summary
 }
 
 

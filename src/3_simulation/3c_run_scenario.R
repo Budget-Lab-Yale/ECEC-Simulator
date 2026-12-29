@@ -1080,7 +1080,8 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
                          baseline_employment_shifts = NULL,
                          credit_params,
                          solved_prices = NULL,
-                         expected_only = FALSE) {
+                         expected_only = FALSE,
+                         demand_only = FALSE) {
 
   #----------------------------------------------------------------------------
   # Runs a single scenario (baseline or counterfactual) for one year. Loads
@@ -1106,11 +1107,16 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
   #   - expected_only (logical): Skip the choice draws; keep one row per
   #       household with expected budget items and the choice probabilities
   #       (collapse_to_expected_choices(), 3e)
+  #   - demand_only (logical): Only evaluate demand at solved_prices, with the
+  #       employment shifts that apply there, and return it with the labor it
+  #       needs (compute_reference_labor()). Nothing is solved, drawn or
+  #       written
   #
   # Returns: (list) prices, parent_units, Qd, w, L, actual_delta, target_delta,
   #   converged, max_abs_delta_gap_paid, value, optim_result,
   #   employment_shifts, target_employment_rates, supply_subsidy; with
-  #   expected_only, also choice_probs and expected_only = TRUE
+  #   expected_only, also choice_probs and expected_only = TRUE; with
+  #   demand_only, only prices, Qd, L and employment_shifts
   #----------------------------------------------------------------------------
 
 
@@ -1663,6 +1669,20 @@ run_scenario <- function(scenario_info, supply_params, demand_params, parent_uni
       ),
       n_rows = lapply(parent_units_list[names(alpha_full_list)], nrow)
     )
+  }
+
+  # Demand at given prices only (reference labor quantity): the demand the
+  # price solver evaluates, and the labor it needs as compute_supply_residuals()
+  # counts it
+  if (demand_only) {
+    if (is.null(solved_prices)) stop('run_scenario: demand_only needs solved_prices.')
+    demand <- compute_total_demand(solved_prices, check = TRUE)
+    return(list(
+      prices            = solved_prices,
+      Qd                = demand$Qd,
+      L                 = colSums(supply_params$L_req * demand$Qd),
+      employment_shifts = demand$employment_shifts
+    ))
   }
 
   # Apply wage floor config

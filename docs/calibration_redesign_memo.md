@@ -273,7 +273,7 @@ All three are computed by `calib_elasticities()` from the model's probabilities 
 
 | | Perturbation (1%) | Outcome | Measure | Who, weights |
 |---|---|---|---|---|
-| (a) (center-care own-price elasticity) | each child's out-of-pocket cost (§2.7) of High- and Low-Priced Center-Based care up 1% | number of children in those two options (part or full time) | $\Delta\log(\text{outcome})/\log(1.01)$ | all children, caregiver units included; child weights |
+| (a) (center-care own-price elasticity) | each child's out-of-pocket cost (§2.7) of High- and Low-Priced Center-Based care up 1% | number of children in those two options (part or full time) | $\Delta\log(\text{outcome})/\log(1.01)$ | children of families with a free employment choice (caregiver units excluded, as in the other two rows); child weights |
 | (b) (care-cost elasticity of employment) | all out-of-pocket care costs up 1%, including $B$ | share of caregivers working (part or full time) | $\Delta\log(\text{outcome})/\log(1.01)$ | families with a free employment choice; $W_f$ |
 | (c) (income-effect elasticity) | a lump sum equal to 1% of the family's expected $Y$ at baseline, added to every choice | expected annual work hours of the caregiver | percent change $/\,1\%$ | same as the row above |
 

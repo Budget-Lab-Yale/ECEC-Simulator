@@ -253,6 +253,15 @@ SHARE_FLOOR <- 1e-12
 #   (get_budget_weights())
 SIM_WEIGHT_RULE <- 'family_follows_children_2026_12_25'
 
+# Rule for the reference labor quantity L_0 of the wage equation
+# (w = w_0 x wage growth x (L / L_0)^(1/e)): the calibrated model's own labor
+# demand at base prices in the data year, held fixed over the projection
+# (compute_reference_labor(), run at the end of calibration). Recorded in
+# reference_labor_<year>.yaml and the run metadata; read_reference_labor()
+# stops on a calibration made under another rule. Before Dec 29, 2026, L_0
+# was the provider-reported workforce of the supply file
+REFERENCE_LABOR_RULE <- 'model_labor_demand_at_base_prices_fixed_2026_12_29'
+
 # Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based):
 # target (a) of the calibration (both methods), a participation elasticity (use
 # of those two options), all families with children under 5. -1.0 (Harris,

@@ -505,3 +505,20 @@ test_that('recording metadata does not touch the random number stream', {
   finish_run_metadata('completed')
   expect_identical(runif(3), expected)
 })
+
+
+
+test_that('the calibration summary carries the reference labor quantity and its rule', {
+  est <- file.path(new_run_dir(), 'estimation')
+  dir.create(est, recursive = TRUE)
+  yaml::write_yaml(example_demand_params(), file.path(est, 'demand_params_2024.yaml'))
+  expect_match(read_calibration_summary(est, 2024)$reference_labor, 'none: calibration made before')
+  yaml::write_yaml(list(year = 2024L, rule = REFERENCE_LABOR_RULE, labor_demand = list(no_ba = 1.4e9, ba = 6e8),
+                        provider_side_labor = list(no_ba = 2e9, ba = 9e8), care_hours_demanded = list(a = 1)),
+                   get_reference_labor_path(est, 2024))
+  ref <- read_calibration_summary(est, 2024, '202612290000')$reference_labor
+  expect_equal(ref$rule, REFERENCE_LABOR_RULE)
+  expect_equal(ref$labor_demand$no_ba, 1.4e9)
+  expect_equal(ref$provider_side_labor$ba, 9e8)
+  expect_null(ref$care_hours_demanded)
+})

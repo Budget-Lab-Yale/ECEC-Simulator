@@ -248,3 +248,39 @@ test_that('the inversion outer loop handles a fixed lambda, a subset of targets 
   if (res$par[['lambda']] > 0.999) expect_true('lambda at upper bound' %in% res$binding)
   expect_true(is.finite(res$err))
 })
+
+
+
+test_that('caregiver units are outside the center-care own-price elasticity, as outside the other two targets', {
+  f <- invert_calibration_alphas(data_i, tg_i, 3e-4, 0.12, 0.7)
+  el <- calib_elasticities(f, data_i)
+  expect_true(any(data_i$c1$caregiver) && any(data_i$c2plus$caregiver))
+
+  # Any weight on caregiver units' children leaves all three targets unchanged
+  heavy <- data_i
+  for (type in names(heavy)) {
+    cg <- heavy[[type]]$caregiver
+    if (is.matrix(heavy[[type]]$w_child)) heavy[[type]]$w_child[cg, ] <- heavy[[type]]$w_child[cg, ] * 50
+    else heavy[[type]]$w_child[cg] <- heavy[[type]]$w_child[cg] * 50
+  }
+  el_heavy <- calib_elasticities(f, heavy)
+  for (name in c('center_participation', 'center_hours', 'employment_cost', 'hours_income')) {
+    expect_equal(el_heavy[[name]], el[[name]], tolerance = 1e-12)
+  }
+
+  # The center outcome is the children of the other families only
+  center_types <- c('High-Priced Center-Based', 'Low-Priced Center-Based')
+  base <- predict_calibration_inner(f, data_i)
+  by_hand <- 0
+  for (type in names(data_i)) {
+    d <- data_i[[type]]
+    catalog <- get_choice_catalog(if (is.null(d$oop2)) 1 else 2)
+    wc <- if (is.matrix(d$w_child)) d$w_child else cbind(d$w_child)
+    p <- base[[type]]$probs$p[!d$caregiver, , drop = FALSE]
+    by_hand <- by_hand + sum(wc[!d$caregiver, 1] * rowSums(p[, catalog$child1_ecec_type %in% center_types, drop = FALSE]))
+    if (!is.null(d$oop2)) {
+      by_hand <- by_hand + sum(wc[!d$caregiver, 2] * rowSums(p[, catalog$child2_ecec_type %in% center_types, drop = FALSE]))
+    }
+  }
+  expect_equal(el$levels[['center']], by_hand, tolerance = 1e-12)
+})
