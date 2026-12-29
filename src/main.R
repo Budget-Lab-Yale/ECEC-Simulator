@@ -77,6 +77,7 @@ if (interactive()) {
   fiscal_npv               <- F  # Requires Tax-Simulator-Full-MTR data
   allow_old_tax_inputs     <- F  # TRUE: run even if John Iselin promoted newer income run
   disable_price_wedge      <- F  # Set to TRUE to disable price heterogeneity
+  wedge_by_hours           <- 'off'  # Price wedges by hours of care: 'off', 'scaled' or 'separate'
   disable_labor_cost_multipliers <- F  # Set to TRUE to drop employer labor-cost multipliers
   disable_employment_targeting <- F  # Set to TRUE to skip employment targeting
   calib_target1_name       <- 'part_cost'  # First calibration target elasticity

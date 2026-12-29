@@ -54,6 +54,7 @@ parse_args <- function() {
   slurm_year_index        <- NULL  # 1-based index into years vector
   fiscal_npv              <- FALSE # Requires Tax-Simulator-Full-MTR data
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
+  wedge_by_hours          <- 'off' # Price wedges by hours of care: 'off' (default), 'scaled' or 'separate'
   disable_labor_cost_multipliers <- FALSE # If TRUE, drop employer labor-cost multipliers (LABOR_COST_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
   allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
@@ -243,6 +244,11 @@ parse_args <- function() {
     } else if (arg == '--no-price-wedge') {
       disable_price_wedge <- TRUE
       i <- i + 1
+    } else if (arg == '--wedge-by-hours') {
+      wedge_by_hours <- consume_arg('--wedge-by-hours')
+      if (!wedge_by_hours %in% c('off', 'scaled', 'separate')) {
+        stop('Error: --wedge-by-hours must be off (default), scaled or separate')
+      }
     } else if (arg %in% c('--no-labor-cost-multipliers', '--no-stanford-multipliers')) {
       disable_labor_cost_multipliers <- TRUE
       i <- i + 1
@@ -315,6 +321,7 @@ parse_args <- function() {
     slurm_year_index        = slurm_year_index,
     fiscal_npv              = fiscal_npv,
     disable_price_wedge     = disable_price_wedge,
+    wedge_by_hours          = wedge_by_hours,
     disable_labor_cost_multipliers = disable_labor_cost_multipliers,
     disable_employment_targeting = disable_employment_targeting,
     allow_old_tax_inputs    = allow_old_tax_inputs,
@@ -434,6 +441,11 @@ print_usage <- function() {
   cat('                              Produces regression.csv per common scenario in totals/\n')
   cat('  --no-price-wedge            Disable price wedge heterogeneity (set all wedges to 1.0)\n')
   cat('                              Useful for testing or isolating price heterogeneity effects\n')
+  cat('  --wedge-by-hours <mode>     Experiment: separate price wedges for part-time (under 20 hours a\n')
+  cat('                              week) and full-time care, per family and care type. off (default),\n')
+  cat('                              scaled (pooled wedge times a care-type factor for the hours) or\n')
+  cat('                              separate (wedge models fit by hours). Pass the same value to\n')
+  cat('                              calibration and simulation; inversion calibration only\n')
   cat('  --no-labor-cost-multipliers Drop employer labor-cost multipliers (alias: --no-stanford-multipliers;\n')
   cat('                              on by default: 1.183 private centers, 1.471 public-school centers,\n')
   cat('                              1.096 home-based helpers, 0.80 home-based owner earnings discount)\n')
@@ -759,6 +771,8 @@ save_run_metadata <- function() {
     calib_target2_name       = exist_or_default('calib_target2_name', 'hours_income'),
     calib_target2_value      = if (exists('calib_target2_value') && !is.null(calib_target2_value)) calib_target2_value else 'default'
   )
+  # Recorded only when on, so runs without the experiment write the same file
+  if (!identical(exist_or_default('wedge_by_hours', 'off'), 'off')) arg_fields$wedge_by_hours <- wedge_by_hours
   arg_lines <- paste('  ', names(arg_fields), ':', sapply(arg_fields, as.character))
 
   # Resolve data dependency paths (from config/default_paths.yaml) so every

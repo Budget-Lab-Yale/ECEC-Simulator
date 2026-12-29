@@ -386,12 +386,26 @@ initialize_simulation <- function() {
     list(price_qrf_models = price_qrf_models)
   }
 
+  # --wedge-by-hours: per-family preferences were solved at the calibration's
+  # wedges, so the simulation must use the same setting
+  calib_wedge_by_hours <- read_yaml(file.path(output_root, 'estimation',
+                                              paste0('demand_params_', acs_base_year, '.yaml')))$wedge_by_hours
+  if (is.null(calib_wedge_by_hours)) calib_wedge_by_hours <- 'off'
+  if (!identical(calib_wedge_by_hours, get_wedge_by_hours())) {
+    stop('--wedge-by-hours mismatch: the calibration used "', calib_wedge_by_hours,
+         '", this run asks for "', get_wedge_by_hours(), '".\n',
+         '  Pass --wedge-by-hours ', calib_wedge_by_hours, ', or recalibrate with the setting you want.')
+  }
+  wedge_by_hours_models <- load_wedge_by_hours(nsece_year, estimation_dir, get_wedge_by_hours())
+
   if (is.null(wedge_tables_full)) {
     cached_price_wedge <- compute_price_wedge_cache(
-      parent_units = sim_base_hh$parent_units,
-      children     = sim_base_hh$children,
-      households   = sim_base_hh$households,
-      qrf_models   = price_models$price_qrf_models
+      parent_units   = sim_base_hh$parent_units,
+      children       = sim_base_hh$children,
+      households     = sim_base_hh$households,
+      qrf_models     = price_models$price_qrf_models,
+      wedge_by_hours = get_wedge_by_hours(),
+      by_hours       = wedge_by_hours_models
     )
   } else {
     cat('  Per-family preferences with a sub-sample: price wedges drawn on the full tables, as in calibration\n')
@@ -399,7 +413,9 @@ initialize_simulation <- function() {
       parent_units = wedge_tables_full$parent_units,
       children     = wedge_tables_full$children,
       households   = wedge_tables_full$households,
-      qrf_models   = price_models$price_qrf_models
+      qrf_models   = price_models$price_qrf_models,
+      wedge_by_hours = get_wedge_by_hours(),
+      by_hours       = wedge_by_hours_models
     ) %>%
       semi_join(distinct(sim_base_hh$parent_units, hh_id, parent_unit_id), by = c('hh_id', 'parent_unit_id'))
     rm(wedge_tables_full)

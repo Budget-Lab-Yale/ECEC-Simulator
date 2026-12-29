@@ -1587,11 +1587,19 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   other_paid_base_price <- price_models$price_qrf_models$summary_stats$other_paid_base_price
   cat('  Other Paid base price: $', round(other_paid_base_price, 2), '/hr\n', sep = '')
 
+  # --wedge-by-hours: part-time and full-time wedges (inversion calibration
+  # only: the older methods' own cost code knows one wedge per care type)
+  if (!identical(get_wedge_by_hours(), 'off') && !identical(get_calib_method(), 'inversion')) {
+    stop('--wedge-by-hours ', get_wedge_by_hours(), ' needs the inversion calibration (--calib-method inversion).')
+  }
+
   price_wedge_cache <- compute_price_wedge_cache(
-    parent_units = processed_acs_2019$parent_units,
-    children     = processed_acs_2019$children,
-    households   = processed_acs_2019$households,
-    qrf_models   = price_models$price_qrf_models
+    parent_units   = processed_acs_2019$parent_units,
+    children       = processed_acs_2019$children,
+    households     = processed_acs_2019$households,
+    qrf_models     = price_models$price_qrf_models,
+    wedge_by_hours = get_wedge_by_hours(),
+    by_hours       = load_wedge_by_hours(nsece_year, estimation_info$paths$output, get_wedge_by_hours())
   )
 
   cat('  Computed price_wedge for', nrow(price_wedge_cache), 'parent units\n')
@@ -1605,7 +1613,8 @@ run_calibration <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         price_wedge.center_high = 1.0,
         price_wedge.home        = 1.0,
         price_wedge.other_paid  = 1.0
-      )
+      ) %>%
+      mutate(across(matches('^price_wedge_(pt|ft)\\.'), ~ 1.0))
   }
 
 
