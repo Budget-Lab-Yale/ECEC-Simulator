@@ -53,6 +53,7 @@ Rscript src/main.R --help
 | `--fiscal-npv` | `-f` | Enable child fiscal NPV calculations (requires Tax-Simulator-Full-MTR). The Tax-Data and Tax-Simulator tables it needs are read once per run and shared by all counterfactuals |
 | `--reference` | `-R` | Timestamp of prior run for regression comparison |
 | `--no-price-wedge` | | Disable price wedge heterogeneity (set all wedges to 1.0) |
+| `--wedge-by-hours` | | Experiment (default `off`): a part-time and a full-time price wedge per family and care type instead of one wedge at any hours. A survey arrangement under 20 hours a week counts as part-time. `scaled`: the family's wedge times the care type's factor for the hours (mean wedge of that hours group over the pooled mean, written by NSECE processing to `models/price_wedge_by_hours_<year>.rds` and `.csv`). `separate`: the family's percentile read off a wedge model fit on that hours group alone; a group under 100 arrangements or an effective sample size of 50 uses the scaled wedge. Needs an interface processed with this code, the inversion calibration, and the same value in calibration and simulation (a mismatch stops the run) |
 | `--no-labor-cost-multipliers` | | Drop the employer labor-cost multipliers, which are on by default (alias: `--no-stanford-multipliers`; see Equilibrium below) |
 | `--no-employment-targeting` | | Skip employment targeting in equilibrium solver |
 | `--allow-old-tax-inputs` | | Run with tax shells and crosswalks older than John Iselin's newest production income run. The run warns instead of stopping (see Tax shells below) |
