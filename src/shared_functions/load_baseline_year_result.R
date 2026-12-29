@@ -17,7 +17,7 @@
 # current run must be identical to the draws the prior baseline used. That
 # holds iff the prior run used the same estimation data, sample percentages,
 # seed offset, and draws per record. validate_baseline_interface() enforces
-# this from the prior run's metadata; load_baseline_year_result() additionally
+# this from the prior run's metadata file; load_baseline_year_result() additionally
 # asserts key-set and value agreement against the freshly prepared parent
 # units as a backstop.
 #
@@ -50,61 +50,36 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
          '  Check that ', baseline_interface, ' is a completed run with a baseline scenario.')
   }
 
-  # Helper: read a value from the prior run's run_info.txt field list
-  parse_run_info_field <- function(lines, field) {
-
-    #--------------------------------------------------------------------------
-    # Extracts a named field value from run_info.txt lines.
-    #
-    # Params:
-    #   - lines (chr vec): Lines of run_info.txt
-    #   - field (chr): Field name to extract
-    #
-    # Returns: (chr) Field value, or NA if not found
-    #--------------------------------------------------------------------------
-
-    pattern <- paste0('^\\s*', field, '\\s*:\\s*(.*)$')
-    matches <- grep(pattern, lines, value = TRUE)
-    if (length(matches) == 0) return(NA_character_)
-    trimws(sub(pattern, '\\1', matches[1]))
+  # What the prior run recorded about itself: metadata/run_metadata.yaml, or
+  # for a run made before that file existed, run_info.txt, runscript.csv and
+  # tax_shells.yaml (read_run_record() gives both the same shape)
+  src_record <- read_run_record(src_root)
+  if (src_record$format == 'none') {
+    stop('Baseline interface has no run metadata: ', run_metadata_path(src_root), '\n',
+         '  (nor the older metadata/run_info.txt). The checks that the reused baseline matches this run\n',
+         '  need it. Rerun the baseline (drop -b) and reuse that run.')
   }
-
-  # Helper: get a runscript column with a default for missing/blank values
-  get_runscript_col <- function(df, col, default) {
-
-    #--------------------------------------------------------------------------
-    # Reads a column from a runscript baseline row, applying a default when
-    # the column is absent, NA, or blank.
-    #
-    # Params:
-    #   - df (df): Single-row data frame (the baseline runscript row)
-    #   - col (chr): Column name
-    #   - default (chr): Default value
-    #
-    # Returns: (chr) Column value or default
-    #--------------------------------------------------------------------------
-
-    if (!col %in% names(df)) return(default)
-    val <- as.character(df[[col]][1])
-    if (is.na(val) || val == '') return(default)
-    val
+  # A run that did not end properly may hold a partial baseline (Check 4
+  # tests that each year's files exist)
+  if (!is.null(src_record$status) && src_record$status != RUN_STATUS_COMPLETED) {
+    cat('  WARNING: baseline interface ', baseline_interface, ' has status \'', src_record$status,
+        '\' in its run metadata.\n', sep = '')
   }
 
   #-----------------------------------------
   # Check 1: baseline policies must match
   #-----------------------------------------
 
-  src_runscript_path <- file.path(src_root, 'metadata', 'runscript.csv')
-  if (!file.exists(src_runscript_path)) {
-    stop('Baseline interface is missing metadata/runscript.csv: ', src_runscript_path)
+  if (is.null(src_record$scenarios)) {
+    stop('Baseline interface records no scenarios (', src_record$format, ' in ',
+         file.path(src_root, 'metadata'), ').')
   }
-  src_runscript <- read_csv(src_runscript_path, show_col_types = FALSE)
-
-  src_baseline <- src_runscript %>% filter(id == 'baseline')
-  cur_baseline <- runscript %>% filter(id == 'baseline')
-  if (nrow(src_baseline) == 0) {
-    stop('Baseline interface runscript has no baseline row: ', src_runscript_path)
+  is_baseline <- vapply(src_record$scenarios, function(scn) identical(as.character(scn$id), 'baseline'), logical(1))
+  if (!any(is_baseline)) {
+    stop('Baseline interface runscript has no baseline row: ', file.path(src_root, 'metadata'))
   }
+  src_baseline <- src_record$scenarios[[which(is_baseline)[1]]]
+  cur_baseline <- runscript_as_scenarios(runscript %>% filter(id == 'baseline'))[[1]]
 
   policy_defaults <- c(
     policy_demand    = 'baseline',
@@ -118,8 +93,8 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
     wage_floor       = 'none'
   )
   for (col in names(policy_defaults)) {
-    src_val <- get_runscript_col(src_baseline, col, policy_defaults[col])
-    cur_val <- get_runscript_col(cur_baseline, col, policy_defaults[col])
+    src_val <- scenario_field(src_baseline, col, policy_defaults[col])
+    cur_val <- scenario_field(cur_baseline, col, policy_defaults[col])
     if (src_val != cur_val) {
       stop('Baseline policy mismatch with interface ', baseline_interface, ':\n',
            '  ', col, ': interface has "', src_val, '", current runscript has "', cur_val, '"\n',
@@ -131,12 +106,6 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
   # Check 2: run parameters must match
   #-----------------------------------------
 
-  run_info_path <- file.path(src_root, 'metadata', 'run_info.txt')
-  if (!file.exists(run_info_path)) {
-    stop('Baseline interface is missing metadata/run_info.txt: ', run_info_path)
-  }
-  info_lines <- readLines(run_info_path)
-
   compare_fields <- list(
     seed_offset         = as.character(seed_offset),
     calib_sample        = as.character(calib_sample),
@@ -144,9 +113,9 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
     disable_price_wedge = as.character(exists('disable_price_wedge') && isTRUE(disable_price_wedge))
   )
   for (field in names(compare_fields)) {
-    src_val <- parse_run_info_field(info_lines, field)
-    if (is.na(src_val)) next  # Older run_info without this field: skip check
-    if (src_val != compare_fields[[field]]) {
+    src_val <- src_record[[field]]
+    if (is.null(src_val)) next  # Older run_info without this field: skip check
+    if (as.character(src_val) != compare_fields[[field]]) {
       stop('Run parameter mismatch with baseline interface ', baseline_interface, ':\n',
            '  ', field, ': interface used ', src_val, ', current run uses ',
            compare_fields[[field]], '\n',
@@ -155,8 +124,7 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
   }
 
   # Taxes: baseline solved on other tax shells is another baseline
-  src_shells_path <- file.path(src_root, 'metadata', 'tax_shells.yaml')
-  src_shells <- if (file.exists(src_shells_path)) read_yaml(src_shells_path)$shell_id else 'none recorded (run before tax shells)'
+  src_shells <- src_record$tax_shell_id %||% 'none recorded (run before tax shells)'
   cur_shells <- read_shell_manifest(get_tax_shell_dir(acs_base_year))$shell_id
   if (src_shells != cur_shells) {
     stop('Tax shells differ from baseline interface ', baseline_interface, ':\n',
@@ -164,20 +132,9 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
          '  Rerun the baseline (drop -b), or point --tax-shells-dir at the interface\'s shells.')
   }
 
-  # n_draws_per_record: newer runs record it as a field; older runs only in the
-  # raw command line (-n <val> or --n-draws-per-record <val>). Default is 10.
-  src_n_draws <- parse_run_info_field(info_lines, 'n_draws_per_record')
-  if (is.na(src_n_draws)) {
-    raw_idx <- grep('^Raw Command Line', info_lines)
-    src_n_draws <- '10'
-    if (length(raw_idx) > 0 && (raw_idx[1] + 2) <= length(info_lines)) {
-      tokens <- strsplit(trimws(info_lines[raw_idx[1] + 2]), '\\s+')[[1]]
-      flag_idx <- which(tokens %in% c('-n', '--n-draws-per-record'))
-      if (length(flag_idx) > 0 && (flag_idx[1] + 1) <= length(tokens)) {
-        src_n_draws <- tokens[flag_idx[1] + 1]
-      }
-    }
-  }
+  # Draws per record (runs older than the field: read from their command
+  # line, default 10; read_run_record())
+  src_n_draws <- as.character(src_record$n_draws_per_record %||% '10')
   if (src_n_draws != as.character(n_draws_per_record)) {
     stop('n_draws_per_record mismatch with baseline interface ', baseline_interface, ':\n',
          '  interface used ', src_n_draws, ', current run uses ', n_draws_per_record, '\n',

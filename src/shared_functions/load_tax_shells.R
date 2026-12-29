@@ -257,8 +257,9 @@ validate_tax_shells <- function(data_dir, base_year, demand_params_path = NULL, 
 write_shell_record <- function(shell_id) {
 
   #----------------------------------------------------------------------------
-  # Records the tax shells a run used in its metadata folder, where
-  # --baseline-interface reuse checks them.
+  # Records the tax shells a run used in its metadata file
+  # (inputs: tax_shells), where --baseline-interface reuse checks them. The
+  # shells are IRS-PUF-derived: only their id and folder are recorded.
   #
   # Params:
   #   - shell_id (chr): validate_tax_shells()
@@ -266,9 +267,12 @@ write_shell_record <- function(shell_id) {
   # Returns: nothing (side effects only)
   #----------------------------------------------------------------------------
 
-  dir.create(file.path(output_root, 'metadata'), showWarnings = FALSE)
-  write_yaml(list(shell_id = shell_id, folder = get_tax_shell_dir()),
-             file.path(output_root, 'metadata', 'tax_shells.yaml'))
+  try_update_run_metadata(output_root, function(meta) {
+    meta$inputs$tax_shells <- list(id = shell_id, folder = gsub('//+', '/', get_tax_shell_dir()),
+                                   checked_against_run_data = TRUE)
+    meta
+  }, create = TRUE)
+  invisible(NULL)
 }
 
 

@@ -129,6 +129,9 @@ slurm_setup_simulation <- function(scratch_dir) {
   saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'), compress = FALSE)
   saveRDS(run_config, file.path(scratch_dir, 'run_config.rds'))
 
+  # List the year jobs in the run's metadata file, each 'not started'
+  record_array_plan(output_root, sim_ctx$years_to_run)
+
   cat('\nSLURM setup complete.\n')
   cat('  Scratch dir:', scratch_dir, '\n')
   cat('  Years:', paste(sim_ctx$years_to_run, collapse = ', '), '\n')
@@ -175,6 +178,10 @@ slurm_run_year <- function(scratch_dir, year_index) {
 
   cat('  Running year:', year, '\n\n')
 
+  # This job's record in the run's metadata file (status 'did not finish'
+  # until main.R records the end of the job)
+  start_array_job(output_root, 'year', year)
+
   # Run the year
   result <- run_year_standalone(year, parallel_ctx, scratch_dir)
 
@@ -212,6 +219,10 @@ slurm_finalize <- function(scratch_dir) {
   # Load run config and restore globals
   run_config <- readRDS(file.path(scratch_dir, 'run_config.rds'))
   restore_globals_from_config(run_config)
+
+  # This job's record in the run's metadata file; the end of the job sets the
+  # status of the whole run (completed only if every year job completed)
+  start_array_job(output_root, 'finalize')
 
   # Load all year results
   year_result_files <- list.files(
