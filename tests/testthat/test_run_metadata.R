@@ -398,6 +398,16 @@ test_that('read_run_record gives one shape for the new file and for the older th
   expect_equal(record$tax_shell_id, 'R1_census_2024_abc')
   expect_equal(record$scenarios[[1]]$id, 'baseline')
   expect_equal(record$origin$acs, '202612242145')
+  # A file without the wedge-by-hours setting (written before the option) is 'off'
+  expect_equal(record$wedge_by_hours, 'off')
+  meta_scaled <- example_meta()
+  meta_scaled$run$settings$price_wedges_by_hours <- describe_wedge_by_hours('scaled')
+  scaled_dir <- new_run_dir()
+  start_run_metadata(scaled_dir, meta_scaled)
+  expect_equal(read_run_record(scaled_dir)$wedge_by_hours, 'scaled')
+  expect_equal(read_run_metadata(scaled_dir)$run$settings$price_wedges_by_hours$care_types,
+               c('low-priced centers', 'high-priced centers', 'home-based', 'other paid'))
+  expect_equal(read_run_metadata(scaled_dir)$run$settings$price_wedges_by_hours$full_time_from_weekly_hours, 20)
 
   # Older run: run_info.txt, runscript.csv, tax_shells.yaml
   old_dir <- new_run_dir()
@@ -420,6 +430,7 @@ test_that('read_run_record gives one shape for the new file and for the older th
   expect_false(old$disable_price_wedge)
   expect_equal(old$tax_shell_id, 'R1_old')
   expect_equal(old$given$calibration, '202612242200')
+  expect_equal(old$wedge_by_hours, 'off')
   expect_null(old$given$acs)
   expect_equal(scenario_field(old$scenarios[[1]], 'policy_demand', 'x'), 'baseline')
   expect_equal(scenario_field(old$scenarios[[1]], 'phase_in_years', 'none'), 'none')

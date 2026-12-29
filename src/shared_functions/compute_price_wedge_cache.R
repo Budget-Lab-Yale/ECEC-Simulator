@@ -36,20 +36,15 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
   #   - households (tibble): households data with region and income
   #   - qrf_models (list): trained wedge models from 1a (train_price_wedge_model)
   #       with center_low_price, center_high_price, home_price, other_paid_price models
-  #   - wedge_by_hours (chr): 'off' (default; one wedge per family and care
-  #       type, whatever the hours), 'scaled' or 'separate': also a part-time
-  #       and a full-time wedge per care type, in columns
-  #       price_wedge_pt.<type> and price_wedge_ft.<type>
-  #       (compute_base_matrices() and compute_other_paid_cost() use them for
-  #       the hours of each child's care).
-  #       'scaled': the family's pooled wedge times the care type's factor
-  #       for those hours (summarise_wedge_by_hours()), clipped again to the
-  #       pooled wedge's bounds; a wedge of 0 stays 0.
-  #       'separate': the family's drawn percentile read off the model fit on
-  #       arrangements of those hours only, same bounds; an hours group below
-  #       WEDGE_BY_HOURS_MIN_N arrangements or WEDGE_BY_HOURS_MIN_ESS
-  #       effective sample size uses the 'scaled' wedge
-  #   - by_hours (list or NULL): hours-specific factors and models from 1a
+  #   - wedge_by_hours (chr): 'off' (one wedge per family and care type,
+  #       whatever the hours) or 'scaled': also a part-time and a full-time
+  #       wedge per care type, in columns price_wedge_pt.<type> and
+  #       price_wedge_ft.<type> (compute_base_matrices() and
+  #       compute_other_paid_cost() use them for the hours of each child's
+  #       care): the family's pooled wedge times the care type's factor for
+  #       those hours (summarise_wedge_by_hours()), clipped again to the
+  #       pooled wedge's bounds; a wedge of 0 stays 0
+  #   - by_hours (list or NULL): hours-specific factors from 1a
   #       (load_wedge_by_hours()); required unless wedge_by_hours is 'off'
   #
   # Returns: tibble with (hh_id, parent_unit_id, price_wedge.center_low, price_wedge.center_high, price_wedge.home, price_wedge.other_paid)
@@ -65,8 +60,8 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
     }
   }
 
-  if (!wedge_by_hours %in% c('off', 'scaled', 'separate')) {
-    stop('compute_price_wedge_cache: wedge_by_hours must be off, scaled or separate')
+  if (!wedge_by_hours %in% c('off', 'scaled')) {
+    stop('compute_price_wedge_cache: wedge_by_hours must be off or scaled')
   }
   if (wedge_by_hours != 'off' && is.null(by_hours)) {
     stop('compute_price_wedge_cache: wedge_by_hours = "', wedge_by_hours, '" needs the hours-specific ',
@@ -166,19 +161,7 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
         bh     <- by_hours[[PRICE_WEDGE_TYPES[[type]]]]
         bounds <- PRICE_WEDGE_BOUNDS[[type]]
         for (h in c('pt', 'ft')) {
-          thin <- bh$stats[[paste0('n_', h)]] < WEDGE_BY_HOURS_MIN_N ||
-            bh$stats[[paste0('ess_', h)]] < WEDGE_BY_HOURS_MIN_ESS || is.null(bh$models[[h]])
-          if (wedge_by_hours == 'scaled' || thin) {
-            w <- pooled[[type]] * bh$stats[[paste0('factor_', h)]]
-            if (wedge_by_hours == 'separate') {
-              cat('  Price wedge by hours: ', type, ' ', h, ' uses the scaled wedge (',
-                  bh$stats[[paste0('n_', h)]], ' arrangements, effective sample size ',
-                  round(bh$stats[[paste0('ess_', h)]]), ')\n', sep = '')
-            }
-          } else {
-            q <- predict_price_wedge_quantiles(bh$models[[h]], pred_df, quantile_levels)
-            w <- q[cbind(1:n_complete, drawn_pctile_idx)]
-          }
+          w <- pooled[[type]] * bh$stats[[paste0('factor_', h)]]
           col <- paste0('price_wedge_', h, '.', type)
           cache_df[[col]] <- NA_real_
           cache_df[[col]][complete_mask] <- pmax(bounds[1], pmin(bounds[2], w))

@@ -54,7 +54,7 @@ parse_args <- function() {
   slurm_year_index        <- NULL  # 1-based index into years vector
   fiscal_npv              <- FALSE # Requires Tax-Simulator-Full-MTR data
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
-  wedge_by_hours          <- 'off' # Price wedges by hours of care: 'off' (default), 'scaled' or 'separate'
+  wedge_by_hours          <- 'scaled' # Price wedges by hours of care: 'scaled' (default) or 'off'
   disable_labor_cost_multipliers <- FALSE # If TRUE, drop employer labor-cost multipliers (LABOR_COST_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
   allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
@@ -246,8 +246,8 @@ parse_args <- function() {
       i <- i + 1
     } else if (arg == '--wedge-by-hours') {
       wedge_by_hours <- consume_arg('--wedge-by-hours')
-      if (!wedge_by_hours %in% c('off', 'scaled', 'separate')) {
-        stop('Error: --wedge-by-hours must be off (default), scaled or separate')
+      if (!wedge_by_hours %in% c('off', 'scaled')) {
+        stop('Error: --wedge-by-hours must be scaled (default) or off')
       }
     } else if (arg %in% c('--no-labor-cost-multipliers', '--no-stanford-multipliers')) {
       disable_labor_cost_multipliers <- TRUE
@@ -441,11 +441,10 @@ print_usage <- function() {
   cat('                              Produces regression.csv per common scenario in totals/\n')
   cat('  --no-price-wedge            Disable price wedge heterogeneity (set all wedges to 1.0)\n')
   cat('                              Useful for testing or isolating price heterogeneity effects\n')
-  cat('  --wedge-by-hours <mode>     Experiment: separate price wedges for part-time (under 20 hours a\n')
-  cat('                              week) and full-time care, per family and care type. off (default),\n')
-  cat('                              scaled (pooled wedge times a care-type factor for the hours) or\n')
-  cat('                              separate (wedge models fit by hours). Pass the same value to\n')
-  cat('                              calibration and simulation; inversion calibration only\n')
+  cat('  --wedge-by-hours <mode>     Price wedges for part-time (under 20 hours a week) and full-time\n')
+  cat('                              care, per family and paid care type. scaled (default): the family\'s\n')
+  cat('                              wedge times the care type\'s factor for the hours. off: one wedge at\n')
+  cat('                              any hours. Calibration and simulation must use the same value\n')
   cat('  --no-labor-cost-multipliers Drop employer labor-cost multipliers (alias: --no-stanford-multipliers;\n')
   cat('                              on by default: 1.183 private centers, 1.471 public-school centers,\n')
   cat('                              1.096 home-based helpers, 0.80 home-based owner earnings discount)\n')
@@ -845,6 +844,7 @@ save_run_metadata <- function() {
         solver_workers_set_by  = if (!is.null(workers) && !in_array) '--solver-workers'
                                  else 'default: CPUs of the SLURM allocation, else 1',
         price_wedges           = !isTRUE(global('disable_price_wedge', FALSE)),
+        price_wedges_by_hours  = describe_wedge_by_hours(global('wedge_by_hours', 'off')),
         labor_cost_multipliers = !isTRUE(global('disable_labor_cost_multipliers', FALSE)),
         employment_targeting   = list(
           enabled   = !isTRUE(global('disable_employment_targeting', FALSE)),

@@ -2,8 +2,8 @@ get_wedge_by_hours_interface_path <- function(estimation_dir, nsece_year = DEFAU
 
   #----------------------------------------------------------------------------
   # Returns the path of the hours-specific price-wedge file inside a run's
-  # estimation folder (factors and models for part-time and full-time
-  # arrangements; --wedge-by-hours). 1a writes it next to the price models,
+  # estimation folder (factors for part-time and full-time arrangements;
+  # --wedge-by-hours). 1a writes it next to the price models,
   # in the models folder copy_interface() copies with -N, -A and -C.
   #
   # Params:

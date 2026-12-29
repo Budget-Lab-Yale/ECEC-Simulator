@@ -1,9 +1,9 @@
 #------------------------------------------------------------------------------
 # test_wedge_by_hours.R
 #
-# Tests for the hours-specific price wedges (--wedge-by-hours scaled |
-# separate): the part-time and full-time factors, the wedge cache columns,
-# and the cost matrices that read the wedge for the hours of each child's care.
+# Tests for the hours-specific price wedges (--wedge-by-hours scaled, the
+# default): the part-time and full-time factors, the wedge cache columns, and
+# the cost matrices that read the wedge for the hours of each child's care.
 #------------------------------------------------------------------------------
 
 source(test_path('..', '..', 'src', '3_simulation', '3c_run_scenario.R'), local = TRUE)
@@ -13,8 +13,8 @@ source(test_path('..', '..', 'src', '3_simulation', '3c_run_scenario.R'), local 
 make_wedge_test_inputs <- function() {
 
   #----------------------------------------------------------------------------
-  # Mock wedge models (income-tercile cell models), hours-specific factors and
-  # models, and ACS-like tables for compute_price_wedge_cache().
+  # Mock wedge models (income-tercile cell models), hours-specific factors,
+  # and ACS-like tables for compute_price_wedge_cache().
   #
   # Returns: (list) qrf_models, by_hours, parent_units, children, households
   #----------------------------------------------------------------------------
@@ -43,16 +43,10 @@ make_wedge_test_inputs <- function() {
   }
   by_hours <- list(
     hours_cut         = WEDGE_HOURS_CUT,
-    center_low_price  = list(stats = stats(1.2, 0.9),
-                             models = list(pt = cell_model(1, 2), ft = cell_model(0.4, 1.2))),
-    # Part-time group too thin for its own model
-    center_high_price = list(stats = stats(1.3, 0.9, n_pt = 30),
-                             models = list(pt = cell_model(3, 4), ft = cell_model(0.5, 4))),
-    home_price        = list(stats = stats(1.5, 0.8),
-                             models = list(pt = cell_model(0.2, 3, zero_share = 0.6),
-                                           ft = cell_model(0.2, 2, zero_share = 0.2))),
-    # No full-time model at all
-    other_paid_price  = list(stats = stats(1.1, 0.7), models = list(pt = cell_model(0.5, 3), ft = NULL))
+    center_low_price  = list(stats = stats(1.2, 0.9)),
+    center_high_price = list(stats = stats(1.3, 0.9, n_pt = 30)),
+    home_price        = list(stats = stats(1.5, 0.8)),
+    other_paid_price  = list(stats = stats(1.1, 0.7))
   )
 
   set.seed(3)
@@ -110,14 +104,15 @@ test_that('option off returns the pooled columns only; on leaves them unchanged'
   off <- compute_price_wedge_cache(x$parent_units, x$children, x$households, x$qrf_models)
   expect_equal(names(off), c('hh_id', 'parent_unit_id', 'price_wedge.center_low', 'price_wedge.center_high',
                              'price_wedge.home', 'price_wedge.other_paid'))
-  for (mode in c('scaled', 'separate')) {
-    on <- suppressMessages(compute_price_wedge_cache(x$parent_units, x$children, x$households, x$qrf_models,
-                                                     wedge_by_hours = mode, by_hours = x$by_hours))
-    expect_identical(on[names(off)], off)
-    expect_equal(ncol(on), 14)
-  }
+  on <- compute_price_wedge_cache(x$parent_units, x$children, x$households, x$qrf_models,
+                                  wedge_by_hours = 'scaled', by_hours = x$by_hours)
+  expect_identical(on[names(off)], off)
+  expect_equal(ncol(on), 14)
   expect_error(compute_price_wedge_cache(x$parent_units, x$children, x$households, x$qrf_models,
                                          wedge_by_hours = 'scaled'), 'hours-specific')
+  # The variant with wedge models fit by hours was removed
+  expect_error(compute_price_wedge_cache(x$parent_units, x$children, x$households, x$qrf_models,
+                                         wedge_by_hours = 'separate', by_hours = x$by_hours), 'off or scaled')
 })
 
 
@@ -143,33 +138,6 @@ test_that('scaled wedges are the pooled wedge times the factor, clipped, zeros k
   expect_true(all(on$price_wedge_pt.home[zero] == 0) && all(on$price_wedge_ft.home[zero] == 0))
   expect_true(all(on$price_wedge_pt.home[!zero] > 0) && all(on$price_wedge_ft.home[!zero] > 0))
   expect_equal(on$price_wedge_ft.home, on$price_wedge.home * 0.8)
-})
-
-
-
-test_that('separate wedges read the same percentile off the hours models; thin groups are scaled', {
-  suppressPackageStartupMessages(library(Hmisc))
-  x <- make_wedge_test_inputs()
-  if (!exists('random_seed_base')) random_seed_base <<- 0
-  out <- capture.output(
-    on <- compute_price_wedge_cache(x$parent_units, x$children, x$households, x$qrf_models,
-                                    wedge_by_hours = 'separate', by_hours = x$by_hours)
-  )
-  # The drawn percentile, recovered from the pooled low-priced-center wedge
-  # (its mock quantiles are strictly increasing and inside the bounds)
-  grid <- x$qrf_models$center_low_price$cell_quantiles[1, ]
-  idx  <- match(round(on$price_wedge.center_low, 10), round(grid, 10))
-  expect_false(any(is.na(idx)))
-  expect_equal(on$price_wedge_pt.center_low, seq(1, 2, length.out = 99)[idx])
-  expect_equal(on$price_wedge_ft.center_low, seq(0.4, 1.2, length.out = 99)[idx])
-  # Home-Based keeps exact zeros from each hours model
-  q_pt <- seq(0.2, 3, length.out = 99); q_pt[1:59] <- 0
-  expect_equal(on$price_wedge_pt.home, q_pt[idx])
-  # Thin part-time group (30 arrangements) and missing full-time model: scaled
-  expect_equal(on$price_wedge_pt.center_high, pmin(5, on$price_wedge.center_high * 1.3))
-  expect_equal(on$price_wedge_ft.center_high, pmin(5, seq(0.5, 4, length.out = 99)[idx]))
-  expect_equal(on$price_wedge_ft.other_paid, pmax(0.1, on$price_wedge.other_paid * 0.7))
-  expect_equal(sum(grepl('uses the scaled wedge', out)), 2)
 })
 
 
@@ -258,4 +226,20 @@ test_that('get_hours_wedges() is NULL without the columns and stops on a partial
   expect_equal(names(w), c('pt', 'ft'))
   expect_equal(names(w$ft), c('center_low', 'center_high', 'home'))
   expect_equal(get_hours_wedges(pu, 'other_paid'), list(pt = 2, ft = 2))
+})
+
+
+
+test_that('the setting is off or scaled, and its description names the care types', {
+  expect_equal(describe_wedge_by_hours('off')$care_types, 'none')
+  on <- describe_wedge_by_hours('scaled')
+  expect_equal(on$setting, 'scaled')
+  expect_length(on$care_types, 4)
+  expect_equal(on$full_time_from_weekly_hours, WEDGE_HOURS_CUT)
+  old <- get0('wedge_by_hours', envir = globalenv(), ifnotfound = NULL)
+  on.exit(if (is.null(old)) suppressWarnings(rm('wedge_by_hours', envir = globalenv())) else assign('wedge_by_hours', old, envir = globalenv()))
+  assign('wedge_by_hours', 'separate', envir = globalenv())
+  expect_error(get_wedge_by_hours(), 'scaled \\(default\\) or off')
+  assign('wedge_by_hours', 'scaled', envir = globalenv())
+  expect_equal(get_wedge_by_hours(), 'scaled')
 })

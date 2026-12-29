@@ -3,7 +3,7 @@ get_hours_wedges <- function(parent_units_df, type = NULL) {
   #----------------------------------------------------------------------------
   # Part-time and full-time price wedges of parent units, from the columns
   # price_wedge_pt.<type> and price_wedge_ft.<type> that
-  # compute_price_wedge_cache() adds with --wedge-by-hours scaled or separate.
+  # compute_price_wedge_cache() adds with --wedge-by-hours scaled.
   # NULL when the parent units do not carry them (option off, or
   # --no-price-wedge): the cost functions then use the pooled wedge at any
   # hours.

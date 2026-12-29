@@ -573,7 +573,8 @@ read_run_record <- function(run_dir) {
   #
   # Returns: (list) format ('run_metadata.yaml', 'run_info.txt' or 'none'),
   #   status, seed_offset, calib_sample, sim_sample, n_draws_per_record,
-  #   disable_price_wedge, tax_shell_id, scenarios (list of named lists, one
+  #   disable_price_wedge, wedge_by_hours ('off' for runs made before the
+  #   option), tax_shell_id, scenarios (list of named lists, one
   #   per runscript row), given (the -N, -A, -C interfaces as given), origin
   #   (the runs that made the NSECE data, ACS data and calibration; only in
   #   run_metadata.yaml). Fields a run did not record are NULL
@@ -590,6 +591,7 @@ read_run_record <- function(run_dir) {
       sim_sample          = settings$sim_sample_pct,
       n_draws_per_record  = settings$draws_per_record,
       disable_price_wedge = if (is.null(settings$price_wedges)) NULL else !isTRUE(settings$price_wedges),
+      wedge_by_hours      = settings$price_wedges_by_hours$setting %||% 'off',
       tax_shell_id        = meta$inputs$tax_shells$id,
       scenarios           = meta$run$scenarios,
       given               = NULL,
@@ -628,6 +630,7 @@ read_run_record <- function(run_dir) {
     sim_sample          = field('sim_sample'),
     n_draws_per_record  = n_draws,
     disable_price_wedge = if (is.null(field('disable_price_wedge'))) NULL else identical(field('disable_price_wedge'), 'TRUE'),
+    wedge_by_hours      = field('wedge_by_hours') %||% 'off',
     tax_shell_id        = legacy$tax_shell_id,
     scenarios           = scenarios,
     given               = list(nsece = field('nsece_interface'), acs = field('acs_interface'),

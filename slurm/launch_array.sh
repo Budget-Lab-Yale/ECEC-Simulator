@@ -24,6 +24,7 @@
 #   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
 #   --price-solver      Equilibrium price solver: newton (default) or lbfgsb
+#   --wedge-by-hours    Price wedges by hours of care: scaled (default) or off
 #   --year-cpus         CPUs per year job (default: 1). With more than one, each year job
 #                       evaluates the equilibrium solver's demand on that many worker
 #                       processes (same results up to floating-point rounding)
@@ -96,6 +97,8 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} --calib-target2-name $2"; shift 2 ;;
     --calib-target2-value)
       R_FLAGS="${R_FLAGS} --calib-target2-value $2"; shift 2 ;;
+    --wedge-by-hours)
+      R_FLAGS="${R_FLAGS} --wedge-by-hours $2"; shift 2 ;;
     --no-price-wedge)
       R_FLAGS="${R_FLAGS} --no-price-wedge"; shift ;;
     --no-labor-cost-multipliers|--no-stanford-multipliers)

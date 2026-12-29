@@ -636,9 +636,9 @@ run_calibration_inversion <- function(processed_acs, tax_shells, tax_shell_id, p
                             scale = qc$s, income_quintile_constants = TRUE, max_depth = emp$params$max_depth,
                             min_child_weight = emp$params$min_child_weight, n_rounds = emp$params$n_rounds)
   )
-  # Recorded only when on (simulation checks it against its own setting), so
-  # calibrations without the experiment write the same file
-  if (!identical(get_wedge_by_hours(), 'off')) params$wedge_by_hours <- get_wedge_by_hours()
+  # The simulation checks this against its own setting (a calibration made
+  # before the option existed has no field and counts as 'off')
+  params$wedge_by_hours <- get_wedge_by_hours()
   write_demand_params_full_precision(params, file.path(output_dir, paste0('demand_params_', calib_year, '.yaml')))
   rows <- export_nested_demand(result$fit, data)
   for (type in names(rows)) {

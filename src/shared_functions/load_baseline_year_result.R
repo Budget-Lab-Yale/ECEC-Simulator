@@ -110,7 +110,8 @@ validate_baseline_interface <- function(baseline_interface, years_to_run,
     seed_offset         = as.character(seed_offset),
     calib_sample        = as.character(calib_sample),
     sim_sample          = as.character(sim_sample),
-    disable_price_wedge = as.character(exists('disable_price_wedge') && isTRUE(disable_price_wedge))
+    disable_price_wedge = as.character(exists('disable_price_wedge') && isTRUE(disable_price_wedge)),
+    wedge_by_hours      = get_wedge_by_hours()
   )
   for (field in names(compare_fields)) {
     src_val <- src_record[[field]]
