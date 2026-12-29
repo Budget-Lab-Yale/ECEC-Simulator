@@ -1,7 +1,7 @@
 #------------------------------------------------------------------------------
 # test_inversion_calibration.R
 #
-# Tests for the inversion calibration (--calib-method inversion): care
+# Tests for the inversion calibration: care
 # probabilities by work state with the income adjustment (1b), the
 # employment model fit once (out-of-fold scores, scale, group constants,
 # bins), the care targets from the per-state columns, the inversion on them,
@@ -740,7 +740,7 @@ test_that('care targets from the per-state columns: catalog order, observed stat
   # Tables without the per-state columns, or whose observed-state column
   # is not the chain's output, are refused
   expect_error(calib_inversion_care_targets(et$data, et$enrollment[, 1:7], et$enrollment_joint),
-               'processed with --calib-method inversion')
+               'needs an ACS interface with care probabilities')
   bad <- et$enrollment
   r <- which(bad$hh_id == et$data$c1$units$hh_id[which(et$data$c1$e_obs == 'pt' & !et$data$c1$caregiver)[1]])
   bad$p_enrollment.pt[r] <- rev(bad$p_enrollment.pt[r])

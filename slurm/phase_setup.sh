@@ -11,7 +11,7 @@
 # SLURM Phase 1: Processing + Calibration + Save context to scratch
 #
 # Usage: sbatch slurm/phase_setup.sh <runscript_id> <scratch_dir> [extra R flags...]
-#   e.g. sbatch slurm/phase_setup.sh report_runs slurm/scratch/report_runs -N 202602052017 -a 20 -n 20
+#   e.g. sbatch slurm/phase_setup.sh report_runs slurm/scratch/report_runs -N 202602052017 --sim-sample 20 -n 20
 
 RUNSCRIPT="$1"
 SCRATCH_DIR="$2"

@@ -27,7 +27,7 @@ parse_args <- function() {
   baseline_interface      <- NULL  # If set, reuse converged baseline results from prior run
   output_root_dir         <- NULL  # If set, replaces roots$output in config/default_paths.yaml
   tax_shells_dir          <- NULL  # If set, replaces the Tax-Shells dependency in config/default_paths.yaml
-  calib_sample            <- 100
+  calib_sample            <- 100   # Fixed: processing and calibration always use the full ACS sample
   sim_sample              <- NULL
   n_draws_per_record      <- 10
   expected_only           <- FALSE # If TRUE, skip the choice draws; outputs linear in choice probabilities only
@@ -36,19 +36,13 @@ parse_args <- function() {
   price_solver            <- 'newton'  # Equilibrium price solver: 'newton' (default) or 'lbfgsb'
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
-  calib_data_only         <- FALSE # If TRUE, redesigned calibration saves its inner-loop data and stops
-  calib_care_target       <- NULL  # Redesign target (a) value (NULL = DEFAULT_CARE_ELASTICITY_TARGET)
-  calib_care_measure      <- 'participation'  # Redesign target (a) outcome: participation or hours
-  calib_emp_target        <- NULL  # Redesign target (b) value (NULL = DEFAULT_CARE_COST_ELASTICITY_TARGET)
-  calib_hours_target      <- NULL  # Redesign target (c) value (NULL = DEFAULT_INCOME_ELASTICITY_TARGET)
-  calib_lambda            <- NULL  # Redesign: fix lambda (NULL = estimate)
-  calib_start             <- NULL  # Redesign: reference point c(beta, rho, lambda) (NULL = CALIB_DEFAULT_START)
-  calib_grid              <- FALSE # Redesign: pick the reference point from a coarse grid
-  calib_max_evals         <- NULL  # Redesign: outer-loop evaluations (NULL = 60)
-  calib_method            <- 'inversion' # 'inversion' (default): per-family inversion of preferences (care by work state in 1b, employment model fit once); 'redesign': the older fitted-preference calibration
-  calib_emp_check         <- FALSE # Inversion: also run the employment-model check (other learners; challengers for features left out)
-  calib_emp_features      <- NULL  # Inversion: employment-model feature set (plus, base, stored_wage) or list (NULL = plus)
-  calib_emp_reuse         <- NULL  # Inversion: calibration_employment_fit_<year>.rds of an earlier run to reuse
+  calib_care_target       <- NULL  # Calibration target (a) value (NULL = DEFAULT_CARE_ELASTICITY_TARGET)
+  calib_care_measure      <- 'participation'  # Calibration target (a) outcome: participation or hours
+  calib_emp_target        <- NULL  # Calibration target (b) value (NULL = DEFAULT_CARE_COST_ELASTICITY_TARGET)
+  calib_hours_target      <- NULL  # Calibration target (c) value (NULL = DEFAULT_INCOME_ELASTICITY_TARGET)
+  calib_emp_check         <- FALSE # Calibration: also run the employment-model check (other learners; challengers for features left out)
+  calib_emp_features      <- NULL  # Calibration: employment-model feature set (plus, base) or list (NULL = plus)
+  calib_emp_reuse         <- NULL  # Calibration: calibration_employment_fit_<year>.rds of an earlier run to reuse
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
@@ -59,10 +53,6 @@ parse_args <- function() {
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
   allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
   reference_interface     <- NULL  # If set, produce regression delta CSVs vs this prior run
-  calib_target1_name      <- 'part_cost'  # First calibration target elasticity
-  calib_target1_value     <- NULL         # Value (NULL = use default from constants.R)
-  calib_target2_name      <- 'hours_income'  # Second calibration target elasticity
-  calib_target2_value     <- NULL         # Value (NULL = use default -0.05)
   nsece_year              <- DEFAULT_NSECE_YEAR  # NSECE survey year; sets the paired ACS base year
 
   consume_arg <- function(flag_name) {
@@ -112,9 +102,13 @@ parse_args <- function() {
     } else if (arg == '--tax-shells-dir') {
       tax_shells_dir <- consume_arg('--tax-shells-dir')
     } else if (arg == '--calib-sample' || arg == '-a') {
-      calib_sample <- as.integer(consume_arg('--calib-sample'))
-      if (is.na(calib_sample) || calib_sample < 1 || calib_sample > 100) {
-        stop('Error: --calib-sample must be an integer between 1 and 100')
+      # Retired: only 100 is accepted, so that existing commands with -a 100
+      # keep working
+      requested_sample <- as.integer(consume_arg('--calib-sample'))
+      if (is.na(requested_sample) || requested_sample != 100) {
+        stop('Error: --calib-sample (-a) other than 100 is no longer supported: sub-sampled processing and ',
+             'calibration were removed. Simulate a sub-sample with --sim-sample on a full calibration ',
+             '(for a quick test: -C <a full calibration interface> --sim-sample 1).')
       }
     } else if (arg == '--sim-sample') {
       sim_sample <- as.integer(consume_arg('--sim-sample'))
@@ -136,22 +130,12 @@ parse_args <- function() {
     } else if (arg == '--calib-hours-target') {
       calib_hours_target <- as.numeric(consume_arg('--calib-hours-target'))
       if (is.na(calib_hours_target) || calib_hours_target == 0) stop('Error: --calib-hours-target must be a nonzero number')
-    } else if (arg == '--calib-lambda') {
-      calib_lambda <- as.numeric(consume_arg('--calib-lambda'))
-      if (is.na(calib_lambda) || calib_lambda <= 0 || calib_lambda > 1) stop('Error: --calib-lambda must be in (0, 1]')
-    } else if (arg == '--calib-start') {
-      calib_start <- as.numeric(strsplit(consume_arg('--calib-start'), ',')[[1]])
-      if (length(calib_start) != 3 || anyNA(calib_start)) stop('Error: --calib-start must be beta,rho,lambda')
-      names(calib_start) <- c('beta', 'rho', 'lambda')
-    } else if (arg == '--calib-grid') {
-      calib_grid <- TRUE
-      i <- i + 1
-    } else if (arg == '--calib-max-evals') {
-      calib_max_evals <- as.integer(consume_arg('--calib-max-evals'))
-      if (is.na(calib_max_evals) || calib_max_evals < 1) stop('Error: --calib-max-evals must be a positive integer')
-    } else if (arg == '--calib-method') {
-      calib_method <- consume_arg('--calib-method')
-      if (!calib_method %in% c('redesign', 'inversion')) stop('Error: --calib-method must be redesign or inversion')
+    } else if (arg %in% c('--calib-method', '--calib-lambda', '--calib-start', '--calib-grid', '--calib-max-evals',
+                          '--calib-data-only', '--calib-target1-name', '--calib-target1-value',
+                          '--calib-target2-name', '--calib-target2-value')) {
+      stop('Error: ', arg, ' was removed with the older calibration methods. The calibration is the per-family ',
+           'inversion; its targets are set with --calib-care-target, --calib-care-measure, --calib-emp-target ',
+           'and --calib-hours-target. Drop the flag and rerun.')
     } else if (arg == '--calib-emp-features') {
       calib_emp_features <- trimws(strsplit(consume_arg('--calib-emp-features'), ',')[[1]])
       if (length(calib_emp_features) == 0 || any(calib_emp_features == '')) stop('Error: --calib-emp-features needs a comma-separated list of feature names')
@@ -159,9 +143,6 @@ parse_args <- function() {
       calib_emp_reuse <- consume_arg('--calib-emp-reuse')
     } else if (arg == '--calib-emp-check') {
       calib_emp_check <- TRUE
-      i <- i + 1
-    } else if (arg == '--calib-data-only') {
-      calib_data_only <- TRUE
       i <- i + 1
     } else if (arg == '--acs-only') {
       acs_only <- TRUE
@@ -207,28 +188,6 @@ parse_args <- function() {
       i <- i + 1
     } else if (arg == '--per-type-calibration') {
       stop('--per-type-calibration has been removed. Calibration is pooled across parent unit types.')
-    } else if (arg == '--calib-target1-name') {
-      calib_target1_name <- consume_arg('--calib-target1-name')
-      valid_names <- c('part_wage', 'part_cost', 'paid_cost', 'hours_income')
-      if (!(calib_target1_name %in% valid_names)) {
-        stop(paste('Error: --calib-target1-name must be one of:', paste(valid_names, collapse = ', ')))
-      }
-    } else if (arg == '--calib-target1-value') {
-      calib_target1_value <- as.numeric(consume_arg('--calib-target1-value'))
-      if (is.na(calib_target1_value)) {
-        stop('Error: --calib-target1-value must be a number')
-      }
-    } else if (arg == '--calib-target2-name') {
-      calib_target2_name <- consume_arg('--calib-target2-name')
-      valid_names <- c('part_wage', 'part_cost', 'paid_cost', 'hours_income')
-      if (!(calib_target2_name %in% valid_names)) {
-        stop(paste('Error: --calib-target2-name must be one of:', paste(valid_names, collapse = ', ')))
-      }
-    } else if (arg == '--calib-target2-value') {
-      calib_target2_value <- as.numeric(consume_arg('--calib-target2-value'))
-      if (is.na(calib_target2_value)) {
-        stop('Error: --calib-target2-value must be a number')
-      }
     } else if (arg == '--nsece-year') {
       nsece_year <- as.integer(consume_arg('--nsece-year'))
       if (is.na(nsece_year) || !(as.character(nsece_year) %in% names(NSECE_ACS_YEAR_PAIRS))) {
@@ -280,11 +239,8 @@ parse_args <- function() {
          'Drop -b to solve the baseline in expected-only mode, or drop --expected-only.')
   }
 
-  # Simulate the whole calibration sample unless a smaller one was requested.
+  # Simulate the whole sample unless a smaller one was requested.
   if (is.null(sim_sample)) sim_sample <- calib_sample
-  if (sim_sample > calib_sample) {
-    stop(paste0('Error: --sim-sample (', sim_sample, ') must be <= --calib-sample (', calib_sample, ')'))
-  }
 
   return(list(
     runscript_id            = runscript_id,
@@ -303,16 +259,10 @@ parse_args <- function() {
     price_solver            = price_solver,
     setup_only              = setup_only,
     acs_only                = acs_only,
-    calib_data_only         = calib_data_only,
     calib_care_target       = calib_care_target,
     calib_care_measure      = calib_care_measure,
     calib_emp_target        = calib_emp_target,
     calib_hours_target      = calib_hours_target,
-    calib_lambda            = calib_lambda,
-    calib_start             = calib_start,
-    calib_grid              = calib_grid,
-    calib_max_evals         = calib_max_evals,
-    calib_method            = calib_method,
     calib_emp_check         = calib_emp_check,
     calib_emp_features      = calib_emp_features,
     calib_emp_reuse         = calib_emp_reuse,
@@ -326,10 +276,6 @@ parse_args <- function() {
     disable_employment_targeting = disable_employment_targeting,
     allow_old_tax_inputs    = allow_old_tax_inputs,
     reference_interface     = reference_interface,
-    calib_target1_name      = calib_target1_name,
-    calib_target1_value     = calib_target1_value,
-    calib_target2_name      = calib_target2_name,
-    calib_target2_value     = calib_target2_value,
     nsece_year              = nsece_year
   ))
 }
@@ -369,35 +315,25 @@ print_usage <- function() {
   cat('                              config/default_paths.yaml). -N, -A, -C, -b, -R look here too\n')
   cat('  --tax-shells-dir <path>     Folder of precalculated taxes, with 2019/ and 2024/ subfolders\n')
   cat('                              (default: Tax-Shells in config/default_paths.yaml)\n')
-  cat('  --calib-sample, -a          Percentage of ACS sample for calibration (1-100, default: 100)\n')
-  cat('                              Below 100, use earnings from the tax shells\' ACS interface\n')
-  cat('  --sim-sample                Percentage of ACS sample for simulation (default: --calib-sample)\n')
-  cat('                              Must be <= --calib-sample. Sub-samples from calibration data\n')
+  cat('  --sim-sample                Percentage of ACS sample for simulation (1-100, default: 100).\n')
+  cat('                              Sub-samples households from the calibration data; processing and\n')
+  cat('                              calibration always use the full sample (--calib-sample, -a is\n')
+  cat('                              retired: only 100 is accepted)\n')
   cat('  --setup-only                Run processing + calibration only, skip simulation\n')
   cat('                              Useful for verifying setup before launching simulation jobs\n')
   cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
-  cat('  --calib-data-only           Calibration saves its inner-loop data and stops (diagnostics)\n')
-  cat('  --calib-care-target <x>     Target (a), center own-price elasticity (default -1.0; both methods)\n')
+  cat('  --calib-care-target <x>     Target (a), center own-price elasticity (default -1.0)\n')
   cat('  --calib-care-measure <m>    Target (a) outcome: participation (default) or hours\n')
-  cat('  --calib-emp-target <x>      Redesign target (b), employment w.r.t. care cost (default -0.15)\n')
-  cat('  --calib-hours-target <x>    Redesign target (c), hours w.r.t. income (default -0.05)\n')
-  cat('  --calib-lambda <x>          Redesign: fix the nest parameter lambda in (0, 1]\n')
-  cat('  --calib-start <b,r,l>       Redesign: reference point beta,rho,lambda (default: CALIB_DEFAULT_START)\n')
-  cat('  --calib-grid                Redesign: pick the reference point from a coarse grid instead\n')
-  cat('  --calib-max-evals <n>       Redesign: outer-loop evaluations (default 60)\n')
-  cat('  --calib-method <m>          inversion (default) or redesign. inversion: ACS processing adds care\n')
-  cat('                              probabilities with the caregiver in each work state; calibration fits an\n')
-  cat('                              employment model once and inverts every family\'s preferences. redesign:\n')
-  cat('                              the older fitted-preference calibration (kept until a later cleanup).\n')
-  cat('                              Give the same value to the processing run and the calibration run\n')
-  cat('  --calib-emp-features <f>    Inversion: employment-model features: a named set (plus, the default: 16\n')
+  cat('  --calib-emp-target <x>      Target (b), employment w.r.t. care cost (default -0.15)\n')
+  cat('  --calib-hours-target <x>    Target (c), hours w.r.t. income (default -0.05)\n')
+  cat('  --calib-emp-features <f>    Employment-model features: a named set (plus, the default: 16\n')
   cat('                              features = base + region, household size, other household income; base:\n')
-  cat('                              13 features with the predicted wage; stored_wage: the first build\'s list)\n')
-  cat('                              or a comma-separated list of feature names\n')
-  cat('  --calib-emp-reuse <file>    Inversion: read the employment model from an earlier run\'s\n')
+  cat('                              13 features with the predicted wage) or a comma-separated list of\n')
+  cat('                              feature names\n')
+  cat('  --calib-emp-reuse <file>    Read the employment model from an earlier run\'s\n')
   cat('                              calibration_employment_fit_<year>.rds instead of fitting it again (runs\n')
   cat('                              that differ only in the elasticity targets)\n')
-  cat('  --calib-emp-check           Inversion: also compare the employment model with a multinomial logit\n')
+  cat('  --calib-emp-check           Also compare the employment model with a multinomial logit\n')
   cat('                              and a random forest, and test adding any of region, household size,\n')
   cat('                              other household income that --calib-emp-features left out (none with\n')
   cat('                              the default 16 features); saved with the calibration diagnostics\n')
@@ -427,12 +363,6 @@ print_usage <- function() {
   cat('                              Required when --slurm-phase is year\n')
   cat('  --fiscal-npv, -f            Enable fiscal NPV and child earnings calculations\n')
   cat('                              Requires Tax-Simulator-Full-MTR data (tax_units files)\n')
-  cat('  --calib-target1-name <name> First calibration target elasticity (default: part_cost)\n')
-  cat('                              Valid: part_wage, part_cost, paid_cost, hours_income\n')
-  cat('  --calib-target1-value <val> Value for first target (default: from constants.R)\n')
-  cat('  --calib-target2-name <name> Second calibration target elasticity (default: hours_income)\n')
-  cat('                              Valid: part_wage, part_cost, paid_cost, hours_income\n')
-  cat('  --calib-target2-value <val> Value for second target (default: -0.05 for hours_income)\n')
   cat('  --nsece-year <year>         NSECE survey year to calibrate on (default: 2019)\n')
   cat('                              2019 pairs with the 2019 ACS; 2024 pairs with the 2024 ACS.\n')
   cat('                              The ACS year is the model base year (dollars, growth, taxes).\n')
@@ -470,8 +400,7 @@ print_usage <- function() {
   cat('  Rscript src/main.R -r test --slurm-phase finalize --slurm-scratch slurm/scratch/test\n')
   cat('  Rscript src/main.R -r test -f  # Enable fiscal NPV calculations\n')
   cat('  Rscript src/main.R -r test -C 202509091920 --expected-only  # Expected values, no draws\n')
-  cat('  Rscript src/main.R -r test --calib-target1-name part_cost --calib-target1-value -0.15\n')
-  cat('  Rscript src/main.R -r test --calib-target1-name paid_cost --calib-target2-name hours_income\n')
+  cat('  Rscript src/main.R -r test --calib-care-target -1.2 --calib-emp-target -0.15  # Other calibration targets\n')
 }
 
 
@@ -749,9 +678,9 @@ save_run_metadata <- function() {
   )
   run_type <- if (acs_only_run) 'processing' else if (setup_only_run) 'calibration' else 'simulation'
 
-  # Calibration options apply where this run processes ACS data or calibrates
-  # (the method also shapes ACS processing); a run that copies a calibration
-  # carries that calibration's summary instead
+  # Calibration options apply where this run processes ACS data or
+  # calibrates; a run that copies a calibration carries that calibration's
+  # summary instead
   calibrates <- is.null(interfaces$calibration) && !acs_only_run
   calibration_options <- if (calibrates || is.null(interfaces$acs)) {
     targets <- build_calibration_targets(
@@ -761,34 +690,17 @@ save_run_metadata <- function() {
       hours_target = global('calib_hours_target')
     )
     features <- global('calib_emp_features')
-    legacy_targets <- c(
-      if (!identical(global('calib_target1_name', 'part_cost'), 'part_cost') || !is.null(global('calib_target1_value'))) {
-        paste0(global('calib_target1_name', 'part_cost'), ' = ', global('calib_target1_value', 'default'))
-      },
-      if (!identical(global('calib_target2_name', 'hours_income'), 'hours_income') || !is.null(global('calib_target2_value'))) {
-        paste0(global('calib_target2_name', 'hours_income'), ' = ', global('calib_target2_value', 'default'))
-      }
-    )
-    c(
-      list(
-        method = get_calib_method(),
-        targets = list(
-          center_care_own_price = unname(targets[1]),
-          center_care_measure   = global('calib_care_measure', 'participation'),
-          employment_care_cost  = unname(targets[['employment_cost']]),
-          hours_income          = unname(targets[['hours_income']])
-        ),
-        lambda_fixed_at          = global('calib_lambda'),
-        start                    = if (is.null(global('calib_start'))) 'default' else as.list(global('calib_start')),
-        start_from_grid          = isTRUE(global('calib_grid', FALSE)),
-        max_evaluations          = global('calib_max_evals', 'default'),
-        employment_model_features = if (is.null(features)) 'default (plus)' else paste(features, collapse = ', '),
-        employment_model_reused_from = global('calib_emp_reuse'),
-        employment_model_check   = isTRUE(global('calib_emp_check', FALSE)),
-        data_only                = isTRUE(global('calib_data_only', FALSE))
+    list(
+      method = 'inversion',
+      targets = list(
+        center_care_own_price = unname(targets[1]),
+        center_care_measure   = global('calib_care_measure', 'participation'),
+        employment_care_cost  = unname(targets[['employment_cost']]),
+        hours_income          = unname(targets[['hours_income']])
       ),
-      # Options of the pre-2026 two-target calibration: recorded only when given
-      if (length(legacy_targets) > 0) list(legacy_two_target_options = as.list(legacy_targets))
+      employment_model_features = if (is.null(features)) 'default (plus)' else paste(features, collapse = ', '),
+      employment_model_reused_from = global('calib_emp_reuse'),
+      employment_model_check   = isTRUE(global('calib_emp_check', FALSE))
     )
   } else {
     paste('not used: calibration copied from run', interfaces$calibration)

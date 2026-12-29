@@ -12,8 +12,7 @@
 #
 # Options:
 #   -r, --runscript     Runscript ID (required)
-#   -a, --calib-sample  Calibration sample percentage (default: 100)
-#   --sim-sample        Simulation sample percentage (defaults to calib-sample, may be smaller)
+#   --sim-sample        Simulation sample percentage (default: 100)
 #   -n, --n-draws       Monte Carlo draws per record (default: 10)
 #   -N, --nsece         NSECE interface timestamp
 #   -A, --acs           ACS interface timestamp
@@ -68,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     -r|--runscript)
       RUNSCRIPT="$2"; shift 2 ;;
     -a|--calib-sample)
+      # Retired: main.R accepts only 100 and says what to use instead
       R_FLAGS="${R_FLAGS} -a $2"; shift 2 ;;
     --sim-sample)
       R_FLAGS="${R_FLAGS} --sim-sample $2"; shift 2 ;;
@@ -89,14 +89,6 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} --price-solver $2"; shift 2 ;;
     -o|--overwrite-param-defaults)
       R_FLAGS="${R_FLAGS} -o"; shift ;;
-    --calib-target1-name)
-      R_FLAGS="${R_FLAGS} --calib-target1-name $2"; shift 2 ;;
-    --calib-target1-value)
-      R_FLAGS="${R_FLAGS} --calib-target1-value $2"; shift 2 ;;
-    --calib-target2-name)
-      R_FLAGS="${R_FLAGS} --calib-target2-name $2"; shift 2 ;;
-    --calib-target2-value)
-      R_FLAGS="${R_FLAGS} --calib-target2-value $2"; shift 2 ;;
     --wedge-by-hours)
       R_FLAGS="${R_FLAGS} --wedge-by-hours $2"; shift 2 ;;
     --no-price-wedge)

@@ -48,7 +48,7 @@ if (interactive()) {
   baseline_interface       <- NULL  # Set to reuse converged baseline results from prior run
   output_root_dir          <- NULL  # Set to write outputs outside the production folder
   tax_shells_dir           <- NULL  # Set to read precalculated taxes from another folder
-  calib_sample             <- 100
+  calib_sample             <- 100   # Fixed: processing and calibration use the full ACS sample
   sim_sample               <- 100
   nsece_year               <- 2019  # NSECE survey year; the paired ACS year is set in config.R
   n_draws_per_record       <- 1
@@ -58,19 +58,13 @@ if (interactive()) {
   price_solver             <- 'newton'  # Equilibrium price solver: 'newton' (default) or 'lbfgsb'
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
-  calib_data_only          <- F  # Set to TRUE to save the calibration inner-loop data and stop
-  calib_care_target        <- NULL  # Redesign target (a) (NULL = default)
+  calib_care_target        <- NULL  # Calibration target (a) (NULL = default)
   calib_care_measure       <- 'participation'  # Target (a) outcome: participation or hours
-  calib_emp_target         <- NULL  # Redesign target (b) (NULL = default)
-  calib_hours_target       <- NULL  # Redesign target (c) (NULL = default)
-  calib_lambda             <- NULL  # Fix lambda (NULL = estimate)
-  calib_start              <- NULL  # Reference point c(beta = , rho = , lambda = ) (NULL = CALIB_DEFAULT_START)
-  calib_grid               <- F     # Pick the reference point from a coarse grid instead
-  calib_max_evals          <- NULL  # Outer-loop evaluations (NULL = 60)
-  calib_method             <- 'inversion' # 'inversion' (default): per-family inversion of preferences; 'redesign': the older method
-  calib_emp_check          <- F     # Inversion: also run the employment-model check
-  calib_emp_features       <- NULL  # Inversion: employment-model feature set or list (NULL = plus, 16 features)
-  calib_emp_reuse          <- NULL  # Inversion: employment fit of an earlier run to reuse
+  calib_emp_target         <- NULL  # Calibration target (b) (NULL = default)
+  calib_hours_target       <- NULL  # Calibration target (c) (NULL = default)
+  calib_emp_check          <- F     # Also run the employment-model check
+  calib_emp_features       <- NULL  # Employment-model feature set or list (NULL = plus, 16 features)
+  calib_emp_reuse          <- NULL  # Employment fit of an earlier run to reuse
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
@@ -80,10 +74,6 @@ if (interactive()) {
   wedge_by_hours           <- 'scaled'  # Price wedges by hours of care: 'scaled' (default) or 'off'
   disable_labor_cost_multipliers <- F  # Set to TRUE to drop employer labor-cost multipliers
   disable_employment_targeting <- F  # Set to TRUE to skip employment targeting
-  calib_target1_name       <- 'part_cost'  # First calibration target elasticity
-  calib_target1_value      <- NULL         # Value (NULL = use default)
-  calib_target2_name       <- 'hours_income'  # Second calibration target elasticity
-  calib_target2_value      <- NULL         # Value (NULL = use default)
 }
 
 
@@ -139,8 +129,8 @@ if (!interactive()) install_run_metadata_handlers()
 
 # Tax shells, crosswalks must come from John Iselin's newest production income
 # run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
-# Full --acs-only runs build the interface before the shells exist.
-if ((is.null(slurm_phase) || slurm_phase == 'setup') && (!isTRUE(acs_only) || calib_sample < 100)) {
+# --acs-only runs build the interface before the shells exist.
+if ((is.null(slurm_phase) || slurm_phase == 'setup') && !isTRUE(acs_only)) {
   # A missing shell folder stops here, not after an hour of processing
   read_shell_manifest(get_tax_shell_dir(acs_base_year))
   check_tax_inputs_current(
@@ -341,11 +331,7 @@ if (is.null(interfaces$acs)) {
 if (acs_only) {
   cat('\n--acs-only flag set. NSECE and ACS processing complete.\n')
   cat('Output:', output_root, '\n')
-  if (calib_sample == 100) {
-    cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
-  } else {
-    cat('Reuse this sample for calibration with -A', time_stamp, '-a', calib_sample, '\n')
-  }
+  cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
   record_estimation_in_metadata()
   finish_run_metadata(whole_run = TRUE)
   quit(status = 0)
@@ -356,12 +342,14 @@ if (acs_only) {
 # SECTION 2: CALIBRATION
 #------------------------------------------------------------------------------
 #
-# - Build calibration data (wide format with net_income, choice probabilities)
-# - Run demand estimation (CRRA utility model calibration)
-# - Write alpha matrices and demand parameters
+# - Build the calibration data (net income by choice, care probabilities
+#   with the caregiver in each work state)
+# - Fit the employment model once; invert every family's preferences and
+#   search beta, rho, lambda for the three elasticity targets
+# - Write the per-family preference files and the demand parameters
 #
-# Method and elasticity targets: --calib-method, --calib-care-target,
-# --calib-emp-target, --calib-hours-target (defaults in constants.R)
+# Elasticity targets: --calib-care-target, --calib-emp-target,
+# --calib-hours-target (defaults in constants.R)
 #
 #------------------------------------------------------------------------------
 
@@ -371,10 +359,8 @@ if (is.null(interfaces$calibration)) {
   gc()
   # Reference labor quantity of the supply side: the calibrated model's own
   # labor demand at base prices in the data year (the simulation reads it)
-  if (!isTRUE(calib_data_only)) {
-    compute_reference_labor()
-    gc()
-  }
+  compute_reference_labor()
+  gc()
 } else {
   cat('Copying calibration data from interface', interfaces$calibration, '\n')
   copy_interface('calibration', interfaces$calibration, time_stamp)

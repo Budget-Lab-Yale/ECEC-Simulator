@@ -513,24 +513,6 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         n_distinct(acs$tax_unit_id_legacy), 'legacy units ->',
         n_distinct(acs$tax_unit_id), 'corrected units\n')
 
-    # Subset to specified fraction of households if calib_sample < 100
-    if (calib_sample < 100) {
-      cat('Using', calib_sample, '% of ACS sample for calibration\n')
-      set.seed(random_seed_base)
-
-      random_hh <- acs %>%
-        distinct(hh_id, HHWT) %>%
-        slice_sample(prop = calib_sample / 100) %>%
-        pull(hh_id)
-
-      acs <- acs %>%
-        filter(hh_id %in% random_hh) %>%
-        mutate(
-          HHWT  = HHWT  / (calib_sample / 100),
-          PERWT = PERWT / (calib_sample / 100)
-        )
-    }
-
 
     #------------
     # Households
@@ -1013,18 +995,14 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
     parent_units$hourly_earnings1_hat <- heckman_model1$fitted_values
     parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings2_hat'] <- heckman_model2$fitted_values
 
-    # Inversion calibration (the default; not with --calib-method redesign):
-    # the wage model's prediction WITHOUT the draw,
-    # for every parent, workers and non-workers alike
-    # (hourly_earnings_pred1/2). The inversion calibration's employment model
-    # uses it in place of hourly_earnings1/2, whose values are reported for
-    # workers and imputed (prediction plus draw) for non-workers and so
-    # reveal who works. Nothing else changes: no random number is drawn
-    if (identical(get_calib_method(), 'inversion')) {
-      parent_units$hourly_earnings_pred1 <- unname(heckman_model1$fitted_noiseless)
-      parent_units$hourly_earnings_pred2 <- NA_real_
-      parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings_pred2'] <- unname(heckman_model2$fitted_noiseless)
-    }
+    # The wage model's prediction WITHOUT the draw, for every parent, workers
+    # and non-workers alike (hourly_earnings_pred1/2). The calibration's
+    # employment model uses it in place of hourly_earnings1/2, whose values
+    # are reported for workers and imputed (prediction plus draw) for
+    # non-workers and so reveal who works. No random number is drawn
+    parent_units$hourly_earnings_pred1 <- unname(heckman_model1$fitted_noiseless)
+    parent_units$hourly_earnings_pred2 <- NA_real_
+    parent_units[!is.na(parent_units$hhm_id2), 'hourly_earnings_pred2'] <- unname(heckman_model2$fitted_noiseless)
 
     # Replace values for nonworkers
     parent_units %>%
@@ -1046,17 +1024,9 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
 
-  if (calib_sample == 100) {
-    processed_acs_2019$parent_units <- impute_hourly_earnings(
-      processed_acs_2019$parent_units, processed_acs_2019$children
-    )
-  } else {
-    # Check the sampled units before fitting the enrollment models. Those
-    # models still use observed ACS hours, as in the full run.
-    manifest <- read_shell_manifest(get_tax_shell_dir(acs_year))
-    shell_sample <- read_shell_sample(manifest, acs_year, processed_acs_2019$parent_units)
-    cat('  Reusing work choices and tax states from ACS interface', manifest$interface$run, '\n')
-  }
+  processed_acs_2019$parent_units <- impute_hourly_earnings(
+    processed_acs_2019$parent_units, processed_acs_2019$children
+  )
 
   #----------------------------------------------------------------------------
   # ECEC enrollment imputation
@@ -1170,20 +1140,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   }
 
 
-  # Inversion calibration (the default; --calib-method redesign turns this
-  # off and writes the interface of the older method): the enrollment tables also get
-  # the chain's care probabilities with the caregiver in each work state
-  # (p_enrollment.<state>, p_joint.<state>), which the per-family inversion
-  # of 2a reads. They are added after the work-state expansion below, which
-  # gives the caregiver's earnings in each state
-  inversion_calibration <- identical(get_calib_method(), 'inversion')
-  if (inversion_calibration && calib_sample < 100) {
-    stop('The inversion calibration (the default method) needs the full ACS sample in processing (-a 100): ',
-         'the caregiver\'s earnings by work state are not rebuilt on a sub-sample.\n',
-         '  Next steps: process the full sample and sub-sample the simulation with --sim-sample ',
-         '(for a quick test: -A or -C <a full-sample interface> --sim-sample 1), ',
-         'or pass --calib-method redesign to use the older calibration on a sub-sample.')
-  }
+  # The enrollment tables also get the chain's care probabilities with the
+  # caregiver in each work state (p_enrollment.<state>, p_joint.<state>),
+  # which the per-family inversion of 2a reads. They are added after the
+  # work-state expansion below, which gives the caregiver's earnings in each
+  # state
 
   ecec_result <- {
 
@@ -1459,11 +1420,11 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       enrollment_joint = enrollment_joint,
       consumed         = consumed_long,
       nsece_training   = training$A,
-      # Inversion calibration: what the per-state predictions need
-      by_state_inputs  = if (inversion_calibration) {
-        list(stages = stages, child_features = acs_child_features, income_pctiles = acs_income_pctiles,
-             observed_marginals = chain$marginal_matrix)
-      }
+      # What the per-state predictions need
+      by_state_inputs  = list(
+        stages = stages, child_features = acs_child_features, income_pctiles = acs_income_pctiles,
+        observed_marginals = chain$marginal_matrix
+      )
     )
   }
 
@@ -1574,286 +1535,261 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # Expand parent labor supply
   #-------------------------------------------
 
-  if (calib_sample < 100) {
-    # Keep this draw's weights and demographics. The stored p_employment is
-    # a fitted probability, so restore the observed flag for the RF below.
-    expanded_parent_units <- processed_acs_2019$parent_units %>%
-      mutate(primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2, hours1, hours2)) %>%
-      select(-hours1, -hours2, -weeks1, -weeks2, -past_hours1, -past_hours2,
-             -past_weeks1, -past_weeks2, -earnings1, -earnings2,
-             -hourly_earnings1, -hourly_earnings2,
-             -wages1, -se_earnings1, -is_primary_or_spouse1, -premium_tier1,
-             -wages2, -se_earnings2, -is_primary_or_spouse2, -premium_tier2) %>%
-      left_join(select(shell_sample$parents, -per_weight1, -per_weight2),
-                by = c('hh_id', 'parent_unit_id', 'primary_caregiver', 'tax_unit_id1', 'tax_unit_id2'),
-                relationship = 'one-to-many', unmatched = 'error') %>%
-      mutate(p_employment = as.integer(employment_choice == employment_observed)) %>%
-      select(-employment_observed) %>%
-      # Keep the full interface's column order.
-      relocate(employment_choice, .after = tax_unit_id2) %>%
-      relocate(hours1, weeks1, .before = job_absent1) %>%
-      relocate(baseline_earnings1, hourly_earnings1, hours2, weeks2, .before = job_absent2) %>%
-      relocate(primary_caregiver, p_employment, .before = earnings1)
-    tax_states <- arrange(shell_sample$states, hh_id, parent_unit_id, emp_state)
-  } else {
-    parent_units <- processed_acs_2019$parent_units %>%
-      rename(
-        baseline_earnings1 = earnings1,
-        baseline_earnings2 = earnings2
-      )
-
-    # Extract primary caregiver attributes
-    caregiver_base <- parent_units %>%
-      mutate(
-        primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2, hours1, hours2)
-      ) %>%
-      mutate(
-        hhm_id_pc          = if_else(primary_caregiver == 1, hhm_id1, hhm_id2),
-        per_weight_pc      = if_else(primary_caregiver == 1, per_weight1, per_weight2),
-        hours_pc           = if_else(primary_caregiver == 1, hours1, hours2),
-        weeks_pc           = if_else(primary_caregiver == 1, weeks1, weeks2),
-        earnings_pc        = if_else(primary_caregiver == 1, baseline_earnings1, baseline_earnings2),
-        hourly_earnings_pc = if_else(primary_caregiver == 1, hourly_earnings1, hourly_earnings2),
-        # Taxable-wage inputs (compute_box1_wages()): caregiver's gross wages,
-        # self-employment, tax-unit role, own return's health premium tier,
-        # and partner's role (partner wages/SE enter only when both share one return)
-        wages_pc                     = pmax(coalesce(if_else(primary_caregiver == 1, wages1, wages2), 0), 0),
-        se_pc                        = coalesce(if_else(primary_caregiver == 1, se_earnings1, se_earnings2), 0),
-        pc_is_primary_or_spouse      = if_else(primary_caregiver == 1, is_primary_or_spouse1, is_primary_or_spouse2),
-        premium_tier_pc              = if_else(primary_caregiver == 1, premium_tier1, premium_tier2),
-        same_tu                      = !is.na(tax_unit_id2) & tax_unit_id1 == tax_unit_id2,
-        partner_is_primary_or_spouse = coalesce(if_else(primary_caregiver == 1, is_primary_or_spouse2, is_primary_or_spouse1), 0L) == 1L,
-        tax_unit_id_pc               = if_else(primary_caregiver == 1 | is.na(tax_unit_id2) | same_tu, tax_unit_id1, tax_unit_id2)
-      ) %>%
-      mutate(
-        employment_choice_observed = case_when(
-          is.na(hours_pc) | hours_pc == 0 ~ 'none',
-          hours_pc < 35 ~ 'pt',
-          hours_pc >= 35 ~ 'ft',
-          TRUE ~ 'none'
-        ),
-        # Caregiver not at work now w/ past-year hours, weeks: own past
-        # hours, weeks fill work choice they match (pt < 35 h, else ft);
-        # other work choice keeps the regression fill. CPS ASEC linked-year
-        # test (acc1210, 2026-12-10): next-year earnings MAE $23.7k vs the
-        # then forest $31.7k, bias +$3.4k vs +$12.6k (forest w/ own-wage
-        # inputs, before 2026-12-19 fix; regression not tested here)
-        past_hours_pc = if_else(primary_caregiver == 1, past_hours1, past_hours2),
-        past_weeks_pc = if_else(primary_caregiver == 1, past_weeks1, past_weeks2),
-        own_past_cls  = case_when(
-          employment_choice_observed != 'none'                      ~ NA_character_,
-          coalesce(past_hours_pc, 0) <= 0 | coalesce(past_weeks_pc, 0) <= 0 ~ NA_character_,
-          past_hours_pc < 35                                        ~ 'pt',
-          TRUE                                                      ~ 'ft'
-        )
-      )
-    cat('  Caregivers not at work now w/ own past hours, weeks for matching work choice:',
-        sum(!is.na(caregiver_base$own_past_cls)), 'units (pt',
-        sum(caregiver_base$own_past_cls %in% 'pt'), '| ft', sum(caregiver_base$own_past_cls %in% 'ft'), ')\n')
-
-    # Mean hours, weeks by observed employment status -- used for 'none'
-    # counterfactual only; pt, ft counterfactuals take per-unit regression
-    # predictions (fill_cf_hours_weeks(), cf_* columns)
-    mean_hours_weeks <- caregiver_base %>%
-      filter(!(caregiver_unit %in% 1L)) %>%
-      group_by(employment_choice = employment_choice_observed) %>%
-      summarise(
-        mean_hours = weighted.mean(hours_pc, per_weight_pc, na.rm = TRUE),
-        mean_weeks = weighted.mean(weeks_pc, per_weight_pc, na.rm = TRUE),
-        .groups = 'drop'
-      ) %>%
-      complete(employment_choice = c('none', 'pt', 'ft'), fill = list(mean_hours = 0, mean_weeks = 0))
-
-    # Per-unit hours, weeks under pt, ft -- weighted regressions
-    caregiver_base <- fill_cf_hours_weeks(
-      caregiver_base,
-      households = processed_acs_2019$households,
-      children   = processed_acs_2019$children
+  parent_units <- processed_acs_2019$parent_units %>%
+    rename(
+      baseline_earnings1 = earnings1,
+      baseline_earnings2 = earnings2
     )
 
-    # John's reference-period scalars for ACS base year (1 if none)
-    ref_scalars <- ACS_REF_PERIOD_SCALAR[[as.character(acs_year)]]
-    ref_wages   <- if (is.null(ref_scalars)) 1 else ref_scalars[['wages']]
-    ref_se      <- if (is.null(ref_scalars)) 1 else ref_scalars[['self_employment']]
-    cat('  Reference-period scalars (work-choice earnings): wages', ref_wages, '| self-employment', ref_se, '\n')
-
-    # Create three records per parent unit (one observed + two counterfactuals)
-    expanded_work_states <- caregiver_base %>%
-      expand_grid(employment_choice = c('none', 'pt', 'ft')) %>%
-      left_join(mean_hours_weeks, by = 'employment_choice') %>%
-      left_join(
-        processed_acs_2019$tax_units %>%
-          select(hh_id, tax_unit_id_pc = tax_unit_id, agi_wages, acs_wages_box1, n_returns),
-        by = c('hh_id', 'tax_unit_id_pc')
-      ) %>%
-      # Every caregiver's unit carries crosswalk wage parts (crosswalk required,
-      # all persons matched, no NAs) -- missing one means a broken join, not a
-      # case to fill with gross change
-      { if (anyNA(.$agi_wages) || anyNA(.$acs_wages_box1) || anyNA(.$premium_tier_pc) || anyNA(.$n_returns))
-          stop(sum(is.na(.$agi_wages)), ' caregiver record(s) lack crosswalk wage parts (agi_wages, ',
-               'acs_wages_box1, premium_tier, n_returns) after the tax-unit join. Check that tax_unit_id_pc ',
-               'matches tax_units$tax_unit_id and that the crosswalk has no missing values.')
-        . } %>%
-      mutate(
-        # Partner co-files on the caregiver's return only when the unit has a
-        # single return (joint). Two-return couples keep separate returns, so
-        # the partner's return stays fixed across caregiver work choices.
-        same_return   = same_tu & n_returns == 1L & coalesce(pc_is_primary_or_spouse, 0L) == 1L & partner_is_primary_or_spouse,
-        wages_partner = if_else(same_return, pmax(coalesce(if_else(primary_caregiver == 1, wages2, wages1), 0), 0), 0),
-        se_partner    = if_else(same_return, coalesce(if_else(primary_caregiver == 1, se_earnings2, se_earnings1), 0), 0),
-        p_employment = as.integer(employment_choice == employment_choice_observed),
-
-        # Observed choice keeps own hours, weeks; pt, ft not made -> own past
-        # hours, weeks if choice matches them (own_past_cls), else unit's
-        # regression prediction; 'none' not made -> state mean (as before)
-        cf_hours        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_hours_pc,
-                                    employment_choice == 'pt' ~ cf_hours_pt,
-                                    employment_choice == 'ft' ~ cf_hours_ft,
-                                    TRUE                      ~ mean_hours),
-        cf_weeks        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_weeks_pc,
-                                    employment_choice == 'pt' ~ cf_weeks_pt,
-                                    employment_choice == 'ft' ~ cf_weeks_ft,
-                                    TRUE                      ~ mean_weeks),
-        hours_choice    = if_else(p_employment == 1, hours_pc, cf_hours),
-        weeks_choice    = if_else(p_employment == 1, weeks_pc, cf_weeks),
-        # Observed non-work has no caregiver earnings. Under the point-in-time
-        # rule this matters for caregivers not at work now who earned in the
-        # past 12 months; their annual earnings would otherwise be counted
-        # as income in the non-work choice.
-        earnings_choice = case_when(
-          p_employment == 1 & employment_choice == 'none' ~ 0,
-          p_employment == 1                               ~ earnings_pc,
-          TRUE                                            ~ hourly_earnings_pc * hours_choice * weeks_choice
-        )
-      ) %>%
-      mutate(
-        # Caregiver's wages, self-employment in each work choice, for the tax
-        # shells (build_tax_states()). Observed choice keeps reported split;
-        # others split earnings as observed, all wages if none reported
-        wage_share   = if_else(wages_pc + pmax(se_pc, 0) > 0, wages_pc / (wages_pc + pmax(se_pc, 0)), 1),
-        wages_choice = if_else(p_employment == 1 & employment_choice != 'none', wages_pc, wage_share * earnings_choice),
-        se_choice    = if_else(p_employment == 1 & employment_choice != 'none', se_pc, earnings_choice - wages_choice),
-        # Update hours/weeks/earnings for primary caregiver parent
-        hours1 = case_when(
-          is.na(hhm_id2)        ~ hours_choice,
-          primary_caregiver == 1 ~ hours_choice,
-          primary_caregiver == 2 ~ hours1
-        ),
-        hours2 = case_when(
-          is.na(hhm_id2)        ~ NA,
-          primary_caregiver == 1 ~ hours2,
-          primary_caregiver == 2 ~ hours_choice
-        ),
-        weeks1 = case_when(
-          is.na(hhm_id2)        ~ weeks_choice,
-          primary_caregiver == 1 ~ weeks_choice,
-          primary_caregiver == 2 ~ weeks1
-        ),
-        weeks2 = case_when(
-          is.na(hhm_id2)        ~ NA,
-          primary_caregiver == 1 ~ weeks2,
-          primary_caregiver == 2 ~ weeks_choice
-        ),
-        earnings1 = case_when(
-          is.na(baseline_earnings2) ~ earnings_choice,
-          primary_caregiver == 1    ~ earnings_choice,
-          primary_caregiver == 2    ~ baseline_earnings1
-        ),
-        earnings2 = case_when(
-          is.na(baseline_earnings2) ~ NA,
-          primary_caregiver == 1    ~ baseline_earnings2,
-          primary_caregiver == 2    ~ earnings_choice
-        )
+  # Extract primary caregiver attributes
+  caregiver_base <- parent_units %>%
+    mutate(
+      primary_caregiver = get_primary_caregiver(hhm_id2, male1, male2, hours1, hours2)
+    ) %>%
+    mutate(
+      hhm_id_pc          = if_else(primary_caregiver == 1, hhm_id1, hhm_id2),
+      per_weight_pc      = if_else(primary_caregiver == 1, per_weight1, per_weight2),
+      hours_pc           = if_else(primary_caregiver == 1, hours1, hours2),
+      weeks_pc           = if_else(primary_caregiver == 1, weeks1, weeks2),
+      earnings_pc        = if_else(primary_caregiver == 1, baseline_earnings1, baseline_earnings2),
+      hourly_earnings_pc = if_else(primary_caregiver == 1, hourly_earnings1, hourly_earnings2),
+      # Taxable-wage inputs (compute_box1_wages()): caregiver's gross wages,
+      # self-employment, tax-unit role, own return's health premium tier,
+      # and partner's role (partner wages/SE enter only when both share one return)
+      wages_pc                     = pmax(coalesce(if_else(primary_caregiver == 1, wages1, wages2), 0), 0),
+      se_pc                        = coalesce(if_else(primary_caregiver == 1, se_earnings1, se_earnings2), 0),
+      pc_is_primary_or_spouse      = if_else(primary_caregiver == 1, is_primary_or_spouse1, is_primary_or_spouse2),
+      premium_tier_pc              = if_else(primary_caregiver == 1, premium_tier1, premium_tier2),
+      same_tu                      = !is.na(tax_unit_id2) & tax_unit_id1 == tax_unit_id2,
+      partner_is_primary_or_spouse = coalesce(if_else(primary_caregiver == 1, is_primary_or_spouse2, is_primary_or_spouse1), 0L) == 1L,
+      tax_unit_id_pc               = if_else(primary_caregiver == 1 | is.na(tax_unit_id2) | same_tu, tax_unit_id1, tax_unit_id2)
+    ) %>%
+    mutate(
+      employment_choice_observed = case_when(
+        is.na(hours_pc) | hours_pc == 0 ~ 'none',
+        hours_pc < 35 ~ 'pt',
+        hours_pc >= 35 ~ 'ft',
+        TRUE ~ 'none'
+      ),
+      # Caregiver not at work now w/ past-year hours, weeks: own past
+      # hours, weeks fill work choice they match (pt < 35 h, else ft);
+      # other work choice keeps the regression fill. CPS ASEC linked-year
+      # test (acc1210, 2026-12-10): next-year earnings MAE $23.7k vs the
+      # then forest $31.7k, bias +$3.4k vs +$12.6k (forest w/ own-wage
+      # inputs, before 2026-12-19 fix; regression not tested here)
+      past_hours_pc = if_else(primary_caregiver == 1, past_hours1, past_hours2),
+      past_weeks_pc = if_else(primary_caregiver == 1, past_weeks1, past_weeks2),
+      own_past_cls  = case_when(
+        employment_choice_observed != 'none'                      ~ NA_character_,
+        coalesce(past_hours_pc, 0) <= 0 | coalesce(past_weeks_pc, 0) <= 0 ~ NA_character_,
+        past_hours_pc < 35                                        ~ 'pt',
+        TRUE                                                      ~ 'ft'
       )
+    )
+  cat('  Caregivers not at work now w/ own past hours, weeks for matching work choice:',
+      sum(!is.na(caregiver_base$own_past_cls)), 'units (pt',
+      sum(caregiver_base$own_past_cls %in% 'pt'), '| ft', sum(caregiver_base$own_past_cls %in% 'ft'), ')\n')
 
-    # Inversion calibration: care probabilities with the caregiver in each
-    # work state, as extra columns of the enrollment tables
-    if (inversion_calibration) {
-      cat('ECEC imputation (inversion calibration): predicting the chain at every work state...\n')
-      # Forest predictions draw a seed from R's random number stream; put the
-      # stream back afterwards so every later step is as without the switch
-      rng_state <- get0('.Random.seed', envir = .GlobalEnv)
-      by_state_inputs <- ecec_result$by_state_inputs
-      chain_units <- by_state_inputs$child_features %>%
-        transmute(hh_id, parent_unit_id, employment_observed = as.character(employment_choice_pc)) %>%
-        distinct()
-      state_earnings <- expanded_work_states %>%
-        transmute(hh_id, parent_unit_id, state = employment_choice, observed = p_employment == 1,
-                  earnings_observed = earnings_pc, earnings_state = earnings_choice)
-      # The imputation's work-status feature must be the observed state of
-      # the expansion, or the per-state columns would sit at the wrong state
-      state_check <- chain_units %>%
-        left_join(state_earnings %>% filter(observed) %>% select(hh_id, parent_unit_id, observed_1b = state),
-                  by = c('hh_id', 'parent_unit_id'))
-      n_state_diff <- sum(is.na(state_check$observed_1b) | state_check$observed_1b != state_check$employment_observed)
-      if (n_state_diff > 0) {
-        stop('Inversion calibration: for ', n_state_diff, ' parent units the care imputation\'s caregiver work ',
-             'status differs from the observed state of the work-state expansion. Check ',
-             'derive_employment_choice() against employment_choice_observed.')
-      }
-      state_pctiles <- ecec_state_income_pctiles(
-        state_earnings %>% semi_join(chain_units, by = c('hh_id', 'parent_unit_id')),
-        processed_acs_2019$households, by_state_inputs$income_pctiles
-      )
-      # The forest's rows are predicted on worker processes, one core each,
-      # from here to the end of this block (same values; predict_rfsrc_rows()).
-      # Not for the chain's own prediction above: an in-process forest
-      # prediction also advances R's random number stream, which later steps
-      # read, while this block puts the stream back whatever it does
-      old_rfsrc_workers <- options(ecec_rfsrc_workers = ecec_predict_threads())
-      # Children at their caregiver's observed state keep the chain's own
-      # marginals (same features, same prediction); the rest are predicted
-      by_state <- predict_ecec_chain_by_state(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
-                                              observed_marginals = by_state_inputs$observed_marginals)
-      attached <- attach_ecec_state_probabilities(
-        processed_acs_2019$enrollment, processed_acs_2019$enrollment_joint, by_state, chain_units
-      )
-      processed_acs_2019$enrollment <- attached$enrollment
-      processed_acs_2019$enrollment_joint <- attached$enrollment_joint
-      cat('  Largest difference from the chain\'s output at the observed work state (before the original ',
-          'value is stored): marginals ', signif(attached$max_diff[['marginal']], 3), ' | pair joints ',
-          signif(attached$max_diff[['joint']], 3), '\n', sep = '')
-      cat('  Rows outside the chain (caregiver units; same probabilities in every state): marginals',
-          attached$n_outside[['marginal']], '| pair joints', attached$n_outside[['joint']], '\n')
-      moved <- state_pctiles %>% filter(!observed)
-      cat('  Unobserved unit-states:', nrow(moved), '| income percentile moved in',
-          sum(moved$income_pctile != moved$income_pctile_observed), '| adjusted income <= 0 in',
-          sum(moved$income_adjusted <= 0), '(percentile 1) | observed household income <= 0 in',
-          sum(moved$income <= 0), '\n')
-      # What the income adjustment does to the unobserved states (marginals)
-      write_csv(
-        ecec_state_income_diagnostic(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
-                                     adjusted_marginals = by_state$marginal_matrices),
-        file.path(estimation_info$paths$output, 'models', paste0('ecec_state_income_adjustment_', acs_year, '.csv'))
-      )
-      options(old_rfsrc_workers)
-      stop_rfsrc_cluster()
-      rm(attached, by_state, by_state_inputs, state_pctiles, state_earnings, chain_units, state_check, moved)
-      ecec_result$by_state_inputs <- NULL
-      if (!is.null(rng_state)) assign('.Random.seed', rng_state, envir = .GlobalEnv)
-    }
+  # Mean hours, weeks by observed employment status -- used for 'none'
+  # counterfactual only; pt, ft counterfactuals take per-unit regression
+  # predictions (fill_cf_hours_weeks(), cf_* columns)
+  mean_hours_weeks <- caregiver_base %>%
+    filter(!(caregiver_unit %in% 1L)) %>%
+    group_by(employment_choice = employment_choice_observed) %>%
+    summarise(
+      mean_hours = weighted.mean(hours_pc, per_weight_pc, na.rm = TRUE),
+      mean_weeks = weighted.mean(weeks_pc, per_weight_pc, na.rm = TRUE),
+      .groups = 'drop'
+    ) %>%
+    complete(employment_choice = c('none', 'pt', 'ft'), fill = list(mean_hours = 0, mean_weeks = 0))
 
-    # Caregiver's earnings in each work state, input to the tax-shell build
-    # (src/tax_shells/). pt_101, ft_101: same state, caregiver wages 1% higher
-    # (2a wage, return-to-work elasticities)
-    tax_states <- build_tax_states(expanded_work_states, ref_wages, ref_se, acs_year)
+  # Per-unit hours, weeks under pt, ft -- weighted regressions
+  caregiver_base <- fill_cf_hours_weeks(
+    caregiver_base,
+    households = processed_acs_2019$households,
+    children   = processed_acs_2019$children
+  )
 
-    expanded_parent_units <- expanded_work_states %>%
-      select(
-        -hhm_id_pc, -per_weight_pc, -hours_pc, -weeks_pc, -earnings_pc,
-        -hourly_earnings_pc, -employment_choice_observed, -mean_hours, -mean_weeks,
-        -cf_hours, -cf_weeks, -cf_hours_pt, -cf_weeks_pt, -cf_hours_ft, -cf_weeks_ft,
-        -past_hours_pc, -past_weeks_pc, -own_past_cls,
-        -past_hours1, -past_weeks1, -past_hours2, -past_weeks2,
-        -hours_choice, -weeks_choice, -earnings_choice,
-        -wages_pc, -se_pc, -pc_is_primary_or_spouse, -premium_tier_pc,
-        -same_tu, -partner_is_primary_or_spouse, -same_return, -wages_partner, -se_partner, -tax_unit_id_pc,
-        -agi_wages, -acs_wages_box1, -n_returns, -wage_share, -wages_choice, -se_choice,
-        -wages1, -se_earnings1, -is_primary_or_spouse1, -premium_tier1,
-        -wages2, -se_earnings2, -is_primary_or_spouse2, -premium_tier2
-      ) %>%
-      relocate(employment_choice, .after = tax_unit_id2)
+  # John's reference-period scalars for ACS base year (1 if none)
+  ref_scalars <- ACS_REF_PERIOD_SCALAR[[as.character(acs_year)]]
+  ref_wages   <- if (is.null(ref_scalars)) 1 else ref_scalars[['wages']]
+  ref_se      <- if (is.null(ref_scalars)) 1 else ref_scalars[['self_employment']]
+  cat('  Reference-period scalars (work-choice earnings): wages', ref_wages, '| self-employment', ref_se, '\n')
+
+  # Create three records per parent unit (one observed + two counterfactuals)
+  expanded_work_states <- caregiver_base %>%
+    expand_grid(employment_choice = c('none', 'pt', 'ft')) %>%
+    left_join(mean_hours_weeks, by = 'employment_choice') %>%
+    left_join(
+      processed_acs_2019$tax_units %>%
+        select(hh_id, tax_unit_id_pc = tax_unit_id, agi_wages, acs_wages_box1, n_returns),
+      by = c('hh_id', 'tax_unit_id_pc')
+    ) %>%
+    # Every caregiver's unit carries crosswalk wage parts (crosswalk required,
+    # all persons matched, no NAs) -- missing one means a broken join, not a
+    # case to fill with gross change
+    { if (anyNA(.$agi_wages) || anyNA(.$acs_wages_box1) || anyNA(.$premium_tier_pc) || anyNA(.$n_returns))
+        stop(sum(is.na(.$agi_wages)), ' caregiver record(s) lack crosswalk wage parts (agi_wages, ',
+             'acs_wages_box1, premium_tier, n_returns) after the tax-unit join. Check that tax_unit_id_pc ',
+             'matches tax_units$tax_unit_id and that the crosswalk has no missing values.')
+      . } %>%
+    mutate(
+      # Partner co-files on the caregiver's return only when the unit has a
+      # single return (joint). Two-return couples keep separate returns, so
+      # the partner's return stays fixed across caregiver work choices.
+      same_return   = same_tu & n_returns == 1L & coalesce(pc_is_primary_or_spouse, 0L) == 1L & partner_is_primary_or_spouse,
+      wages_partner = if_else(same_return, pmax(coalesce(if_else(primary_caregiver == 1, wages2, wages1), 0), 0), 0),
+      se_partner    = if_else(same_return, coalesce(if_else(primary_caregiver == 1, se_earnings2, se_earnings1), 0), 0),
+      p_employment = as.integer(employment_choice == employment_choice_observed),
+
+      # Observed choice keeps own hours, weeks; pt, ft not made -> own past
+      # hours, weeks if choice matches them (own_past_cls), else unit's
+      # regression prediction; 'none' not made -> state mean (as before)
+      cf_hours        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_hours_pc,
+                                  employment_choice == 'pt' ~ cf_hours_pt,
+                                  employment_choice == 'ft' ~ cf_hours_ft,
+                                  TRUE                      ~ mean_hours),
+      cf_weeks        = case_when((employment_choice == own_past_cls) %in% TRUE ~ past_weeks_pc,
+                                  employment_choice == 'pt' ~ cf_weeks_pt,
+                                  employment_choice == 'ft' ~ cf_weeks_ft,
+                                  TRUE                      ~ mean_weeks),
+      hours_choice    = if_else(p_employment == 1, hours_pc, cf_hours),
+      weeks_choice    = if_else(p_employment == 1, weeks_pc, cf_weeks),
+      # Observed non-work has no caregiver earnings. Under the point-in-time
+      # rule this matters for caregivers not at work now who earned in the
+      # past 12 months; their annual earnings would otherwise be counted
+      # as income in the non-work choice.
+      earnings_choice = case_when(
+        p_employment == 1 & employment_choice == 'none' ~ 0,
+        p_employment == 1                               ~ earnings_pc,
+        TRUE                                            ~ hourly_earnings_pc * hours_choice * weeks_choice
+      )
+    ) %>%
+    mutate(
+      # Caregiver's wages, self-employment in each work choice, for the tax
+      # shells (build_tax_states()). Observed choice keeps reported split;
+      # others split earnings as observed, all wages if none reported
+      wage_share   = if_else(wages_pc + pmax(se_pc, 0) > 0, wages_pc / (wages_pc + pmax(se_pc, 0)), 1),
+      wages_choice = if_else(p_employment == 1 & employment_choice != 'none', wages_pc, wage_share * earnings_choice),
+      se_choice    = if_else(p_employment == 1 & employment_choice != 'none', se_pc, earnings_choice - wages_choice),
+      # Update hours/weeks/earnings for primary caregiver parent
+      hours1 = case_when(
+        is.na(hhm_id2)        ~ hours_choice,
+        primary_caregiver == 1 ~ hours_choice,
+        primary_caregiver == 2 ~ hours1
+      ),
+      hours2 = case_when(
+        is.na(hhm_id2)        ~ NA,
+        primary_caregiver == 1 ~ hours2,
+        primary_caregiver == 2 ~ hours_choice
+      ),
+      weeks1 = case_when(
+        is.na(hhm_id2)        ~ weeks_choice,
+        primary_caregiver == 1 ~ weeks_choice,
+        primary_caregiver == 2 ~ weeks1
+      ),
+      weeks2 = case_when(
+        is.na(hhm_id2)        ~ NA,
+        primary_caregiver == 1 ~ weeks2,
+        primary_caregiver == 2 ~ weeks_choice
+      ),
+      earnings1 = case_when(
+        is.na(baseline_earnings2) ~ earnings_choice,
+        primary_caregiver == 1    ~ earnings_choice,
+        primary_caregiver == 2    ~ baseline_earnings1
+      ),
+      earnings2 = case_when(
+        is.na(baseline_earnings2) ~ NA,
+        primary_caregiver == 1    ~ baseline_earnings2,
+        primary_caregiver == 2    ~ earnings_choice
+      )
+    )
+
+  # Inversion calibration: care probabilities with the caregiver in each
+  # work state, as extra columns of the enrollment tables
+  cat('ECEC imputation (inversion calibration): predicting the chain at every work state...\n')
+  # Forest predictions draw a seed from R's random number stream; put the
+  # stream back afterwards so every later step is as without the switch
+  rng_state <- get0('.Random.seed', envir = .GlobalEnv)
+  by_state_inputs <- ecec_result$by_state_inputs
+  chain_units <- by_state_inputs$child_features %>%
+    transmute(hh_id, parent_unit_id, employment_observed = as.character(employment_choice_pc)) %>%
+    distinct()
+  state_earnings <- expanded_work_states %>%
+    transmute(hh_id, parent_unit_id, state = employment_choice, observed = p_employment == 1,
+              earnings_observed = earnings_pc, earnings_state = earnings_choice)
+  # The imputation's work-status feature must be the observed state of
+  # the expansion, or the per-state columns would sit at the wrong state
+  state_check <- chain_units %>%
+    left_join(state_earnings %>% filter(observed) %>% select(hh_id, parent_unit_id, observed_1b = state),
+              by = c('hh_id', 'parent_unit_id'))
+  n_state_diff <- sum(is.na(state_check$observed_1b) | state_check$observed_1b != state_check$employment_observed)
+  if (n_state_diff > 0) {
+    stop('Inversion calibration: for ', n_state_diff, ' parent units the care imputation\'s caregiver work ',
+         'status differs from the observed state of the work-state expansion. Check ',
+         'derive_employment_choice() against employment_choice_observed.')
   }
+  state_pctiles <- ecec_state_income_pctiles(
+    state_earnings %>% semi_join(chain_units, by = c('hh_id', 'parent_unit_id')),
+    processed_acs_2019$households, by_state_inputs$income_pctiles
+  )
+  # The forest's rows are predicted on worker processes, one core each,
+  # from here to the end of this block (same values; predict_rfsrc_rows()).
+  # Not for the chain's own prediction above: an in-process forest
+  # prediction also advances R's random number stream, which later steps
+  # read, while this block puts the stream back whatever it does
+  old_rfsrc_workers <- options(ecec_rfsrc_workers = ecec_predict_threads())
+  # Children at their caregiver's observed state keep the chain's own
+  # marginals (same features, same prediction); the rest are predicted
+  by_state <- predict_ecec_chain_by_state(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
+                                          observed_marginals = by_state_inputs$observed_marginals)
+  attached <- attach_ecec_state_probabilities(
+    processed_acs_2019$enrollment, processed_acs_2019$enrollment_joint, by_state, chain_units
+  )
+  processed_acs_2019$enrollment <- attached$enrollment
+  processed_acs_2019$enrollment_joint <- attached$enrollment_joint
+  cat('  Largest difference from the chain\'s output at the observed work state (before the original ',
+      'value is stored): marginals ', signif(attached$max_diff[['marginal']], 3), ' | pair joints ',
+      signif(attached$max_diff[['joint']], 3), '\n', sep = '')
+  cat('  Rows outside the chain (caregiver units; same probabilities in every state): marginals',
+      attached$n_outside[['marginal']], '| pair joints', attached$n_outside[['joint']], '\n')
+  moved <- state_pctiles %>% filter(!observed)
+  cat('  Unobserved unit-states:', nrow(moved), '| income percentile moved in',
+      sum(moved$income_pctile != moved$income_pctile_observed), '| adjusted income <= 0 in',
+      sum(moved$income_adjusted <= 0), '(percentile 1) | observed household income <= 0 in',
+      sum(moved$income <= 0), '\n')
+  # What the income adjustment does to the unobserved states (marginals)
+  write_csv(
+    ecec_state_income_diagnostic(by_state_inputs$stages, by_state_inputs$child_features, state_pctiles,
+                                 adjusted_marginals = by_state$marginal_matrices),
+    file.path(estimation_info$paths$output, 'models', paste0('ecec_state_income_adjustment_', acs_year, '.csv'))
+  )
+  options(old_rfsrc_workers)
+  stop_rfsrc_cluster()
+  rm(attached, by_state, by_state_inputs, state_pctiles, state_earnings, chain_units, state_check, moved)
+  ecec_result$by_state_inputs <- NULL
+  if (!is.null(rng_state)) assign('.Random.seed', rng_state, envir = .GlobalEnv)
+
+  # Caregiver's earnings in each work state, input to the tax-shell build
+  # (src/tax_shells/). pt_101, ft_101: same state, caregiver wages 1% higher
+  # (2a wage, return-to-work elasticities)
+  tax_states <- build_tax_states(expanded_work_states, ref_wages, ref_se, acs_year)
+
+  expanded_parent_units <- expanded_work_states %>%
+    select(
+      -hhm_id_pc, -per_weight_pc, -hours_pc, -weeks_pc, -earnings_pc,
+      -hourly_earnings_pc, -employment_choice_observed, -mean_hours, -mean_weeks,
+      -cf_hours, -cf_weeks, -cf_hours_pt, -cf_weeks_pt, -cf_hours_ft, -cf_weeks_ft,
+      -past_hours_pc, -past_weeks_pc, -own_past_cls,
+      -past_hours1, -past_weeks1, -past_hours2, -past_weeks2,
+      -hours_choice, -weeks_choice, -earnings_choice,
+      -wages_pc, -se_pc, -pc_is_primary_or_spouse, -premium_tier_pc,
+      -same_tu, -partner_is_primary_or_spouse, -same_return, -wages_partner, -se_partner, -tax_unit_id_pc,
+      -agi_wages, -acs_wages_box1, -n_returns, -wage_share, -wages_choice, -se_choice,
+      -wages1, -se_earnings1, -is_primary_or_spouse1, -premium_tier1,
+      -wages2, -se_earnings2, -is_primary_or_spouse2, -premium_tier2
+    ) %>%
+    relocate(employment_choice, .after = tax_unit_id2)
 
   processed_acs_2019$parent_units <- {
     # Generate AGI data
@@ -1895,7 +1831,8 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
   # Observed employment choice. p_employment stays the observed-state
   # indicator (1 for the observed choice, 0 for the two counterfactual
   # records): the ACS employment-probability RF was removed (Nov 2026 change
-  # list item 6) and the calibration redesign that replaces it is pending.
+  # list item 6); employment probabilities come from the calibration's
+  # employment model (fit_inversion_employment.R).
   observed_emp_lookup <- processed_acs_2019$parent_units %>%
     filter(p_employment == 1) %>%
     select(hh_id, parent_unit_id, employment_observed = employment_choice)
@@ -2015,17 +1952,6 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
         spm_units <- spm_units %>%
           left_join(spm_caps, by = c('hh_id', 'spm_unit_id')) %>%
           mutate(min_adult_earnings = coalesce(min_adult_earnings, 0))
-
-        # Adjust weights if ACS sample was subsetted
-        if (calib_sample < 100) {
-          weight_factor <- 100 / calib_sample
-          spm_units <- spm_units %>%
-            mutate(
-              spm_weight = spm_weight * weight_factor,
-              n_members_weighted = n_members_weighted * weight_factor,
-              n_children_weighted = n_children_weighted * weight_factor
-            )
-        }
 
         cat('    SPM units processed:', nrow(spm_units), '\n')
         cat('    SPM parent records:', nrow(spm_parent_earnings), '\n')

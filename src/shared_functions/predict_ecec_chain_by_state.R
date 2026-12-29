@@ -1,7 +1,7 @@
 #------------------------------------------------------------------------------
 # predict_ecec_chain_by_state.R
 #
-# Inversion calibration (--calib-method inversion): the fitted ECEC
+# For the calibration (run_calibration_inversion()): the fitted ECEC
 # imputation chain predicted with the primary caregiver in each work state
 # (none / pt / ft). The per-family inversion needs P(care | work state) in
 # all three states; the chain's ordinary output gives it in the observed one.
@@ -26,7 +26,7 @@
 # move. At a family's observed state neither feature changes, so the result
 # is the chain's ordinary output.
 #
-# Called from: 1b (ECEC imputation, inversion calibration only)
+# Called from: 1b (ECEC imputation)
 #------------------------------------------------------------------------------
 
 
