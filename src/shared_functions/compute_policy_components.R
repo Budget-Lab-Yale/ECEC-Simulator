@@ -56,7 +56,8 @@ compute_policy_components <- function(parent_units_df, P, n_children, demand_par
     price_wedge.home = parent_units_df$price_wedge.home,
     agi_matrix = fixed$agi_matrix,
     magi_matrix = fixed$magi_matrix,
-    other_paid_cost = fixed$other_paid_cost
+    other_paid_cost = fixed$other_paid_cost,
+    wedge_by_hours = get_hours_wedges(parent_units_df)
   )
 
   # Pre-care taxes (cdctc = 0) by work state for demand policies that accept taxes_matrix
@@ -296,7 +297,8 @@ prepare_policy_fixed_cache <- function(parent_units_df, n_children, demand_param
       n_children             = n_children,
       price_wedge.other_paid = parent_units_df$price_wedge.other_paid,
       other_paid_base_price  = demand_params$other_paid_base_price,
-      cpi_growth_factor      = cpi_growth_factor
+      cpi_growth_factor      = cpi_growth_factor,
+      wedge_by_hours         = get_hours_wedges(parent_units_df, 'other_paid')
     ),
     pre_care              = pre_care,
     tax_slots             = prepare_tax_slots(parent_units_df, catalog, n_children, pre_care),

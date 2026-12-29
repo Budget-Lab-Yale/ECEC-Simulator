@@ -754,7 +754,8 @@ build_employment_matrix <- function(parent_units_df, employment_choices, col_pre
 
 
 compute_other_paid_cost <- function(catalog, n_children, price_wedge.other_paid,
-                                    other_paid_base_price, cpi_growth_factor) {
+                                    other_paid_base_price, cpi_growth_factor,
+                                    wedge_by_hours = NULL) {
 
   #----------------------------------------------------------------------------
   # Cost of Other Paid care (not a market sector: its price is the
@@ -769,6 +770,9 @@ compute_other_paid_cost <- function(catalog, n_children, price_wedge.other_paid,
   #   - price_wedge.other_paid (num vec): Price wedge for Other Paid care
   #   - other_paid_base_price (dbl): Base price for Other Paid sector (or NULL)
   #   - cpi_growth_factor (dbl): CPI growth factor for Other Paid price scaling
+  #   - wedge_by_hours (list or NULL): pt and ft, Other Paid wedges for
+  #       part-time and full-time care (--wedge-by-hours); NULL = the one
+  #       wedge above at any hours
   #
   # Returns: (list) child1, child2 -- each NULL or list(cols, cost), cost an
   #   n_units x length(cols) matrix; an empty list when there is no Other
@@ -791,10 +795,18 @@ compute_other_paid_cost <- function(catalog, n_children, price_wedge.other_paid,
     hours     <- unname(HOURS_ANNUAL[catalog[[paste0('child', k, '_hours_choice')]]])
     op_cols   <- which(is.na(sector) & ecec_type == 'Other Paid' & hours > 0)
     if (length(op_cols) > 0) {
-      other_paid_cost[[paste0('child', k)]] <- list(
-        cols = op_cols,
-        cost = tcrossprod(price_wedge.other_paid, hours[op_cols] * other_paid_price)
-      )
+      cost <- tcrossprod(price_wedge.other_paid, hours[op_cols] * other_paid_price)
+      if (!is.null(wedge_by_hours)) {
+        # Each child's wedge is the one for the hours of that child's care
+        hours_choice <- catalog[[paste0('child', k, '_hours_choice')]][op_cols]
+        for (h in c('pt', 'ft')) {
+          sel <- which(hours_choice == h)
+          if (length(sel) > 0) {
+            cost[, sel] <- tcrossprod(wedge_by_hours[[h]], hours[op_cols[sel]] * other_paid_price)
+          }
+        }
+      }
+      other_paid_cost[[paste0('child', k)]] <- list(cols = op_cols, cost = cost)
     }
   }
   other_paid_cost
@@ -808,7 +820,8 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
                                    price_wedge.home,
                                    agi_matrix,
                                    magi_matrix,
-                                   other_paid_cost) {
+                                   other_paid_cost,
+                                   wedge_by_hours = NULL) {
 
   #----------------------------------------------------------------------------
   # Computes base matrices (agi, magi, gross_ecec_cost, per-child costs) from
@@ -827,6 +840,10 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
   #   - agi_matrix (matrix): build_employment_matrix() of 'agi' for these rows
   #   - magi_matrix (matrix): Same for 'magi'
   #   - other_paid_cost (list): compute_other_paid_cost() for these rows
+  #   - wedge_by_hours (list or NULL): get_hours_wedges(); pt and ft, each a
+  #       list of wedge vectors center_low, center_high, home for part-time
+  #       and full-time care (--wedge-by-hours). NULL = the three wedges
+  #       above at any hours
   #
   # Returns: (list) agi_matrix, magi_matrix, gross_ecec_cost_matrix,
   #   child1_cost_matrix, child2_cost_matrix
@@ -860,12 +877,38 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
     `4` = price_wedge.home
   )
 
+  # Hours-specific wedges (--wedge-by-hours): each child's wedge is the one
+  # for the hours of that child's care
+  wedge_by_sector_hours <- NULL
+  if (!is.null(wedge_by_hours)) {
+    wedge_by_sector_hours <- lapply(c(pt = 'pt', ft = 'ft'), function(h) {
+      list(`1` = rep(1, n_units), `2` = wedge_by_hours[[h]]$center_low,
+           `3` = wedge_by_hours[[h]]$center_high, `4` = wedge_by_hours[[h]]$home)
+    })
+  }
+  fill_hours_cost <- function(cost_matrix, sector, hours, hours_choice) {
+    for (sector_id in 1:4) {
+      if (P[sector_id] == 0) next
+      for (h in c('pt', 'ft')) {
+        cols <- which(sector == sector_id & hours > 0 & hours_choice == h)
+        if (length(cols) == 0) next
+        wedge <- wedge_by_sector_hours[[h]][[as.character(sector_id)]]
+        cost_matrix[, cols] <- tcrossprod(wedge, hours[cols] * P[sector_id])
+      }
+    }
+    cost_matrix
+  }
+
   for (sector_id in 1:4) {
     if (P[sector_id] == 0) next
     cols <- which(child1_sector == sector_id & child1_hours > 0)
     if (length(cols) == 0) next
     wedge <- wedge_by_sector[[as.character(sector_id)]]
     child1_cost_matrix[, cols] <- tcrossprod(wedge, child1_hours[cols] * P[sector_id])
+  }
+  if (!is.null(wedge_by_hours)) {
+    child1_cost_matrix <- fill_hours_cost(child1_cost_matrix, child1_sector, child1_hours,
+                                          catalog$child1_hours_choice)
   }
 
   if (n_children == 2) {
@@ -878,6 +921,10 @@ compute_base_matrices <- function(parent_units_df, catalog, P, n_children,
       if (length(cols) == 0) next
       wedge <- wedge_by_sector[[as.character(sector_id)]]
       child2_cost_matrix[, cols] <- tcrossprod(wedge, child2_hours[cols] * P[sector_id])
+    }
+    if (!is.null(wedge_by_hours)) {
+      child2_cost_matrix <- fill_hours_cost(child2_cost_matrix, child2_sector, child2_hours,
+                                            catalog$child2_hours_choice)
     }
   }
 
