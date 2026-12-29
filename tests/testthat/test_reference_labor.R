@@ -96,7 +96,9 @@ test_that('the simulation refuses a calibration without the reference labor quan
 
 
 test_that('the code paths are wired: demand-only before any output, simulation reads the file, calibration copies carry it', {
-  scenario <- paste(deparse(run_scenario), collapse = '\n')
+  # deparse() wraps long calls: compare with whitespace collapsed
+  flat <- function(fn) gsub('\\s+', ' ', paste(deparse(fn), collapse = ' '))
+  scenario <- flat(run_scenario)
   at_demand <- regexpr('if (demand_only)', scenario, fixed = TRUE)
   expect_gt(at_demand, 0)
   # Returned before the scenario's supply file is written and before any solve
@@ -104,11 +106,11 @@ test_that('the code paths are wired: demand-only before any output, simulation r
   expect_lt(at_demand, regexpr('solve_prices_newton', scenario, fixed = TRUE))
   expect_match(scenario, 'colSums(supply_params$L_req * demand$Qd)', fixed = TRUE)
 
-  init <- paste(deparse(initialize_simulation), collapse = '\n')
+  init <- flat(initialize_simulation)
   expect_match(init, 'read_reference_labor(', fixed = TRUE)
   expect_match(init, 'L = L_reference', fixed = TRUE)
 
-  ref <- paste(deparse(compute_reference_labor), collapse = '\n')
+  ref <- flat(compute_reference_labor)
   expect_match(ref, 'initialize_simulation(for_reference_labor = TRUE)', fixed = TRUE)
   expect_match(ref, 'year = acs_base_year', fixed = TRUE)
   expect_match(ref, 'demand_only = TRUE', fixed = TRUE)
