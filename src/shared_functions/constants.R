@@ -168,6 +168,33 @@ PRICE_WEDGE_SPECS <- list(
 # Income-tercile breaks for 'income3' wedge models (percentiles 1-100)
 PRICE_WEDGE_INCOME_BREAKS <- c(0, 33, 66, 100)
 
+# Price wedges by hours of care (--wedge-by-hours scaled | separate; default
+# off). A survey arrangement under WEDGE_HOURS_CUT hours a week is part-time,
+# one at or above it full-time. 'separate' fits a type's wedge model on each
+# hours group only when the group has at least WEDGE_BY_HOURS_MIN_N
+# arrangements and an effective sample size (sum(w)^2 / sum(w^2)) of at least
+# WEDGE_BY_HOURS_MIN_ESS; a thinner group uses the 'scaled' wedge
+WEDGE_HOURS_CUT        <- 20
+WEDGE_BY_HOURS_MIN_N   <- 100
+WEDGE_BY_HOURS_MIN_ESS <- 50
+
+# Price-wedge columns (price_wedge.<type>) and the model behind each
+PRICE_WEDGE_TYPES <- c(
+  center_low  = 'center_low_price',
+  center_high = 'center_high_price',
+  home        = 'home_price',
+  other_paid  = 'other_paid_price'
+)
+
+# Lowest and highest wedge a family can be given, by type (Home-Based allows
+# exactly 0: unpaid users)
+PRICE_WEDGE_BOUNDS <- list(
+  center_low  = c(0.1, 5.0),
+  center_high = c(0.1, 5.0),
+  home        = c(0.0, 5.0),
+  other_paid  = c(0.1, 5.0)
+)
+
 
 
 #------------------------------------------------------------------------------

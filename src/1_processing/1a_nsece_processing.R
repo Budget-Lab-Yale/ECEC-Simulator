@@ -2289,7 +2289,7 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           child_age = age
         )
 
-      make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE) {
+      make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE, keep_hours = FALSE) {
 
         #--------------------------------------------------------------------------
         # Creates price wedge dataset for a care type.
@@ -2299,9 +2299,12 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
         #   - base_price (dbl): Base supply price for the care type
         #   - allow_zero (logical): keep providers w/ zero net hourly cost
         #     (Home-Based: unpaid users enter w/ wedge of exactly 0)
+        #   - keep_hours (logical): also return the arrangement's weekly hours
+        #     (the hours the household price divides by), for the
+        #     hours-specific wedges
         #
         # Returns: (df) Price wedge data with income_pctile, region, n_parents,
-        #   child_age, price_wedge, weight
+        #   child_age, price_wedge, weight (and hours if keep_hours)
         #--------------------------------------------------------------------------
 
         provider_base %>%
@@ -2311,7 +2314,8 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
             if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0
           ) %>%
           mutate(price_wedge = net_hourly_cost / base_price) %>%
-          select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
+          select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight,
+                 any_of(if (keep_hours) 'hours' else character(0)))
       }
 
       # Other Paid has no supply sector; use weighted mean OOP as base price
@@ -2326,6 +2330,15 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       cat('  Home-Based wedge rows:', nrow(home_price), '| wedge 0 (unpaid), child-weighted share',
           round(weighted.mean(home_price$price_wedge == 0, home_price$weight), 3), '\n')
       other_paid_price  <- make_price_wedge_df('Other Paid', other_paid_base_price)
+
+      # Same arrangements with their weekly hours, for the hours-specific
+      # wedges below (kept apart: qrf_data is saved as the training-data file)
+      qrf_data_hours <- list(
+        center_low_price  = make_price_wedge_df('Low-Priced Center-Based', supply_price_center_low, keep_hours = TRUE),
+        center_high_price = make_price_wedge_df('High-Priced Center-Based', supply_price_center_high, keep_hours = TRUE),
+        home_price        = make_price_wedge_df('Home-Based', supply_price_home, allow_zero = TRUE, keep_hours = TRUE),
+        other_paid_price  = make_price_wedge_df('Other Paid', other_paid_base_price, keep_hours = TRUE)
+      )
 
       list(
         center_low_price         = center_low_price,
@@ -2491,6 +2504,54 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
     # Wedge training rows (with hh_id), for out-of-sample checks of the forests
     training_path <- sub('\\.rds$', '_training_data.rds', cache_path)
     saveRDS(qrf_data, training_path)
+
+    # Hours-specific wedges (--wedge-by-hours scaled | separate): by care
+    # type, the factors that turn a pooled wedge into a part-time (under
+    # WEDGE_HOURS_CUT weekly hours) and a full-time wedge, and the type's
+    # wedge model fit on each hours group alone. Same arrangements and
+    # weights as the pooled models (those train_price_wedge_model() keeps).
+    # Written to its own interface file after everything else, with the
+    # random-number state put back, so the files above do not depend on it
+    rng_state <- get0('.Random.seed', envir = globalenv(), ifnotfound = NULL)
+    cat('Price wedges by hours of care (part-time = under ', WEDGE_HOURS_CUT, ' hours a week):\n', sep = '')
+    wedge_by_hours <- list(hours_cut = WEDGE_HOURS_CUT)
+    for (key in PRICE_WEDGE_TYPES) {
+      d <- qrf_data_hours[[key]] %>%
+        filter(!is.na(income_pctile), !is.na(region), !is.na(n_parents), !is.na(child_age), !is.na(price_wedge))
+      st <- summarise_wedge_by_hours(d)
+      cat(sprintf('  %-17s pooled mean %.3f | part-time: %d arrangements, effective %.0f, weight share %.3f, mean %.3f, factor %.3f | full-time: %d, effective %.0f, mean %.3f, factor %.3f\n',
+                  key, st$mean, st$n_pt, st$ess_pt, st$weight_share_pt, st$mean_pt, st$factor_pt,
+                  st$n_ft, st$ess_ft, st$mean_ft, st$factor_ft))
+      models <- list(pt = NULL, ft = NULL)
+      for (h in c('pt', 'ft')) {
+        dh <- if (h == 'pt') filter(d, hours < WEDGE_HOURS_CUT) else filter(d, hours >= WEDGE_HOURS_CUT)
+        # Region levels of the pooled data, so predictions line up
+        if (nrow(dh) >= 20) {
+          models[[h]] <- train_price_wedge_model(dh, 'price_wedge', paste0(key, ' (', h, ')'), PRICE_WEDGE_SPECS[[key]])
+          if (PRICE_WEDGE_SPECS[[key]]$type == 'income3') {
+            cell <- as.integer(cut(dh$income_pctile, PRICE_WEDGE_INCOME_BREAKS, include.lowest = TRUE))
+            models[[h]]$cell_n <- tabulate(cell, length(PRICE_WEDGE_INCOME_BREAKS) - 1)
+          }
+        } else {
+          cat('    ', key, ' (', h, '): under 20 arrangements, no separate model\n', sep = '')
+        }
+      }
+      wedge_by_hours[[key]] <- list(stats = st, models = models)
+    }
+    by_hours_path <- get_wedge_by_hours_interface_path(tc_output_root, nsece_year)
+    saveRDS(wedge_by_hours, by_hours_path)
+    write_csv(
+      map_dfr(unname(PRICE_WEDGE_TYPES), function(key) {
+        as_tibble(wedge_by_hours[[key]]$stats) %>% mutate(model = key, .before = 1)
+      }),
+      file.path(models_dir, 'price_wedge_by_hours.csv')
+    )
+    cat('Hours-specific price wedges written to the interface:', by_hours_path, '\n')
+    if (is.null(rng_state)) {
+      if (exists('.Random.seed', envir = globalenv())) rm('.Random.seed', envir = globalenv())
+    } else {
+      assign('.Random.seed', rng_state, envir = globalenv())
+    }
   }
 
   cat('NSECE estimation data preparation complete!\n')
