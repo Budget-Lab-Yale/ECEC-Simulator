@@ -263,7 +263,7 @@ variant <- sub('.*_', '', stage)
 if (!grepl('^(targets|inv|all)_(A|B)$|^(inv|lambda)_G$|^lambda_(A|B)$', stage)) {
   stop('Unknown stage ', stage, '. See the file header for the stages.')
 }
-targets <- build_redesign_targets()
+targets <- build_calibration_targets()
 cat('Stage', stage, '| targets', paste(names(targets), targets, collapse = ', '), '\n')
 data <- readRDS(args[3])
 if (variant == 'B') data <- add_income(data)

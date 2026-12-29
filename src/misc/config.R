@@ -754,7 +754,7 @@ save_run_metadata <- function() {
   # carries that calibration's summary instead
   calibrates <- is.null(interfaces$calibration) && !acs_only_run
   calibration_options <- if (calibrates || is.null(interfaces$acs)) {
-    targets <- build_redesign_targets(
+    targets <- build_calibration_targets(
       care_target  = global('calib_care_target'),
       care_measure = global('calib_care_measure', 'participation'),
       emp_target   = global('calib_emp_target'),

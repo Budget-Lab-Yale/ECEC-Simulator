@@ -287,7 +287,7 @@ summarize_model <- function(fit, data, targets, label) {
 #--- Run one stage
 args <- commandArgs(trailingOnly = TRUE)
 stage <- args[1]; out_dir <- args[2]
-targets <- build_redesign_targets()
+targets <- build_calibration_targets()
 cat('Stage', stage, '| targets', paste(names(targets), targets, collapse = ', '), '\n')
 data <- readRDS(args[3])
 data <- add_cells(data, args[4])

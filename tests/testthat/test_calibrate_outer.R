@@ -42,7 +42,7 @@ test_that('hours option of target (a) and fixed lambda', {
   el <- calib_elasticities(fit, data, margins = fit$margins)
   expect_lt(el$center_hours, 0)
 
-  tg <- build_redesign_targets(care_target = el$center_hours * 1.2, care_measure = 'hours',
+  tg <- build_calibration_targets(care_target = el$center_hours * 1.2, care_measure = 'hours',
                                emp_target = el$employment_cost, hours_target = el$hours_income)
   expect_equal(names(tg), c('center_hours', 'employment_cost', 'hours_income'))
   out <- calibrate_outer(data, tg, c(beta = sim$beta, rho = sim$rho, lambda = 0.9),
@@ -54,11 +54,11 @@ test_that('hours option of target (a) and fixed lambda', {
 
 
 test_that('redesign targets: defaults and validation', {
-  tg <- build_redesign_targets()
+  tg <- build_calibration_targets()
   expect_equal(unname(tg), c(DEFAULT_CARE_ELASTICITY_TARGET, DEFAULT_CARE_COST_ELASTICITY_TARGET,
                              DEFAULT_INCOME_ELASTICITY_TARGET))
-  expect_error(build_redesign_targets(care_measure = 'slots'), 'participation or hours')
-  expect_error(build_redesign_targets(emp_target = 0), 'nonzero')
+  expect_error(build_calibration_targets(care_measure = 'slots'), 'participation or hours')
+  expect_error(build_calibration_targets(emp_target = 0), 'nonzero')
 })
 
 
@@ -68,7 +68,7 @@ test_that('outer loop stops early on tolerance and on stall', {
   data <- add_outer_extras(sim$data)
   ctl <- list(max_rounds = 10, care_subsample = 1, care_colsample = 1, emp_max_rounds = 30,
               emp_early_stopping = 10, verbose = FALSE)
-  tg <- build_redesign_targets()
+  tg <- build_calibration_targets()
   st <- c(beta = sim$beta, rho = sim$rho, lambda = sim$lambda)
   # Any error is below this tolerance: stops after the first evaluation
   out_tol <- calibrate_outer(data, tg, st, control = ctl, max_evals = 20, stop_tol = 1e9)
