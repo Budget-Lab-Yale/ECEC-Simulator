@@ -145,8 +145,8 @@ Policies are pluggable R functions. See existing files for full signatures:
 
 ## Testing
 
-- Unit tests (testthat) cover the care-choice imputation chain, the Home-Based merge and the calibration redesign: `Rscript tests/run_tests.R` (run through `srun` or `sbatch`, not on a login node). `tests/analyze_ecec_imputation_cv.R` is the imputation model-selection harness, not a unit test.
-- `tests/` holds synthetic R tests (no real data needed): `tests/sampled_tax_shells.R` (since 8db1caa; checks that a sampled ACS run reuses the full run's tax states), `tests/two_return_box1.R` (checks per-return `premium_tier`, `n_returns`, and independent-return Box 1 wages for two-return couples), and `tests/labor_cost_multipliers.R` (checks `LABOR_COST_MULTIPLIERS` parity with `src/misc/make_labor_cost_multipliers.R`, center public/private and home-based blending, and `get_labor_cost_matrix()`). Run them locally with `Rscript tests/<file>.R` from the project root.
+- Unit tests (testthat) cover the care-choice imputation chain, the Home-Based merge, the inversion calibration, the price wedges by hours, the reference labor quantity, the run metadata and the SLURM array handoff: `Rscript tests/run_tests.R` (run through `srun` or `sbatch`, not on a login node). `tests/analyze_ecec_imputation_cv.R` is the imputation model-selection harness, not a unit test.
+- `tests/` holds synthetic R tests (no real data needed): `tests/two_return_box1.R` (checks per-return `premium_tier`, `n_returns`, and independent-return Box 1 wages for two-return couples), and `tests/labor_cost_multipliers.R` (checks `LABOR_COST_MULTIPLIERS` parity with `src/misc/make_labor_cost_multipliers.R`, center public/private and home-based blending, and `get_labor_cost_matrix()`). Run them locally with `Rscript tests/<file>.R` from the project root.
 - Check a code change with the 1% test below. Production is the 2024 survey; 2019 is for comparison. Run it on Bouchet through `slurm/launch_array.sh` for both survey years (`--nsece-year 2019` and `--nsece-year 2024`).
 - After the run, check the logs for errors, solver convergence, the tax-input check, and the tax-shell check.
 - A change to the tax-shell build or to the credit functions (`calc_ctc.R`, `calc_eitc.R`, `calc_cdctc.R`, `stack_credits.R`) also needs the parity checks in `src/tax_shells/README.md`.
@@ -172,12 +172,16 @@ When doing a quick smoke test to verify code changes, simulate a 1% sample on a 
 Rscript src/main.R -r policy_bc_smoke -C <calibration run id> --sim-sample 1
 # After a change to 2a or to taxes: reuse a finished ACS interface and calibrate again (100% calibration, about 20 minutes)
 Rscript src/main.R -r policy_bc_smoke -A <ACS interface run id> --sim-sample 1
-# After a change to 1a or 1b: processing only, on 8 CPUs (about 10 minutes), then compare its tables with the previous interface
+# After a change to 1a or 1b: processing only (about 12 minutes on 8 CPUs), then compare its tables with the previous interface
 Rscript src/main.R -r policy_bc_smoke --acs-only
 ```
 The first command runs the full policy_bc_smoke runscript with 1% of the ACS sample for fast verification. The run ids must be folders under the output root (`--output-root`, or the default in `config/default_paths.yaml`).
 
-Sub-sampled processing and calibration (`-a` below 100) do not work with the default calibration method: the inversion calibration needs the full ACS sample, and a run with `-a 1` stops at the start of 1b with a message. `-a 1` still works with the older method, `--calib-method redesign`, as long as that method is kept. Processing must run on 8 CPUs for the tax-state table to match the tax shells exactly (README, "Reproducibility of processing"). A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
+Things to know for these tests:
+- Processing and calibration always use the full ACS sample (`-a` below 100 was removed with the older calibration method; the run stops with a message). Only the simulation is sub-sampled, with `--sim-sample`.
+- A calibration can be simulated only by code that has the same rule for the reference labor quantity `L_0` and the same `--wedge-by-hours` setting. Calibrations made before Dec 29, 2026 have no `estimation/reference_labor_<year>.yaml` and stop with a message: calibrate again with `-A <ACS interface run id>`.
+- The baseline of a full-sample run for the data year itself (runscript years `2024:2024`) must solve at survey wages and base prices (`L / L_0` = 1 in `solver_results_2024.txt`). A sub-sample does so only up to sampling error, because `L_0` is computed on the full sample.
+- Processing gives the same tax-state table on any number of CPUs (its regressions run on one linear-algebra thread); 8 CPUs is only faster. A change to 1b that changes `acs_tax_states_<year>.csv` needs a new tax-shell build (`src/tax_shells/README.md`). The same holds for a new income run or calculator version.
 
 ### Debugging Equilibrium Issues
 - Check `models/equilibrium/` output for solver diagnostics

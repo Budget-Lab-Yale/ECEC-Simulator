@@ -103,6 +103,12 @@ if (!requireNamespace('matrixStats', quietly = TRUE)) {
   stop('Package matrixStats is not installed. Install it with install.packages(\'matrixStats\') and rerun.')
 }
 
+# One linear-algebra thread for the regressions of processing
+# (with_one_blas_thread()); checked here so a run does not stop midway
+if (!requireNamespace('RhpcBLASctl', quietly = TRUE)) {
+  stop('Package RhpcBLASctl is not installed. Install it with install.packages(\'RhpcBLASctl\') and rerun.')
+}
+
 # Parse command line arguments and source all functions
 source('./src/misc/config.R')
 walk(

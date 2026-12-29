@@ -45,7 +45,7 @@ RUN_STATUS_NOT_STARTED <- 'not started'
 # recorded fields do not change (the calibration's compiled kernels, removed
 # Dec 29, 2026, used it)
 RUN_METADATA_PACKAGES <- c('data.table', 'dplyr', 'xgboost', 'ranger', 'randomForestSRC',
-                           'glmnet', 'sampleSelection', 'yaml', 'matrixStats', 'Rcpp', 'arrow')
+                           'glmnet', 'sampleSelection', 'yaml', 'matrixStats', 'Rcpp', 'arrow', 'RhpcBLASctl')
 
 # What this R session knows about its own run (file location, counters).
 # Kept when the file is sourced again

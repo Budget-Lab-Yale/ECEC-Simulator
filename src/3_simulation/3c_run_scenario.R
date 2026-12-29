@@ -358,7 +358,7 @@ match_alpha_to_parent_units <- function(parent_units_df, type_params) {
     ), 'Check that calibration data covers all simulation households.')
   }
 
-  # Nested logit (redesigned calibration): per-row care preferences, employment
+  # Nested logit (inversion calibration): per-row care preferences, employment
   # preferences and family structure, in parent_units_df row order
   if (!is.null(type_params$nested)) {
     nd <- type_params$nested
@@ -476,7 +476,7 @@ nested_budget_term <- function(pc, n_children, alpha_full) {
   # each pair row and nest, the expected out-of-pocket cost of the family's
   # other under-5 children, with their care distributions within each nest
   # held at the calibrated ones (p_care_ref) and their costs at the current
-  # prices (calibration redesign memo 2.5; deterministic, no fixed point).
+  # prices (docs/calibration_memo.md, 2.5; deterministic, no fixed point).
   #
   # Same arithmetic, in the same order, as expected_child_oop() followed by
   # budget_term_B() on these rows (a unit test holds the two identical), but

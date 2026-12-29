@@ -223,15 +223,18 @@ run_acs_processing <- function(nsece_year = DEFAULT_NSECE_YEAR) {
       works ~ poly(age, 2) + male + hispanic + as.factor(race) + as.factor(educ) + n_kids_0to2 + n_kids_3to5 + n_kids_6to12
     }
 
-    model <- selection(
-      selection = selection_formula,
-      outcome   = log_hourly_earnings ~ poly(age, 2) + male + hispanic + as.factor(race) + as.factor(educ),
-      data      = if (is.null(fit_rows)) model_data else model_data[fit_rows, ],
-      weights   = if (is.null(fit_rows)) model_data$per_weight else model_data$per_weight[fit_rows],
-      method    = 'ml'
-    )
-
-    predictions <- predict(model, newdata = model_data, type = 'unconditional')
+    # One linear-algebra thread, as for the hours-and-weeks regressions: the
+    # fit and its predictions then do not depend on the CPU count of the job
+    with_one_blas_thread({
+      model <- selection(
+        selection = selection_formula,
+        outcome   = log_hourly_earnings ~ poly(age, 2) + male + hispanic + as.factor(race) + as.factor(educ),
+        data      = if (is.null(fit_rows)) model_data else model_data[fit_rows, ],
+        weights   = if (is.null(fit_rows)) model_data$per_weight else model_data$per_weight[fit_rows],
+        method    = 'ml'
+      )
+      predictions <- predict(model, newdata = model_data, type = 'unconditional')
+    })
     sigma <- model$estimate['sigma']
     predictions_with_variance <- predictions + rnorm(length(predictions), mean = 0, sd = sigma)
 

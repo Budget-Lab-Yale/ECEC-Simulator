@@ -3272,10 +3272,14 @@ fill_reg_predict <- function(x_train, y_train, w_train, x_new) {
   keep    <- vapply(x_train, function(v) length(unique(v)) > 1, logical(1))
   x_train <- x_train[, keep, drop = FALSE]
   x_new   <- x_new[, names(x_train), drop = FALSE]
-  fit     <- lm(y ~ ., data = cbind(y = y_train, x_train), weights = w_train)
-  b       <- coef(fit)
-  b[is.na(b)] <- 0
-  as.numeric(cbind(1, as.matrix(x_new)) %*% b)
+  # One linear-algebra thread: on several, the last digits of the fit depend
+  # on the CPU count of the job (and with them the tax-state table)
+  with_one_blas_thread({
+    fit <- lm(y ~ ., data = cbind(y = y_train, x_train), weights = w_train)
+    b   <- coef(fit)
+    b[is.na(b)] <- 0
+    as.numeric(cbind(1, as.matrix(x_new)) %*% b)
+  })
 }
 
 
