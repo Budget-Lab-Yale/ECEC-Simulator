@@ -332,7 +332,7 @@ See existing policy files for function signatures and examples.
 
 ## Runscripts
 
-Scenarios are defined in CSV files under `config/runscripts/`. The score runscript is `report_runs.csv` (six scenarios, 2026 to 2055); `report_runs_2035.csv` is the same set cut to 2026 to 2035 for quick ten-year comparisons. Example from `smooth_match_ref.csv`:
+Scenarios are defined in CSV files under `config/runscripts/`. The score runscript is `report_runs.csv` (six scenarios, 2026 to 2055); `report_runs_2035.csv` is the same set cut to 2026 to 2035 for quick ten-year comparisons. `report_runs_free85.csv` is the score runscript with the universal and income-limited subsidies' free-care threshold raised from 75% to 85% of median income (`universal_free85.R`, `means_tested_free85.R`; all other tiers unchanged). Example from `smooth_match_ref.csv`:
 
 ```csv
 id,policy_demand,policy_supply,policy_cdctc,policy_tax,employer_subsidy,wage_floor,years,phase_in_years
