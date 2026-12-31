@@ -48,11 +48,15 @@ do_tax_policy <- function(parent_units_df, n_children, year) {
     age_col <- paste0('child_age.', cidx)
     if (!age_col %in% names(parent_units_df)) next
     child_age <- parent_units_df[[age_col]]
-    slot_credit <- slot_credit + dplyr::case_when(
+    this_slot <- dplyr::case_when(
       is.na(child_age)  ~ 0,
       child_age <= 2    ~ credit_age_0_2,
       TRUE              ~ credit_age_3_4
     )
+    slot_credit <- slot_credit + this_slot
+    # Declare the credit by child (see child_ubi_1k.R): the budget totals
+    # count it with each child's own weight
+    parent_units_df[[paste0('policy_child_credit.', cidx)]] <- this_slot
   }
 
   # Pseudofamily scaling: preserves aggregate per-child credits for 3+ child

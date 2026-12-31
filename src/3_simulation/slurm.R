@@ -16,6 +16,13 @@
 #   slurm_run_year()          → load context, run one year, save result to disk
 #   slurm_finalize()          → load all year results, combine, write output
 #
+# Handoff between the three jobs (files in the scratch directory):
+#   build_slurm_parallel_ctx(), build_slurm_run_config(), write_slurm_handoff()
+#                             → setup writes parallel_ctx.rds and run_config.rds
+#   read_slurm_handoff()      → year and finalize jobs read them back
+#   get_slurm_year_result_path(), list_slurm_year_results()
+#                             → year results, written by year jobs, found by finalize
+#
 # Core worker functions (reused by SLURM and sequential paths):
 #   run_year_standalone()     → processes one year, returns results (no mutation)
 #   run_counterfactual_standalone() → processes one counterfactual, returns results
@@ -46,6 +53,168 @@ restore_globals_from_config <- function(run_config) {
   # default to the 2019 calibration)
   assign('acs_base_year', run_config$acs_base_year %||% 2019, envir = .GlobalEnv)
   assign('nsece_year', run_config$nsece_year %||% 2019, envir = .GlobalEnv)
+
+  # Expected-only mode (configs saved before the flag existed: draws)
+  assign('expected_only', isTRUE(run_config$expected_only), envir = .GlobalEnv)
+
+  # Price solver (configs saved before the flag existed: L-BFGS-B)
+  assign('price_solver', run_config$price_solver %||% 'lbfgsb', envir = .GlobalEnv)
+}
+
+
+
+build_slurm_parallel_ctx <- function(sim_ctx) {
+
+  #----------------------------------------------------------------------------
+  # Immutable context the setup job hands to the year jobs: scenario
+  # definitions, base-year microdata, supply and demand parameters, macro
+  # projections, price wedges, and the run settings a year job needs (read
+  # from the globals of the setup job).
+  #
+  # Params:
+  #   - sim_ctx (list): initialize_simulation() output
+  #
+  # Returns: (list) parallel context (run_year_standalone()'s ctx)
+  #----------------------------------------------------------------------------
+
+  list(
+    baseline_id          = sim_ctx$baseline_id,
+    counterfactual_ids   = sim_ctx$counterfactual_ids,
+    baseline_info        = sim_ctx$baseline_info,
+    counterfactual_infos = sim_ctx$counterfactual_infos,
+    years_to_run         = sim_ctx$years_to_run,
+    sim_base_hh          = sim_ctx$sim_base_hh,
+    base_supply_params   = sim_ctx$base_supply_params,
+    base_demand_params   = sim_ctx$base_demand_params,
+    macro_projections    = sim_ctx$macro_projections,
+    cached_price_wedge   = sim_ctx$cached_price_wedge,
+    n_draws_per_record   = n_draws_per_record,
+    expected_only        = exists('expected_only') && isTRUE(expected_only),
+    aging_base_year      = acs_base_year,
+    tax_shell_id         = sim_ctx$tax_shell_id,
+    random_seed_base     = random_seed_base,
+    seed_offset          = seed_offset,
+    sim_sample           = sim_sample,
+    fiscal_npv           = if (exists('fiscal_npv')) fiscal_npv else FALSE,
+    disable_employment_targeting = exists('disable_employment_targeting') && isTRUE(disable_employment_targeting),
+    base_employment_rates = sim_ctx$base_employment_rates,
+    baseline_interface   = if (exists('baseline_interface')) baseline_interface else NULL
+  )
+}
+
+
+
+build_slurm_run_config <- function(sim_ctx) {
+
+  #----------------------------------------------------------------------------
+  # Run config the setup job hands to the year jobs and the finalize job:
+  # the globals they restore (restore_globals_from_config()) and the years
+  # and scenarios of the run.
+  #
+  # Params:
+  #   - sim_ctx (list): initialize_simulation() output
+  #
+  # Returns: (list) run config
+  #----------------------------------------------------------------------------
+
+  list(
+    time_stamp         = time_stamp,
+    output_root        = output_root,
+    runscript_id       = runscript_id,
+    runscript          = runscript,
+    default_paths      = default_paths,
+    years              = sim_ctx$years_to_run,
+    baseline_id        = sim_ctx$baseline_id,
+    counterfactual_ids = sim_ctx$counterfactual_ids,
+    n_draws_per_record = n_draws_per_record,
+    expected_only      = exists('expected_only') && isTRUE(expected_only),
+    price_solver       = if (exists('price_solver')) price_solver else 'lbfgsb',
+    random_seed_base   = random_seed_base,
+    seed_offset        = seed_offset,
+    fiscal_npv         = if (exists('fiscal_npv')) fiscal_npv else FALSE,
+    acs_base_year      = acs_base_year,
+    nsece_year         = nsece_year
+  )
+}
+
+
+
+write_slurm_handoff <- function(scratch_dir, parallel_ctx, run_config) {
+
+  #----------------------------------------------------------------------------
+  # Writes the setup job's handoff files to the scratch directory and creates
+  # the folder for the year results.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #   - parallel_ctx (list): build_slurm_parallel_ctx() output
+  #   - run_config (list): build_slurm_run_config() output
+  #
+  # Returns: nothing (side effects only; writes parallel_ctx.rds and
+  #   run_config.rds)
+  #----------------------------------------------------------------------------
+
+  # Create scratch directory structure
+  dir.create(scratch_dir, recursive = TRUE, showWarnings = FALSE)
+  dir.create(file.path(scratch_dir, 'year_results'), showWarnings = FALSE)
+
+  # Save scratch handoff files uncompressed for faster setup and worker load
+  saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'), compress = FALSE)
+  saveRDS(run_config, file.path(scratch_dir, 'run_config.rds'))
+}
+
+
+
+read_slurm_handoff <- function(scratch_dir, what) {
+
+  #----------------------------------------------------------------------------
+  # Reads one of the setup job's handoff files.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #   - what (chr): 'run_config' or 'parallel_ctx'
+  #
+  # Returns: (list) the saved object
+  #----------------------------------------------------------------------------
+
+  readRDS(file.path(scratch_dir, paste0(what, '.rds')))
+}
+
+
+
+get_slurm_year_result_path <- function(scratch_dir, year) {
+
+  #----------------------------------------------------------------------------
+  # File a year job writes its result to.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #   - year (int): simulation year
+  #
+  # Returns: (chr) path
+  #----------------------------------------------------------------------------
+
+  file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
+}
+
+
+
+list_slurm_year_results <- function(scratch_dir) {
+
+  #----------------------------------------------------------------------------
+  # Year result files the year jobs left in the scratch directory.
+  #
+  # Params:
+  #   - scratch_dir (chr): Path to scratch directory
+  #
+  # Returns: (chr vec) paths, sorted by file name
+  #----------------------------------------------------------------------------
+
+  list.files(
+    file.path(scratch_dir, 'year_results'),
+    pattern = '^year_.*\\.rds$',
+    full.names = TRUE
+  )
 }
 
 
@@ -70,54 +239,15 @@ slurm_setup_simulation <- function(scratch_dir) {
 
   sim_ctx <- initialize_simulation()
 
-  # Build immutable context for year workers
-  parallel_ctx <- list(
-    baseline_id          = sim_ctx$baseline_id,
-    counterfactual_ids   = sim_ctx$counterfactual_ids,
-    baseline_info        = sim_ctx$baseline_info,
-    counterfactual_infos = sim_ctx$counterfactual_infos,
-    years_to_run         = sim_ctx$years_to_run,
-    sim_base_hh          = sim_ctx$sim_base_hh,
-    base_supply_params   = sim_ctx$base_supply_params,
-    base_demand_params   = sim_ctx$base_demand_params,
-    macro_projections    = sim_ctx$macro_projections,
-    cached_price_wedge   = sim_ctx$cached_price_wedge,
-    n_draws_per_record   = n_draws_per_record,
-    aging_base_year      = acs_base_year,
-    tax_shell_id         = sim_ctx$tax_shell_id,
-    random_seed_base     = random_seed_base,
-    seed_offset          = seed_offset,
-    sim_sample           = sim_sample,
-    fiscal_npv           = if (exists('fiscal_npv')) fiscal_npv else FALSE,
-    disable_employment_targeting = exists('disable_employment_targeting') && isTRUE(disable_employment_targeting),
-    baseline_interface   = if (exists('baseline_interface')) baseline_interface else NULL
-  )
+  # Immutable context for year workers; run config (globals needed by year
+  # workers and finalize)
+  parallel_ctx <- build_slurm_parallel_ctx(sim_ctx)
+  run_config   <- build_slurm_run_config(sim_ctx)
 
-  # Save run config (globals needed by year workers and finalize)
-  run_config <- list(
-    time_stamp         = time_stamp,
-    output_root        = output_root,
-    runscript_id       = runscript_id,
-    runscript          = runscript,
-    default_paths      = default_paths,
-    years              = sim_ctx$years_to_run,
-    baseline_id        = sim_ctx$baseline_id,
-    counterfactual_ids = sim_ctx$counterfactual_ids,
-    n_draws_per_record = n_draws_per_record,
-    random_seed_base   = random_seed_base,
-    seed_offset        = seed_offset,
-    fiscal_npv         = if (exists('fiscal_npv')) fiscal_npv else FALSE,
-    acs_base_year      = acs_base_year,
-    nsece_year         = nsece_year
-  )
+  write_slurm_handoff(scratch_dir, parallel_ctx, run_config)
 
-  # Create scratch directory structure
-  dir.create(scratch_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(file.path(scratch_dir, 'year_results'), showWarnings = FALSE)
-
-  # Save scratch handoff files uncompressed for faster setup and worker load
-  saveRDS(parallel_ctx, file.path(scratch_dir, 'parallel_ctx.rds'), compress = FALSE)
-  saveRDS(run_config, file.path(scratch_dir, 'run_config.rds'))
+  # List the year jobs in the run's metadata file, each 'not started'
+  record_array_plan(output_root, sim_ctx$years_to_run)
 
   cat('\nSLURM setup complete.\n')
   cat('  Scratch dir:', scratch_dir, '\n')
@@ -149,11 +279,11 @@ slurm_run_year <- function(scratch_dir, year_index) {
   cat('  Scratch dir:', scratch_dir, '\n\n')
 
   # Load run config and restore globals
-  run_config <- readRDS(file.path(scratch_dir, 'run_config.rds'))
+  run_config <- read_slurm_handoff(scratch_dir, 'run_config')
   restore_globals_from_config(run_config)
 
   # Load parallel context
-  parallel_ctx <- readRDS(file.path(scratch_dir, 'parallel_ctx.rds'))
+  parallel_ctx <- read_slurm_handoff(scratch_dir, 'parallel_ctx')
 
   # Determine year from index
   year <- run_config$years[year_index]
@@ -165,11 +295,18 @@ slurm_run_year <- function(scratch_dir, year_index) {
 
   cat('  Running year:', year, '\n\n')
 
+  # This job's record in the run's metadata file (status 'did not finish'
+  # until main.R records the end of the job)
+  start_array_job(output_root, 'year', year)
+
   # Run the year
   result <- run_year_standalone(year, parallel_ctx, scratch_dir)
 
+  # The equilibrium solver's worker processes are not needed past the solves
+  stop_solver_cluster()
+
   # Save year result uncompressed to scratch (read once by finalize)
-  result_path <- file.path(scratch_dir, 'year_results', paste0('year_', year, '.rds'))
+  result_path <- get_slurm_year_result_path(scratch_dir, year)
   saveRDS(result, result_path, compress = FALSE)
 
   cat('\nSLURM year phase complete.\n')
@@ -197,15 +334,15 @@ slurm_finalize <- function(scratch_dir) {
   cat('  Scratch dir:', scratch_dir, '\n\n')
 
   # Load run config and restore globals
-  run_config <- readRDS(file.path(scratch_dir, 'run_config.rds'))
+  run_config <- read_slurm_handoff(scratch_dir, 'run_config')
   restore_globals_from_config(run_config)
 
+  # This job's record in the run's metadata file; the end of the job sets the
+  # status of the whole run (completed only if every year job completed)
+  start_array_job(output_root, 'finalize')
+
   # Load all year results
-  year_result_files <- list.files(
-    file.path(scratch_dir, 'year_results'),
-    pattern = '^year_.*\\.rds$',
-    full.names = TRUE
-  )
+  year_result_files <- list_slurm_year_results(scratch_dir)
 
   if (length(year_result_files) == 0) {
     stop('Error: no year result files found in ', file.path(scratch_dir, 'year_results'))
@@ -270,6 +407,7 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   counterfactual_ids   <- ctx$counterfactual_ids
   counterfactual_infos <- ctx$counterfactual_infos
   run_fiscal_npv       <- isTRUE(ctx$fiscal_npv)
+  run_expected_only    <- isTRUE(ctx$expected_only)
 
   yc <- prepare_year_context(
     sim_base_hh        = ctx$sim_base_hh,
@@ -299,6 +437,18 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   # B4: Free yc after extracting all fields
   rm(yc)
 
+  # Base employment rates of the targeting groups (data year, un-aged
+  # weights): computed once by initialize_simulation() in the setup phase and
+  # stored in the handoff, so every year job and a single-process run use the
+  # same vector. A handoff written before they were stored has none: they are
+  # then computed here from the handoff's base tables, which are the same
+  # un-aged tables, so the result is the same
+  base_employment_rates <- ctx$base_employment_rates
+  if (is.null(base_employment_rates) && !isTRUE(ctx$disable_employment_targeting)) {
+    cat('  Employment targeting: the handoff holds no base employment rates; computing them from its base tables\n')
+    base_employment_rates <- compute_base_employment_rates(ctx$sim_base_hh$parent_units, ctx$sim_base_hh$children)
+  }
+
   # B1: Free sim_base_hh after prepare_year_context (~10-12GB)
   # Only pu_spm_xwalk is needed later (for poverty impact)
   pu_spm_xwalk <- ctx$sim_base_hh$pu_spm_xwalk
@@ -313,16 +463,14 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
 
   target_emp_rates <- NULL
   if (employment_targeting_enabled) {
-    baseline_emp_rates_2019 <- compute_baseline_employment_rates(parent_units_list)
     demand_base_year <- as.integer(demand_params$calibration_year %||% 2019)
 
-    growth_factor <- get_employment_rate_growth_factor(
-      macro_projections = ctx$macro_projections,
-      base_year = demand_base_year,
-      target_year = year
+    target_emp_rates <- get_employment_targets(
+      base_employment_rates = base_employment_rates,
+      macro_projections     = ctx$macro_projections,
+      base_year             = demand_base_year,
+      year                  = year
     )
-
-    target_emp_rates <- pmin(baseline_emp_rates_2019 * growth_factor, 0.999999)
 
     cat('  Employment targeting:\n')
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
@@ -348,7 +496,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       n_draws_per_record    = ctx$n_draws_per_record,
       wage_growth_factor_2019 = wage_growth_factor_2019,
       wage_growth_factor_2026 = wage_growth_factor_2026,
-      policies                = load_scenario_policies(baseline_info, credit_params)
+      policies                = load_scenario_policies(baseline_info, credit_params),
+      target_employment_rates = target_emp_rates
     )
 
     # Port the source run's baseline outputs (record-level parent units,
@@ -370,7 +519,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       year_seed          = year_seed,
       macro_projections  = ctx$macro_projections,
       target_employment_rates = target_emp_rates,
-      credit_params      = credit_params
+      credit_params      = credit_params,
+      expected_only      = run_expected_only
     )
   }
 
@@ -443,7 +593,7 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
   runs_distributional <- vapply(counterfactual_ids, function(id) {
     isTRUE(ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
   }, logical(1))
-  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
+  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional) && !run_expected_only) {
     compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
                                  baseline_result$prices, year, demand_params, supply_params$cpi_factor,
                                  net_income_only = TRUE)
@@ -492,7 +642,8 @@ run_year_standalone <- function(year, ctx, scratch_dir = NULL) {
       target_employment_rates  = target_emp_rates,
       baseline_employment_shifts = baseline_result$employment_shifts,
       run_fiscal_npv           = run_fiscal_npv,
-      baseline_pc_list         = baseline_pc_list
+      baseline_pc_list         = baseline_pc_list,
+      expected_only            = run_expected_only
     )
   }
   rm(baseline_pc_list)
@@ -526,7 +677,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
                                           target_employment_rates = NULL,
                                           baseline_employment_shifts = NULL,
                                           run_fiscal_npv = FALSE,
-                                          baseline_pc_list = NULL) {
+                                          baseline_pc_list = NULL,
+                                          expected_only = FALSE) {
 
   #----------------------------------------------------------------------------
   # Processes a single counterfactual scenario as a pure function for parallel
@@ -562,6 +714,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   #   - baseline_pc_list (list): Baseline rules at baseline prices
   #       (compute_household_components()); NULL when no counterfactual runs
   #       distributional impact this year
+  #   - expected_only (logical): --expected-only (no choice draws; no
+  #       distributional or poverty tables)
   #
   # Returns: (list) Named list of result summary tibbles including allocation,
   #   employment, fiscal_cost, mechanical_fiscal, child_earnings, distributional,
@@ -591,7 +745,9 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   # Distributional impact runs at first year of full phase-in (or year 1 if no phase-in)
   dist_idx <- which(scenario_info$phase_in >= 1.0)[1]
   distributional_year <- years_to_run[dist_idx]
-  is_distributional_year <- (year == distributional_year)
+  # A run that ends before full phase-in has no such year (NA): no
+  # distributional table, as in any other year
+  is_distributional_year <- isTRUE(year == distributional_year)
 
   # Run full equilibrium (use INITIAL_PRICES - no warm-starting in parallel)
   result <- run_scenario(
@@ -607,7 +763,8 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     target_employment_rates = target_employment_rates,
     baseline_employment_shifts = baseline_employment_shifts,
     credit_params      = credit_params,
-    solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices
+    solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices,
+    expected_only      = expected_only
   )
 
   result_summaries$converged <- result$converged
@@ -707,8 +864,14 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
     }
   }
 
+  # Distributional and poverty tables are nonlinear in the choice: not
+  # available without draws
+  if (expected_only && is_first_year) {
+    cat('  --expected-only: skipping distributional and poverty impact (need choice draws)\n')
+  }
+
   # Distributional impact (at full phase-in year)
-  if (is_distributional_year && result$converged && baseline_result$converged) {
+  if (is_distributional_year && result$converged && baseline_result$converged && !expected_only) {
     distributional_impact <- aggregate_year_distributional_impact(
       baseline_result    = baseline_result,
       policy_result      = result,
@@ -736,7 +899,7 @@ run_counterfactual_standalone <- function(scenario_id, scenario_info, year,
   }
 
   # Poverty impact (first year only)
-  if (is_first_year && result$converged && baseline_result$converged) {
+  if (is_first_year && result$converged && baseline_result$converged && !expected_only) {
     if (!is.null(aged_spm) && !is.null(pu_spm_xwalk)) {
       poverty_impact <- aggregate_year_poverty_impact(
         baseline_result        = baseline_result,

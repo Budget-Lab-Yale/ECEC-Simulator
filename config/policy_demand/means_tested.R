@@ -1,5 +1,5 @@
 #------------------------------------------------------------------------------
-# bbba.R
+# means_tested.R
 #
 # Demand-side policy implementing the Build Back Better Act (BBBA) childcare
 # and pre-K title as proposed in 2021.
@@ -8,23 +8,28 @@
 #   - Eligibility cap: 250% of State Median Income (SMI)
 #   - Free care threshold: 75% SMI
 #   - Graduated copay schedule:
-#       75-100% SMI:  2% of income
-#       100-125% SMI: 4% of income
-#       125-150% SMI: 7% of income
-#       150-250% SMI: 7% of income (capped)
+#       75-100% SMI:  2% of AGI
+#       100-125% SMI: 4% of AGI
+#       125-150% SMI: 7% of AGI
+#       150-250% SMI: 7% of AGI (capped)
 #   - Above 250% SMI: Not eligible
 #   - Work requirement: All parents must be employed (primary caregiver working,
 #     and in two-parent families, secondary parent must also be working)
 #
 # Simplifications for this model:
-#   - Uses National Median Income (NMI) as proxy for SMI since model lacks
-#     state-level geographic variation
+#   - The income test is on AGI. "SMI" here is a national median: median AGI
+#     of 4-person filers (all returns, from the tax shells), scaled by family
+#     size (prepare_year_context()). The model has no state-level variation
 #   - Universal pre-K component with wage parity not explicitly modeled
 #   - Mixed-delivery system abstracted via existing market sectors
 #
 # Reference: H.R.5376 (117th Congress), Title II - Committee on Education
 #            and Labor, Subtitle A - Universal Preschool, Subtitle B - Child
 #            Care for Working Families
+#
+# Per-child subsidies: the copay is a family amount. It is allocated between
+# a pair's two children by their shares of subsidizable (paid market) cost,
+# so each child's subsidy is the family subsidy times that share.
 #------------------------------------------------------------------------------
 
 
@@ -56,7 +61,9 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   #   - child2_cost_matrix (matrix): n_units x n_choices child 2 care costs
   #
   # Returns:
-  #   matrix (n_units x n_choices) of subsidy amounts
+  #   list(child1, child2): n_units x n_choices subsidy amounts by child
+  #   (child2 NULL for one-child units); see the end of the function for how
+  #   the family copay is allocated between the children
   #----------------------------------------------------------------------------
 
   # Policy parameters from BBBA text
@@ -70,7 +77,7 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   COPAY_RATE_TIER_3      <- 0.07   # 7% copay for 125-150%
   COPAY_RATE_TIER_4      <- 0.07   # 7% copay for 150-250% (same rate, capped)
 
-  # Median income (SMI by family size, stored in parent_units_df)
+  # Median AGI by family size (stored in parent_units_df)
   median_income <- parent_units_df$median_income
 
   n_units <- nrow(parent_units_df)
@@ -139,14 +146,17 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   # Calculate subsidy for each choice
   #--------------------------
 
-  # Build the matrix of subsidizable care costs (n_units x n_choices).
-  # Only paid market care (sectors 2-4) counts; unpaid and Other Paid stay 0.
-  sub_cost <- matrix(0, nrow = n_units, ncol = n_choices)
+  # Subsidizable care cost by child (n_units x n_choices). Only paid market
+  # care (sectors 2-4) counts; unpaid and Other Paid stay 0.
+  sub_cost1 <- matrix(0, nrow = n_units, ncol = n_choices)
   c1_paid <- is_paid_care(catalog$child1_market_sector_id)
-  sub_cost[, c1_paid] <- child1_cost_matrix[, c1_paid]
+  sub_cost1[, c1_paid] <- child1_cost_matrix[, c1_paid]
+  sub_cost <- sub_cost1
   if (n_children == 2) {
+    sub_cost2 <- matrix(0, nrow = n_units, ncol = n_choices)
     c2_paid <- is_paid_care(catalog$child2_market_sector_id)
-    sub_cost[, c2_paid] <- sub_cost[, c2_paid] + child2_cost_matrix[, c2_paid]
+    sub_cost2[, c2_paid] <- child2_cost_matrix[, c2_paid]
+    sub_cost <- sub_cost1 + sub_cost2
   }
 
   # Fill in subsidies for eligible working families ('pt' and 'ft' only;
@@ -163,5 +173,13 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
     subsidy_matrix[elig, cols] <- pmax(0, cost - pmin(cost, cap))
   }
 
-  return(subsidy_matrix)
+  # Subsidy by child. The copay cap is a family amount; the family's copay
+  # min(cost, cap) is allocated between the children by their shares of
+  # subsidizable cost, so each child's subsidy is the family subsidy times
+  # its share (a child in unpaid or Other Paid care gets none). The two
+  # children's subsidies add up to the family subsidy exactly.
+  if (n_children == 1) {
+    return(list(child1 = subsidy_matrix, child2 = NULL))
+  }
+  split_subsidy_by_cost(subsidy_matrix, sub_cost1, sub_cost2)
 }

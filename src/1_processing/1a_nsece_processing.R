@@ -103,17 +103,19 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
   }
 
 
-  train_single_qrf <- function(df, target_col, name) {
+  train_price_wedge_model <- function(df, target_col, name, spec) {
 
     #--------------------------------------------------------------------------
-    # Trains a single quantile regression forest model.
+    # Trains one price-wedge model per its PRICE_WEDGE_SPECS entry.
     #
     # Params:
-    #   - df (df): Input dataframe with predictor and target columns
+    #   - df (df): Input dataframe with predictor, target and weight columns
     #   - target_col (chr): Name of the target column to predict
     #   - name (chr): Display name for logging progress
+    #   - spec (list): type 'qrf' (min_original_per_leaf, mtry) or 'income3'
     #
-    # Returns: (ranger) Trained QRF model with region_levels attached
+    # Returns: (ranger or wedge_cell_quantiles) Fitted model with
+    #   region_levels and wedge_spec attached
     #--------------------------------------------------------------------------
 
     # Filter out NAs
@@ -126,6 +128,44 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
         !is.na(.data[[target_col]])
       )
 
+    if (spec$type == 'income3') {
+
+      # Survey-weighted quantiles (inverse of the weighted empirical CDF)
+      # within income terciles; a tercile with < 20 records uses all records
+      quantile_levels <- seq(0.01, 0.99, 0.01)
+      wtd_q <- function(y, w) {
+        o  <- order(y)
+        y  <- y[o]
+        cw <- cumsum(w[o]) / sum(w)
+        y[pmin(findInterval(quantile_levels, cw, left.open = TRUE) + 1, length(y))]
+      }
+      cell <- as.integer(cut(df$income_pctile, PRICE_WEDGE_INCOME_BREAKS, include.lowest = TRUE))
+      all_q <- wtd_q(df[[target_col]], df$weight)
+      n_cells <- length(PRICE_WEDGE_INCOME_BREAKS) - 1
+      cell_quantiles <- t(sapply(seq_len(n_cells), function(k) {
+        idx <- which(cell == k)
+        if (length(idx) >= 20) wtd_q(df[[target_col]][idx], df$weight[idx]) else all_q
+      }))
+      cat('  ', name, ': income-tercile quantiles (', paste(tabulate(cell, n_cells), collapse = '/'),
+          ' providers)\n', sep = '')
+
+      model <- structure(
+        list(
+          breaks          = PRICE_WEDGE_INCOME_BREAKS,
+          quantile_levels = quantile_levels,
+          cell_quantiles  = cell_quantiles,
+          region_levels   = levels(df$region),
+          wedge_spec      = spec
+        ),
+        class = 'wedge_cell_quantiles'
+      )
+      return(model)
+    }
+
+    if (spec$type != 'qrf') {
+      stop('train_price_wedge_model: unknown spec type "', spec$type, '" for ', name)
+    }
+
     sample_size  <- 50000
     replace_flag <- nrow(df) < sample_size
 
@@ -134,18 +174,27 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
     # across cut -> +$40 bil Universal via resample noise alone; Anna,
     # 2026-12-01)
     set.seed(random_seed_base + 6)
+
+    # Leaf size scaled so a leaf holds about min_original_per_leaf ORIGINAL
+    # providers after the resample. Survey weights enter only through the
+    # resample: ranger's quantile predictions ignore case.weights
+    node_size <- ceiling(spec$min_original_per_leaf * sample_size / nrow(df))
+
     train_df <- df %>%
       sample_n(size = sample_size, weight = weight, replace = replace_flag) %>%
       rename(target = !!sym(target_col)) %>%
       select(target, income_pctile, region, n_parents, child_age)
+
+    cat('  ', name, ': quantile forest, ~', spec$min_original_per_leaf, ' providers per leaf, mtry ',
+        spec$mtry, ' (', nrow(df), ' providers)\n', sep = '')
 
     # Train ranger with quantreg = TRUE for quantile regression forest
     qrf <- ranger(
       formula       = target ~ income_pctile + region + n_parents + child_age,
       data          = train_df,
       num.trees     = 500,
-      mtry          = 4,
-      min.node.size = 10,
+      mtry          = spec$mtry,
+      min.node.size = node_size,
       quantreg      = TRUE,
       keep.inbag    = TRUE,
       seed          = random_seed_base + 6
@@ -153,6 +202,7 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
 
     # Store factor levels for prediction alignment
     qrf$region_levels <- levels(train_df$region)
+    qrf$wedge_spec    <- spec
 
     qrf
   }
@@ -219,6 +269,11 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       child_age_sep1_cols <- grep('^HHC9_AGE_AT_SEP1_[0-9]+_[1-9]$',  names(nsece_hh), value = TRUE)
       child_gender_cols   <- grep('^HHC9_GENDER_[1-9]$',               names(nsece_hh), value = T)
       child_wt_cols       <- grep('^HHC9_METH_WEIGHT_[1-9]$',          names(nsece_hh), value = T)
+      # Race x Hispanic origin (1-7 non-Hispanic races, 8 Hispanic) and the
+      # education of the child's mother in the household (1-7 levels, 9 no
+      # mother): imputation challenger features (Dec 19, 2026)
+      child_race_cols     <- grep('^HHC9_RACE_[1-9]$',                 names(nsece_hh), value = T)
+      child_momsch_cols   <- grep('^HH9_MOMSCH_[1-9]$',                names(nsece_hh), value = T)
 
       nsece_hh %>%
 
@@ -229,6 +284,8 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           all_of(child_age_sep1_cols),
           all_of(child_gender_cols),
           all_of(child_wt_cols),
+          all_of(child_race_cols),
+          all_of(child_momsch_cols),
         ) %>%
         pivot_longer(
           cols      = -hh_id,
@@ -240,7 +297,9 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
             str_detect(variable, 'AGE_AT_SEP1_') ~ 'age_months_sep1',
             str_detect(variable, 'AGE_')         ~ 'age_months',
             str_detect(variable, 'GENDER') ~ 'sex',
-            str_detect(variable, 'WEIGHT') ~ 'child_weight'
+            str_detect(variable, 'WEIGHT') ~ 'child_weight',
+            str_detect(variable, 'RACE_')  ~ 'race_code',
+            str_detect(variable, 'MOMSCH') ~ 'momsch'
           ),
           child_id = as.integer(str_sub(variable, start = -1))
         ) %>%
@@ -261,7 +320,25 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           age_months_sep1 = if_else(!is.na(age_months_sep1) & age_months_sep1 >= 0, age_months_sep1, NA_real_),
           age_sep1 = if_else(!is.na(age_months_sep1), floor(age_months_sep1 / 12), NA_real_)
         ) %>%
-        select(hh_id, child_id, child_weight, age, age_months, age_sep1, age_months_sep1, male) %>%
+        { if (!'race_code' %in% names(.)) mutate(., race_code = NA_real_) else . } %>%
+        { if (!'momsch' %in% names(.)) mutate(., momsch = NA_real_) else . } %>%
+        mutate(
+          race_eth = case_when(
+            race_code %in% 8   ~ 'hispanic',
+            race_code %in% 1   ~ 'nh_white',
+            race_code %in% 2   ~ 'nh_black',
+            race_code %in% 3:4 ~ 'nh_asian_pi',
+            race_code %in% 5:7 ~ 'nh_other',
+            TRUE               ~ 'missing'
+          ),
+          mom_educ = case_when(
+            momsch %in% 1:7 ~ c('le8', 'some_hs', 'hs', 'some_college', 'associate', 'ba', 'graduate')[pmax(1, pmin(7, momsch))],
+            momsch %in% 9   ~ 'no_mother',
+            TRUE            ~ 'missing'
+          )
+        ) %>%
+        select(hh_id, child_id, child_weight, age, age_months, age_sep1, age_months_sep1, male,
+               race_eth, mom_educ) %>%
         arrange(hh_id, child_id)
     }
 
@@ -1143,73 +1220,16 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
         'Other Unpaid'
       )
 
-      enrollment <- children %>%
-
-        # Bring in provider rows (if any) for each child
-        left_join(
-          providers %>% mutate(has_provider_info = 1L),
-          by = c('hh_id', 'child_id')
-        ) %>%
-        group_by(hh_id, child_id) %>%
-        group_modify(~{
-          df   <- .x
-          prov <- df %>% filter(has_provider_info == 1L)
-
-          # Hours by category from usable rows only
-          category_hours <- prov %>%
-            filter(
-              regular == 1,
-              !is.na(ecec_choice),
-              hours > 0
-            ) %>%
-            group_by(ecec_choice) %>%
-            summarise(hours = sum(hours), .groups = 'drop')
-
-          # No regular arrangement -> non-regular rostered provider w/ 5+
-          # child-calendar hours counts, at its calendar hours (Anna,
-          # 2026-11-23). 2024 calendar Parent Only children under 5 w/ a
-          # working primary caregiver: 22-27% of hours w/ all parents away
-          # are w/ a rostered provider; half of those not regular, nearly all
-          # Other Unpaid (archive npcg1123 pocal.R, poprov.R)
-          if (nrow(category_hours) == 0 && 'cal_hrs' %in% names(prov)) {
-            category_hours <- prov %>%
-              filter(
-                regular == 0,
-                !is.na(ecec_choice),
-                cal_hrs >= 5
-              ) %>%
-              group_by(ecec_choice) %>%
-              summarise(hours = sum(cal_hrs), .groups = 'drop')
-          }
-
-          if (nrow(category_hours) > 0) {
-
-            # Borowsky method: privilege paid over unpaid (priority first), then hours as tie-break
-            return(
-              category_hours %>%
-                mutate(priority = match(ecec_choice, category_priority)) %>%
-                arrange(priority, desc(hours)) %>%
-                slice(1) %>%
-                select(ecec_choice, hours)
-            )
-          } else {
-
-            # No usable rows; decide NA vs Parent Only
-            if (nrow(prov) == 0) {
-              return(tibble(ecec_choice = 'Parent Only', hours = 0))
-            }
-
-            # Provider rows exist, but are all NA in key fields -> NA bucket
-            all_na_keys <- all(is.na(prov$regular) | is.na(prov$ecec_choice))
-            if (all_na_keys) {
-              return(tibble(ecec_choice = NA, hours = NA))
-            }
-
-            # Otherwise: there were defined rows, just not regular>0/hours>0 -> Parent Only
-            return(tibble(ecec_choice = 'Parent Only', hours = 0))
-          }
-        }) %>%
-        ungroup() %>%
+      # One arrangement per child: usable regular hours by category, else
+      # non-regular rostered providers w/ 5+ child-calendar hours at their
+      # calendar hours (Anna, 2026-11-23; 2024 calendar Parent Only children
+      # under 5 w/ a working primary caregiver: 22-27% of hours w/ all parents
+      # away are w/ a rostered provider; half of those not regular, nearly all
+      # Other Unpaid -- archive npcg1123 pocal.R, poprov.R); then the Borowsky
+      # method: privilege paid over unpaid (priority first), hours as
+      # tie-break. No usable rows: Parent Only, or NA when the child's
+      # provider rows are all NA in the key fields (assign_primary_care())
+      enrollment <- assign_primary_care(children, providers, category_priority) %>%
         mutate(
           ecec_hours_choice = case_when(
             is.na(ecec_choice) ~ NA,
@@ -2269,7 +2289,7 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           child_age = age
         )
 
-      make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE) {
+      make_price_wedge_df <- function(choice, base_price, allow_zero = FALSE, keep_hours = FALSE) {
 
         #--------------------------------------------------------------------------
         # Creates price wedge dataset for a care type.
@@ -2279,9 +2299,12 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
         #   - base_price (dbl): Base supply price for the care type
         #   - allow_zero (logical): keep providers w/ zero net hourly cost
         #     (Home-Based: unpaid users enter w/ wedge of exactly 0)
+        #   - keep_hours (logical): also return the arrangement's weekly hours
+        #     (the hours the household price divides by), for the
+        #     hours-specific wedges
         #
         # Returns: (df) Price wedge data with income_pctile, region, n_parents,
-        #   child_age, price_wedge, weight
+        #   child_age, price_wedge, weight (and hours if keep_hours)
         #--------------------------------------------------------------------------
 
         provider_base %>%
@@ -2291,7 +2314,8 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
             if (allow_zero) net_hourly_cost >= 0 else net_hourly_cost > 0
           ) %>%
           mutate(price_wedge = net_hourly_cost / base_price) %>%
-          select(income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight)
+          select(hh_id, income_pctile, region, n_parents, child_age, price_wedge, weight = child_weight,
+                 any_of(if (keep_hours) 'hours' else character(0)))
       }
 
       # Other Paid has no supply sector; use weighted mean OOP as base price
@@ -2307,6 +2331,15 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
           round(weighted.mean(home_price$price_wedge == 0, home_price$weight), 3), '\n')
       other_paid_price  <- make_price_wedge_df('Other Paid', other_paid_base_price)
 
+      # Same arrangements with their weekly hours, for the hours-specific
+      # wedges below (kept apart: qrf_data is saved as the training-data file)
+      qrf_data_hours <- list(
+        center_low_price  = make_price_wedge_df('Low-Priced Center-Based', supply_price_center_low, keep_hours = TRUE),
+        center_high_price = make_price_wedge_df('High-Priced Center-Based', supply_price_center_high, keep_hours = TRUE),
+        home_price        = make_price_wedge_df('Home-Based', supply_price_home, allow_zero = TRUE, keep_hours = TRUE),
+        other_paid_price  = make_price_wedge_df('Other Paid', other_paid_base_price, keep_hours = TRUE)
+      )
+
       list(
         center_low_price         = center_low_price,
         center_high_price        = center_high_price,
@@ -2321,10 +2354,13 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
 
     price_qrf_models <- {
 
-      qrf_center_low_price  <- train_single_qrf(qrf_data$center_low_price, 'price_wedge', 'center_low_price')
-      qrf_center_high_price <- train_single_qrf(qrf_data$center_high_price, 'price_wedge', 'center_high_price')
-      qrf_home_price        <- train_single_qrf(qrf_data$home_price, 'price_wedge', 'home_price')
-      qrf_other_paid_price  <- train_single_qrf(qrf_data$other_paid_price, 'price_wedge', 'other_paid_price')
+      # One model per care type, specs in PRICE_WEDGE_SPECS (constants.R):
+      # chosen by household-grouped cross-validation on the 2024 NSECE
+      cat('Training price-wedge models (PRICE_WEDGE_SPECS)...\n')
+      qrf_center_low_price  <- train_price_wedge_model(qrf_data$center_low_price, 'price_wedge', 'center_low_price', PRICE_WEDGE_SPECS$center_low_price)
+      qrf_center_high_price <- train_price_wedge_model(qrf_data$center_high_price, 'price_wedge', 'center_high_price', PRICE_WEDGE_SPECS$center_high_price)
+      qrf_home_price        <- train_price_wedge_model(qrf_data$home_price, 'price_wedge', 'home_price', PRICE_WEDGE_SPECS$home_price)
+      qrf_other_paid_price  <- train_price_wedge_model(qrf_data$other_paid_price, 'price_wedge', 'other_paid_price', PRICE_WEDGE_SPECS$other_paid_price)
 
       model_keys <- c('center_low_price', 'center_high_price', 'home_price', 'other_paid_price')
       summary_stats <- map(model_keys, function(key) {
@@ -2372,18 +2408,8 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       # 1. Summary statistics CSV
       #----------------------------------
 
-      model_keys <- c('center_low_price', 'center_high_price', 'home_price', 'other_paid_price')
-      base_price_keys <- c('supply_price_center_low', 'supply_price_center_high',
-                           'supply_price_home', 'other_paid_base_price')
-      summary_df <- map_dfr(seq_along(model_keys), function(i) {
-        s <- price_qrf_models$summary_stats[[model_keys[i]]]
-        tibble(
-          model = model_keys[i], n_obs = s$n, mean = s$mean, sd = s$sd,
-          q25 = s$q25, q50 = s$q50, q75 = s$q75,
-          base_price = price_qrf_models$summary_stats[[base_price_keys[i]]]
-        ) %>%
-          rename_with(~ paste0('base_price_', base_year), .cols = base_price)
-      })
+      summary_df <- price_model_summary_table(price_qrf_models) %>%
+        rename_with(~ paste0('base_price_', base_year), .cols = base_price)
 
       write_csv(summary_df, file.path(models_dir, 'price_summary.csv'))
 
@@ -2459,12 +2485,51 @@ run_nsece_processing <- function(nsece_year = 2019, use_labor_cost_multipliers =
       writeLines(price_info, file.path(models_dir, 'price_info.txt'))
     }
 
-    # Cache to disk (file name depends on the survey year)
+    # The models are part of the interface: stored with the run's estimation
+    # files, they are copied along with -N, -A and -C, and calibration and
+    # simulation read them from there (load_price_models())
+    interface_path <- get_price_model_interface_path(tc_output_root, nsece_year)
+    saveRDS(price_qrf_models, interface_path)
+    cat('Price models written to the interface:', interface_path, '\n')
+
+    # Also cached in the code folder (file name depends on the survey year):
+    # the fallback for interfaces built before the models were stored in
+    # them, used only after a check against the interface's price_summary.csv
     cache_path <- get_price_model_cache_path(nsece_year)
     dir.create(dirname(cache_path), showWarnings = FALSE, recursive = TRUE)
 
     saveRDS(price_qrf_models, cache_path)
     cat('Price models cached to', cache_path, '\n')
+
+    # Wedge training rows (with hh_id), for out-of-sample checks of the forests
+    training_path <- sub('\\.rds$', '_training_data.rds', cache_path)
+    saveRDS(qrf_data, training_path)
+
+    # Hours-specific wedges (--wedge-by-hours scaled): by care type, the
+    # factors that turn a pooled wedge into a part-time (under
+    # WEDGE_HOURS_CUT weekly hours) and a full-time wedge. Same arrangements
+    # and weights as the pooled models (those train_price_wedge_model()
+    # keeps). Written to its own interface file
+    cat('Price wedges by hours of care (part-time = under ', WEDGE_HOURS_CUT, ' hours a week):\n', sep = '')
+    wedge_by_hours <- list(hours_cut = WEDGE_HOURS_CUT)
+    for (key in PRICE_WEDGE_TYPES) {
+      d <- qrf_data_hours[[key]] %>%
+        filter(!is.na(income_pctile), !is.na(region), !is.na(n_parents), !is.na(child_age), !is.na(price_wedge))
+      st <- summarise_wedge_by_hours(d)
+      cat(sprintf('  %-17s pooled mean %.3f | part-time: %d arrangements, effective %.0f, weight share %.3f, mean %.3f, factor %.3f | full-time: %d, effective %.0f, mean %.3f, factor %.3f\n',
+                  key, st$mean, st$n_pt, st$ess_pt, st$weight_share_pt, st$mean_pt, st$factor_pt,
+                  st$n_ft, st$ess_ft, st$mean_ft, st$factor_ft))
+      wedge_by_hours[[key]] <- list(stats = st)
+    }
+    by_hours_path <- get_wedge_by_hours_interface_path(tc_output_root, nsece_year)
+    saveRDS(wedge_by_hours, by_hours_path)
+    write_csv(
+      map_dfr(unname(PRICE_WEDGE_TYPES), function(key) {
+        as_tibble(wedge_by_hours[[key]]$stats) %>% mutate(model = key, .before = 1)
+      }),
+      file.path(models_dir, 'price_wedge_by_hours.csv')
+    )
+    cat('Hours-specific price wedges written to the interface:', by_hours_path, '\n')
   }
 
   cat('NSECE estimation data preparation complete!\n')
@@ -3207,10 +3272,14 @@ fill_reg_predict <- function(x_train, y_train, w_train, x_new) {
   keep    <- vapply(x_train, function(v) length(unique(v)) > 1, logical(1))
   x_train <- x_train[, keep, drop = FALSE]
   x_new   <- x_new[, names(x_train), drop = FALSE]
-  fit     <- lm(y ~ ., data = cbind(y = y_train, x_train), weights = w_train)
-  b       <- coef(fit)
-  b[is.na(b)] <- 0
-  as.numeric(cbind(1, as.matrix(x_new)) %*% b)
+  # One linear-algebra thread: on several, the last digits of the fit depend
+  # on the CPU count of the job (and with them the tax-state table)
+  with_one_blas_thread({
+    fit <- lm(y ~ ., data = cbind(y = y_train, x_train), weights = w_train)
+    b   <- coef(fit)
+    b[is.na(b)] <- 0
+    as.numeric(cbind(1, as.matrix(x_new)) %*% b)
+  })
 }
 
 

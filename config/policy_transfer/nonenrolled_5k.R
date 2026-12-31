@@ -7,7 +7,11 @@
 # "Enrolled" = the child's chosen arrangement is one of the four market
 # sectors (Unpaid/Low-Priced/High-Priced Center-Based, Home-Based).
 # Children in Other Paid, informal unpaid care, or Parent Only receive the
-# transfer. No work requirement: the transfer is unconditional on employment.
+# transfer, and so do children in Home-Based care that is unpaid for their
+# family (home-based price wedge of 0, e.g. a relative caring for free): Paid
+# and Unpaid Home-Based form one sector, and these children were non-enrolled
+# before the merge (Harris, 2026-12-17). No work requirement: the transfer is
+# unconditional on employment.
 #
 # For 3+ child pseudofamilies, the two child slots represent a pair of the
 # family's m children; scaling by n_children_original / n_children makes
@@ -65,6 +69,18 @@ do_transfer_policy <- function(parent_units_df, catalog, n_children) {
   # child families (reduces to 1 for families with <= 2 children under 5)
   pseudo_scale <- parent_units_df$n_children_original / n_children
 
+  # Home-Based child slots count as non-enrolled for units whose home-based
+  # care is unpaid (price wedge 0)
+  if (!'price_wedge.home' %in% names(parent_units_df)) {
+    stop('do_transfer_policy: parent_units_df lacks price_wedge.home.')
+  }
+  n_home_by_choice <- as.numeric(catalog$child1_ecec_type == 'Home-Based')
+  if (n_children == 2) {
+    n_home_by_choice <- n_home_by_choice + as.numeric(catalog$child2_ecec_type == 'Home-Based')
+  }
+  unpaid_home <- as.numeric(dplyr::coalesce(parent_units_df[['price_wedge.home']], 1) == 0)
+
   # Transfer matrix: per-unit scale x per-choice non-enrolled count
-  tcrossprod(pseudo_scale * transfer_per_child, n_nonenrolled_by_choice)
+  tcrossprod(pseudo_scale * transfer_per_child, n_nonenrolled_by_choice) +
+    tcrossprod(pseudo_scale * transfer_per_child * unpaid_home, n_home_by_choice)
 }

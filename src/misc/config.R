@@ -27,25 +27,32 @@ parse_args <- function() {
   baseline_interface      <- NULL  # If set, reuse converged baseline results from prior run
   output_root_dir         <- NULL  # If set, replaces roots$output in config/default_paths.yaml
   tax_shells_dir          <- NULL  # If set, replaces the Tax-Shells dependency in config/default_paths.yaml
-  calib_sample            <- 100
+  calib_sample            <- 100   # Fixed: processing and calibration always use the full ACS sample
   sim_sample              <- NULL
   n_draws_per_record      <- 10
+  expected_only           <- FALSE # If TRUE, skip the choice draws; outputs linear in choice probabilities only
   seed_offset             <- 0
+  solver_workers          <- NULL  # Worker processes for the equilibrium solver (NULL = CPUs of the SLURM allocation)
+  price_solver            <- 'newton'  # Equilibrium price solver: 'newton' (default) or 'lbfgsb'
   setup_only              <- FALSE
   acs_only                <- FALSE # If TRUE, stop after NSECE + ACS processing (input to the tax-shell build)
+  calib_care_target       <- NULL  # Calibration target (a) value (NULL = DEFAULT_CARE_ELASTICITY_TARGET)
+  calib_care_measure      <- 'participation'  # Calibration target (a) outcome: participation or hours
+  calib_emp_target        <- NULL  # Calibration target (b) value (NULL = DEFAULT_CARE_COST_ELASTICITY_TARGET)
+  calib_hours_target      <- NULL  # Calibration target (c) value (NULL = DEFAULT_INCOME_ELASTICITY_TARGET)
+  calib_emp_check         <- FALSE # Calibration: also run the employment-model check (other learners; challengers for features left out)
+  calib_emp_features      <- NULL  # Calibration: employment-model feature set (plus, base) or list (NULL = plus)
+  calib_emp_reuse         <- NULL  # Calibration: calibration_employment_fit_<year>.rds of an earlier run to reuse
   slurm_phase             <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir       <- NULL  # Path to scratch directory for inter-job communication
   slurm_year_index        <- NULL  # 1-based index into years vector
   fiscal_npv              <- FALSE # Requires Tax-Simulator-Full-MTR data
   disable_price_wedge     <- FALSE # If TRUE, set all price wedges to 1.0 (no heterogeneity)
+  wedge_by_hours          <- 'scaled' # Price wedges by hours of care: 'scaled' (default) or 'off'
   disable_labor_cost_multipliers <- FALSE # If TRUE, drop employer labor-cost multipliers (LABOR_COST_MULTIPLIERS)
   disable_employment_targeting <- FALSE # If TRUE, skip employment targeting in equilibrium
   allow_old_tax_inputs    <- FALSE # If TRUE, warn (not stop) when tax inputs predate John Iselin's newest income run
   reference_interface     <- NULL  # If set, produce regression delta CSVs vs this prior run
-  calib_target1_name      <- 'part_cost'  # First calibration target elasticity
-  calib_target1_value     <- NULL         # Value (NULL = use default from constants.R)
-  calib_target2_name      <- 'hours_income'  # Second calibration target elasticity
-  calib_target2_value     <- NULL         # Value (NULL = use default -0.05)
   nsece_year              <- DEFAULT_NSECE_YEAR  # NSECE survey year; sets the paired ACS base year
 
   consume_arg <- function(flag_name) {
@@ -95,9 +102,13 @@ parse_args <- function() {
     } else if (arg == '--tax-shells-dir') {
       tax_shells_dir <- consume_arg('--tax-shells-dir')
     } else if (arg == '--calib-sample' || arg == '-a') {
-      calib_sample <- as.integer(consume_arg('--calib-sample'))
-      if (is.na(calib_sample) || calib_sample < 1 || calib_sample > 100) {
-        stop('Error: --calib-sample must be an integer between 1 and 100')
+      # Retired: only 100 is accepted, so that existing commands with -a 100
+      # keep working
+      requested_sample <- as.integer(consume_arg('--calib-sample'))
+      if (is.na(requested_sample) || requested_sample != 100) {
+        stop('Error: --calib-sample (-a) other than 100 is no longer supported: sub-sampled processing and ',
+             'calibration were removed. Simulate a sub-sample with --sim-sample on a full calibration ',
+             '(for a quick test: -C <a full calibration interface> --sim-sample 1).')
       }
     } else if (arg == '--sim-sample') {
       sim_sample <- as.integer(consume_arg('--sim-sample'))
@@ -107,6 +118,32 @@ parse_args <- function() {
     } else if (arg == '--setup-only') {
       setup_only <- TRUE
       i <- i + 1
+    } else if (arg == '--calib-care-target') {
+      calib_care_target <- as.numeric(consume_arg('--calib-care-target'))
+      if (is.na(calib_care_target) || calib_care_target == 0) stop('Error: --calib-care-target must be a nonzero number')
+    } else if (arg == '--calib-care-measure') {
+      calib_care_measure <- consume_arg('--calib-care-measure')
+      if (!calib_care_measure %in% c('participation', 'hours')) stop('Error: --calib-care-measure must be participation or hours')
+    } else if (arg == '--calib-emp-target') {
+      calib_emp_target <- as.numeric(consume_arg('--calib-emp-target'))
+      if (is.na(calib_emp_target) || calib_emp_target == 0) stop('Error: --calib-emp-target must be a nonzero number')
+    } else if (arg == '--calib-hours-target') {
+      calib_hours_target <- as.numeric(consume_arg('--calib-hours-target'))
+      if (is.na(calib_hours_target) || calib_hours_target == 0) stop('Error: --calib-hours-target must be a nonzero number')
+    } else if (arg %in% c('--calib-method', '--calib-lambda', '--calib-start', '--calib-grid', '--calib-max-evals',
+                          '--calib-data-only', '--calib-target1-name', '--calib-target1-value',
+                          '--calib-target2-name', '--calib-target2-value')) {
+      stop('Error: ', arg, ' was removed with the older calibration methods. The calibration is the per-family ',
+           'inversion; its targets are set with --calib-care-target, --calib-care-measure, --calib-emp-target ',
+           'and --calib-hours-target. Drop the flag and rerun.')
+    } else if (arg == '--calib-emp-features') {
+      calib_emp_features <- trimws(strsplit(consume_arg('--calib-emp-features'), ',')[[1]])
+      if (length(calib_emp_features) == 0 || any(calib_emp_features == '')) stop('Error: --calib-emp-features needs a comma-separated list of feature names')
+    } else if (arg == '--calib-emp-reuse') {
+      calib_emp_reuse <- consume_arg('--calib-emp-reuse')
+    } else if (arg == '--calib-emp-check') {
+      calib_emp_check <- TRUE
+      i <- i + 1
     } else if (arg == '--acs-only') {
       acs_only <- TRUE
       i <- i + 1
@@ -115,8 +152,21 @@ parse_args <- function() {
       if (is.na(n_draws_per_record) || n_draws_per_record < 1) {
         stop('Error: --n-draws-per-record must be a positive integer')
       }
+    } else if (arg == '--expected-only') {
+      expected_only <- TRUE
+      i <- i + 1
     } else if (arg == '--seed' || arg == '-s') {
       seed_offset <- as.integer(consume_arg('--seed'))
+    } else if (arg == '--price-solver') {
+      price_solver <- consume_arg('--price-solver')
+      if (!price_solver %in% c('lbfgsb', 'newton')) {
+        stop('Error: --price-solver must be newton (default) or lbfgsb')
+      }
+    } else if (arg == '--solver-workers') {
+      solver_workers <- as.integer(consume_arg('--solver-workers'))
+      if (is.na(solver_workers) || solver_workers < 1) {
+        stop('Error: --solver-workers must be a positive integer (1 = solve in the main process)')
+      }
       if (is.na(seed_offset)) {
         stop('Error: --seed must be an integer')
       }
@@ -138,28 +188,6 @@ parse_args <- function() {
       i <- i + 1
     } else if (arg == '--per-type-calibration') {
       stop('--per-type-calibration has been removed. Calibration is pooled across parent unit types.')
-    } else if (arg == '--calib-target1-name') {
-      calib_target1_name <- consume_arg('--calib-target1-name')
-      valid_names <- c('part_wage', 'part_cost', 'paid_cost', 'hours_income')
-      if (!(calib_target1_name %in% valid_names)) {
-        stop(paste('Error: --calib-target1-name must be one of:', paste(valid_names, collapse = ', ')))
-      }
-    } else if (arg == '--calib-target1-value') {
-      calib_target1_value <- as.numeric(consume_arg('--calib-target1-value'))
-      if (is.na(calib_target1_value)) {
-        stop('Error: --calib-target1-value must be a number')
-      }
-    } else if (arg == '--calib-target2-name') {
-      calib_target2_name <- consume_arg('--calib-target2-name')
-      valid_names <- c('part_wage', 'part_cost', 'paid_cost', 'hours_income')
-      if (!(calib_target2_name %in% valid_names)) {
-        stop(paste('Error: --calib-target2-name must be one of:', paste(valid_names, collapse = ', ')))
-      }
-    } else if (arg == '--calib-target2-value') {
-      calib_target2_value <- as.numeric(consume_arg('--calib-target2-value'))
-      if (is.na(calib_target2_value)) {
-        stop('Error: --calib-target2-value must be a number')
-      }
     } else if (arg == '--nsece-year') {
       nsece_year <- as.integer(consume_arg('--nsece-year'))
       if (is.na(nsece_year) || !(as.character(nsece_year) %in% names(NSECE_ACS_YEAR_PAIRS))) {
@@ -175,6 +203,11 @@ parse_args <- function() {
     } else if (arg == '--no-price-wedge') {
       disable_price_wedge <- TRUE
       i <- i + 1
+    } else if (arg == '--wedge-by-hours') {
+      wedge_by_hours <- consume_arg('--wedge-by-hours')
+      if (!wedge_by_hours %in% c('off', 'scaled')) {
+        stop('Error: --wedge-by-hours must be scaled (default) or off')
+      }
     } else if (arg %in% c('--no-labor-cost-multipliers', '--no-stanford-multipliers')) {
       disable_labor_cost_multipliers <- TRUE
       i <- i + 1
@@ -199,11 +232,15 @@ parse_args <- function() {
     quit(status = 1)
   }
 
-  # Simulate the whole calibration sample unless a smaller one was requested.
-  if (is.null(sim_sample)) sim_sample <- calib_sample
-  if (sim_sample > calib_sample) {
-    stop(paste0('Error: --sim-sample (', sim_sample, ') must be <= --calib-sample (', calib_sample, ')'))
+  # Expected-only results hold choice probabilities, not draws, so they cannot
+  # feed (or be fed by) a reused draw-based baseline
+  if (expected_only && !is.null(baseline_interface)) {
+    stop('Error: --expected-only cannot be combined with --baseline-interface (-b). ',
+         'Drop -b to solve the baseline in expected-only mode, or drop --expected-only.')
   }
+
+  # Simulate the whole sample unless a smaller one was requested.
+  if (is.null(sim_sample)) sim_sample <- calib_sample
 
   return(list(
     runscript_id            = runscript_id,
@@ -216,22 +253,29 @@ parse_args <- function() {
     calib_sample            = calib_sample,
     sim_sample              = sim_sample,
     n_draws_per_record      = n_draws_per_record,
+    expected_only           = expected_only,
     seed_offset             = seed_offset,
+    solver_workers          = solver_workers,
+    price_solver            = price_solver,
     setup_only              = setup_only,
     acs_only                = acs_only,
+    calib_care_target       = calib_care_target,
+    calib_care_measure      = calib_care_measure,
+    calib_emp_target        = calib_emp_target,
+    calib_hours_target      = calib_hours_target,
+    calib_emp_check         = calib_emp_check,
+    calib_emp_features      = calib_emp_features,
+    calib_emp_reuse         = calib_emp_reuse,
     slurm_phase             = slurm_phase,
     slurm_scratch_dir       = slurm_scratch_dir,
     slurm_year_index        = slurm_year_index,
     fiscal_npv              = fiscal_npv,
     disable_price_wedge     = disable_price_wedge,
+    wedge_by_hours          = wedge_by_hours,
     disable_labor_cost_multipliers = disable_labor_cost_multipliers,
     disable_employment_targeting = disable_employment_targeting,
     allow_old_tax_inputs    = allow_old_tax_inputs,
     reference_interface     = reference_interface,
-    calib_target1_name      = calib_target1_name,
-    calib_target1_value     = calib_target1_value,
-    calib_target2_name      = calib_target2_name,
-    calib_target2_value     = calib_target2_value,
     nsece_year              = nsece_year
   ))
 }
@@ -271,15 +315,42 @@ print_usage <- function() {
   cat('                              config/default_paths.yaml). -N, -A, -C, -b, -R look here too\n')
   cat('  --tax-shells-dir <path>     Folder of precalculated taxes, with 2019/ and 2024/ subfolders\n')
   cat('                              (default: Tax-Shells in config/default_paths.yaml)\n')
-  cat('  --calib-sample, -a          Percentage of ACS sample for calibration (1-100, default: 100)\n')
-  cat('                              Below 100, use earnings from the tax shells\' ACS interface\n')
-  cat('  --sim-sample                Percentage of ACS sample for simulation (default: --calib-sample)\n')
-  cat('                              Must be <= --calib-sample. Sub-samples from calibration data\n')
+  cat('  --sim-sample                Percentage of ACS sample for simulation (1-100, default: 100).\n')
+  cat('                              Sub-samples households from the calibration data; processing and\n')
+  cat('                              calibration always use the full sample (--calib-sample, -a is\n')
+  cat('                              retired: only 100 is accepted)\n')
   cat('  --setup-only                Run processing + calibration only, skip simulation\n')
   cat('                              Useful for verifying setup before launching simulation jobs\n')
   cat('  --acs-only                  Run NSECE + ACS processing only (input to src/tax_shells/)\n')
+  cat('  --calib-care-target <x>     Target (a), center own-price elasticity (default -1.0)\n')
+  cat('  --calib-care-measure <m>    Target (a) outcome: participation (default) or hours\n')
+  cat('  --calib-emp-target <x>      Target (b), employment w.r.t. care cost (default -0.15)\n')
+  cat('  --calib-hours-target <x>    Target (c), hours w.r.t. income (default -0.05)\n')
+  cat('  --calib-emp-features <f>    Employment-model features: a named set (plus, the default: 16\n')
+  cat('                              features = base + region, household size, other household income; base:\n')
+  cat('                              13 features with the predicted wage) or a comma-separated list of\n')
+  cat('                              feature names\n')
+  cat('  --calib-emp-reuse <file>    Read the employment model from an earlier run\'s\n')
+  cat('                              calibration_employment_fit_<year>.rds instead of fitting it again (runs\n')
+  cat('                              that differ only in the elasticity targets)\n')
+  cat('  --calib-emp-check           Also compare the employment model with a multinomial logit\n')
+  cat('                              and a random forest, and test adding any of region, household size,\n')
+  cat('                              other household income that --calib-emp-features left out (none with\n')
+  cat('                              the default 16 features); saved with the calibration diagnostics\n')
   cat('  --n-draws-per-record, -n    Number of Monte Carlo epsilon draws per record (default: 10)\n')
   cat('                              Higher values reduce simulation noise but increase runtime\n')
+  cat('  --expected-only             Skip the Monte Carlo choice draws: outputs linear in choice\n')
+  cat('                              probabilities (allocation, employment, budget effects, mechanical\n')
+  cat('                              effect, expected child earnings) are computed exactly; poverty,\n')
+  cat('                              distributional tables and switch counts are not produced\n')
+  cat('                              (see README). Not combinable with -b. Ignores -n\n')
+  cat('  --solver-workers <n>        Worker processes that evaluate demand for the equilibrium solver\n')
+  cat('                              (default: the CPUs of the SLURM allocation; 1 = main process only).\n')
+  cat('                              Results do not depend on it beyond floating-point rounding\n')
+  cat('  --price-solver <name>       Equilibrium price solver: newton (default; Newton steps with\n')
+  cat('                              Broyden updates on the three sector gaps) or lbfgsb (the earlier\n')
+  cat('                              solver; several times more demand evaluations). Prices from the\n')
+  cat('                              two agree to about 1e-4 $/hour\n')
   cat('  --seed, -s                  Seed offset for Gumbel epsilon draws (default: 0)\n')
   cat('                              Different values produce different random draws for variance testing\n')
   cat('  --slurm-phase <phase>       SLURM job array phase: setup, year, or finalize\n')
@@ -292,12 +363,6 @@ print_usage <- function() {
   cat('                              Required when --slurm-phase is year\n')
   cat('  --fiscal-npv, -f            Enable fiscal NPV and child earnings calculations\n')
   cat('                              Requires Tax-Simulator-Full-MTR data (tax_units files)\n')
-  cat('  --calib-target1-name <name> First calibration target elasticity (default: part_cost)\n')
-  cat('                              Valid: part_wage, part_cost, paid_cost, hours_income\n')
-  cat('  --calib-target1-value <val> Value for first target (default: from constants.R)\n')
-  cat('  --calib-target2-name <name> Second calibration target elasticity (default: hours_income)\n')
-  cat('                              Valid: part_wage, part_cost, paid_cost, hours_income\n')
-  cat('  --calib-target2-value <val> Value for second target (default: -0.05 for hours_income)\n')
   cat('  --nsece-year <year>         NSECE survey year to calibrate on (default: 2019)\n')
   cat('                              2019 pairs with the 2019 ACS; 2024 pairs with the 2024 ACS.\n')
   cat('                              The ACS year is the model base year (dollars, growth, taxes).\n')
@@ -306,6 +371,10 @@ print_usage <- function() {
   cat('                              Produces regression.csv per common scenario in totals/\n')
   cat('  --no-price-wedge            Disable price wedge heterogeneity (set all wedges to 1.0)\n')
   cat('                              Useful for testing or isolating price heterogeneity effects\n')
+  cat('  --wedge-by-hours <mode>     Price wedges for part-time (under 20 hours a week) and full-time\n')
+  cat('                              care, per family and paid care type. scaled (default): the family\'s\n')
+  cat('                              wedge times the care type\'s factor for the hours. off: one wedge at\n')
+  cat('                              any hours. Calibration and simulation must use the same value\n')
   cat('  --no-labor-cost-multipliers Drop employer labor-cost multipliers (alias: --no-stanford-multipliers;\n')
   cat('                              on by default: 1.183 private centers, 1.471 public-school centers,\n')
   cat('                              1.096 home-based helpers, 0.80 home-based owner earnings discount)\n')
@@ -330,8 +399,8 @@ print_usage <- function() {
   cat('  Rscript src/main.R -r test --slurm-phase year --slurm-scratch slurm/scratch/test --slurm-year-index 1\n')
   cat('  Rscript src/main.R -r test --slurm-phase finalize --slurm-scratch slurm/scratch/test\n')
   cat('  Rscript src/main.R -r test -f  # Enable fiscal NPV calculations\n')
-  cat('  Rscript src/main.R -r test --calib-target1-name part_cost --calib-target1-value -0.15\n')
-  cat('  Rscript src/main.R -r test --calib-target1-name paid_cost --calib-target2-name hours_income\n')
+  cat('  Rscript src/main.R -r test -C 202509091920 --expected-only  # Expected values, no draws\n')
+  cat('  Rscript src/main.R -r test --calib-care-target -1.2 --calib-emp-target -0.15  # Other calibration targets\n')
 }
 
 
@@ -563,111 +632,203 @@ get_scenario_info <- function(scenario_id) {
 save_run_metadata <- function() {
 
   #----------------------------------------------------------------------------
-  # Saves run metadata to output folder for reproducibility.
-  # Creates a metadata/ subdirectory containing:
-  #   - run_info.txt: Command line args and runtime parameters
-  #   - runscript.csv: Copy of the runscript used for this run
+  # Writes the run's metadata file, metadata/run_metadata.yaml, at the start
+  # of the run: code version, what the run does, its settings, the chain of
+  # inputs, where it runs, and status 'did not finish'. The end of the run
+  # updates the status (finish_run_metadata()); main.R adds the calibration
+  # summary and price-model fingerprint once the estimation folder is filled
+  # (record_estimation_in_metadata()). See src/shared_functions/run_metadata.R.
   #
   # Params: none (uses global variables)
   #
   # Returns: nothing (side effects only)
   #----------------------------------------------------------------------------
 
-
-  # Create metadata directory
-  metadata_dir <- file.path(output_root, 'metadata')
-  dir.create(metadata_dir, showWarnings = FALSE)
-
-  # Build run info content
-  null_or_val <- function(x) {
+  global <- function(name, default = NULL) {
     #--------------------------------------------------------------------------
-    # Returns 'NULL' string if x is NULL, otherwise x.
-    #
-    # Params:
-    #   - x (any): Value to check
-    #
-    # Returns: (any) x or 'NULL' string
-    #--------------------------------------------------------------------------
-    if (is.null(x)) 'NULL' else x
-  }
-  exist_or_default <- function(name, default) {
-    #--------------------------------------------------------------------------
-    # Returns the value of a variable if it exists, otherwise the default.
+    # Value of a global variable, or a default when it is absent or NULL.
     #
     # Params:
     #   - name (chr): Variable name to look up
-    #   - default (any): Default value if variable does not exist
+    #   - default (any): Default value
     #
     # Returns: (any) Variable value or default
     #--------------------------------------------------------------------------
-    if (exists(name)) get(name) else default
+    value <- get0(name, envir = globalenv(), ifnotfound = NULL)
+    if (is.null(value)) default else value
   }
 
-  arg_fields <- list(
-    runscript_id             = runscript_id,
-    nsece_interface          = null_or_val(nsece_interface),
-    acs_interface            = null_or_val(acs_interface),
-    calibration_interface    = null_or_val(calibration_interface),
-    baseline_interface       = null_or_val(exist_or_default('baseline_interface', NULL)),
-    calib_sample             = calib_sample,
-    sim_sample               = sim_sample,
-    n_draws_per_record       = exist_or_default('n_draws_per_record', 10),
-    seed_offset              = exist_or_default('seed_offset', 0),
-    nsece_year               = exist_or_default('nsece_year', DEFAULT_NSECE_YEAR),
-    acs_base_year            = paste(acs_base_year, '(ACS year paired with the NSECE year; model base year)'),
-    slurm_phase              = null_or_val(slurm_phase),
-    slurm_scratch_dir        = null_or_val(slurm_scratch_dir),
-    slurm_year_index         = null_or_val(slurm_year_index),
-    fiscal_npv               = fiscal_npv,
-    disable_price_wedge      = exist_or_default('disable_price_wedge', FALSE),
-    disable_labor_cost_multipliers = exist_or_default('disable_labor_cost_multipliers', FALSE),
-    allow_old_tax_inputs     = exist_or_default('allow_old_tax_inputs', FALSE),
-    calib_target1_name       = exist_or_default('calib_target1_name', 'part_cost'),
-    calib_target1_value      = if (exists('calib_target1_value') && !is.null(calib_target1_value)) calib_target1_value else 'default',
-    calib_target2_name       = exist_or_default('calib_target2_name', 'hours_income'),
-    calib_target2_value      = if (exists('calib_target2_value') && !is.null(calib_target2_value)) calib_target2_value else 'default'
+  roots <- unique(c(default_paths$roots$output, default_paths$shared_output))
+  interfaces <- resolve_interface_hierarchy(nsece_interface, acs_interface, calibration_interface)
+  acs_only_run   <- isTRUE(global('acs_only', FALSE))
+  setup_only_run <- isTRUE(global('setup_only', FALSE))
+  in_array <- !is.null(slurm_phase)
+
+  # What each stage of the run does
+  stage <- function(source, skipped = NULL) {
+    if (!is.null(skipped)) return(skipped)
+    if (is.null(source)) 'ran in this run' else paste('copied from run', source)
+  }
+  stages <- list(
+    nsece_processing = stage(interfaces$nsece),
+    acs_processing   = stage(interfaces$acs),
+    calibration      = stage(interfaces$calibration, if (acs_only_run) 'not run (--acs-only)'),
+    simulation       = if (acs_only_run) 'not run (--acs-only)' else if (setup_only_run) 'not run (--setup-only)'
+                       else 'ran in this run'
   )
-  arg_lines <- paste('  ', names(arg_fields), ':', sapply(arg_fields, as.character))
+  run_type <- if (acs_only_run) 'processing' else if (setup_only_run) 'calibration' else 'simulation'
 
-  # Resolve data dependency paths (from config/default_paths.yaml) so every
-  # run records exactly which upstream data vintages it consumed
-  dependency_lines <- c(
-    paste('  ', 'input root', ':', default_paths$roots$input),
-    paste('  ', 'output root', ':', default_paths$roots$output),
-    sapply(names(default_paths$dependencies), function(dep) {
-      full_path <- gsub('//', '/', get_dependency_paths()[[dep]])
-      paste('  ', dep, ':', full_path)
-    })
+  # Calibration options apply where this run processes ACS data or
+  # calibrates; a run that copies a calibration carries that calibration's
+  # summary instead
+  calibrates <- is.null(interfaces$calibration) && !acs_only_run
+  calibration_options <- if (calibrates || is.null(interfaces$acs)) {
+    targets <- build_calibration_targets(
+      care_target  = global('calib_care_target'),
+      care_measure = global('calib_care_measure', 'participation'),
+      emp_target   = global('calib_emp_target'),
+      hours_target = global('calib_hours_target')
+    )
+    features <- global('calib_emp_features')
+    list(
+      method = 'inversion',
+      targets = list(
+        center_care_own_price = unname(targets[1]),
+        center_care_measure   = global('calib_care_measure', 'participation'),
+        employment_care_cost  = unname(targets[['employment_cost']]),
+        hours_income          = unname(targets[['hours_income']])
+      ),
+      employment_model_features = if (is.null(features)) 'default (plus)' else paste(features, collapse = ', '),
+      employment_model_reused_from = global('calib_emp_reuse'),
+      employment_model_check   = isTRUE(global('calib_emp_check', FALSE))
+    )
+  } else {
+    paste('not used: calibration copied from run', interfaces$calibration)
+  }
+
+  # Chain of inputs: the runs that made the data this run stands on
+  origin <- function(type) {
+    if (is.null(interfaces[[type]])) return(time_stamp)
+    trace_interface_origin(interfaces[[type]], type, roots)
+  }
+  shell_dir <- tryCatch(get_tax_shell_dir(acs_base_year), error = function(e) NULL)
+  shell_id <- tryCatch(suppressWarnings(read_shell_manifest(shell_dir)$shell_id), error = function(e) NULL)
+  dependencies <- lapply(get_dependency_paths(), function(p) gsub('//+', '/', p))
+  baseline_source <- global('baseline_interface')
+
+  # Calibration summary of a copied calibration (a run that calibrates gets
+  # its own once calibration has run)
+  calibration <- if (!is.null(interfaces$calibration)) {
+    source_dir <- find_run_dir(interfaces$calibration, roots)
+    if (!is.null(source_dir)) {
+      tryCatch(read_calibration_summary(file.path(source_dir, 'estimation'), acs_base_year, origin('calibration')),
+               error = function(e) NULL)
+    }
+  }
+
+  scenarios <- runscript_as_scenarios(runscript)
+  baseline_years <- as.integer(strsplit(as.character(runscript$years[1]), ':')[[1]])
+  workers <- global('solver_workers')
+
+  meta <- list(
+    run_id   = time_stamp,
+    run_type = run_type,
+    code     = collect_code_version('.'),
+    run      = list(
+      stages       = stages,
+      runscript_id = runscript_id,
+      scenarios    = scenarios,
+      years        = if (run_type == 'simulation') {
+        list(first = baseline_years[1], last = baseline_years[2],
+             count = baseline_years[2] - baseline_years[1] + 1L)
+      } else 'none simulated',
+      settings = list(
+        nsece_year             = as.integer(global('nsece_year', DEFAULT_NSECE_YEAR)),
+        acs_base_year          = as.integer(acs_base_year),
+        calib_sample_pct       = as.integer(calib_sample),
+        sim_sample_pct         = as.integer(sim_sample),
+        draws_per_record       = as.integer(global('n_draws_per_record', 10)),
+        expected_only          = isTRUE(global('expected_only', FALSE)),
+        seed_base              = as.integer(global('random_seed_base', 76)),
+        seed_offset            = as.integer(global('seed_offset', 0)),
+        price_solver           = global('price_solver', 'newton'),
+        solver_workers         = if (in_array) 'set by each year job (see year_jobs)' else solver_default_workers(),
+        solver_workers_set_by  = if (!is.null(workers) && !in_array) '--solver-workers'
+                                 else 'default: CPUs of the SLURM allocation, else 1',
+        price_wedges           = !isTRUE(global('disable_price_wedge', FALSE)),
+        price_wedges_by_hours  = describe_wedge_by_hours(global('wedge_by_hours', 'off')),
+        labor_cost_multipliers = !isTRUE(global('disable_labor_cost_multipliers', FALSE)),
+        employment_targeting   = list(
+          enabled   = !isTRUE(global('disable_employment_targeting', FALSE)),
+          base_year = NULL
+        ),
+        weight_rule            = SIM_WEIGHT_RULE,
+        reference_labor_rule   = REFERENCE_LABOR_RULE,
+        fiscal_npv             = isTRUE(global('fiscal_npv', FALSE)),
+        allow_old_tax_inputs   = isTRUE(global('allow_old_tax_inputs', FALSE)),
+        reference_run          = global('reference_interface')
+      ),
+      calibration_options = calibration_options,
+      command_line = paste(c('Rscript src/main.R', commandArgs(trailingOnly = TRUE)), collapse = ' ')
+    ),
+    calibration = calibration %||% if (acs_only_run) {
+      'none (--acs-only)'
+    } else if (calibrates) {
+      'not yet run'
+    } else {
+      paste('not found at the start of the run: demand parameters of run', interfaces$calibration)
+    },
+    inputs = list(
+      calibration_run_id    = if (acs_only_run) NULL else origin('calibration'),
+      acs_interface         = origin('acs'),
+      nsece_interface       = origin('nsece'),
+      nsece_year            = as.integer(global('nsece_year', DEFAULT_NSECE_YEAR)),
+      acs_base_year         = as.integer(acs_base_year),
+      tax_shells            = list(id = shell_id, folder = if (is.null(shell_dir)) NULL else gsub('//+', '/', shell_dir),
+                                   checked_against_run_data = FALSE),
+      price_models          = 'not yet recorded',
+      baseline_reuse_source = baseline_source,
+      data_dependencies     = c(list(input_root = default_paths$roots$input,
+                                     output_root = default_paths$roots$output),
+                                dependencies)
+    ),
+    environment = collect_run_environment()
   )
 
-  run_info <- c(
-    'ECEC Simulator Run Metadata',
-    paste(rep('=', 50), collapse = ''),
-    '',
-    paste('Timestamp:', time_stamp),
-    paste('Run Date:', format(Sys.time(), '%Y-%m-%d %H:%M:%S')),
-    '',
-    'Command Line Arguments:',
-    paste(rep('-', 30), collapse = ''),
-    arg_lines,
-    '',
-    'Raw Command Line (if non-interactive):',
-    paste(rep('-', 30), collapse = ''),
-    paste(' ', paste(commandArgs(trailingOnly = TRUE), collapse = ' ')),
-    '',
-    'Data Dependencies (from config/default_paths.yaml):',
-    paste(rep('-', 30), collapse = ''),
-    dependency_lines
-  )
+  start_run_metadata(output_root, meta, scope = if (in_array) 'setup' else 'run')
+  cat('Run metadata:', run_metadata_path(output_root), '\n')
+}
 
-  # Write run info
-  writeLines(run_info, file.path(metadata_dir, 'run_info.txt'))
 
-  # Copy runscript to metadata folder
-  runscript_source <- file.path('./config/runscripts/', paste0(runscript_id, '.csv'))
-  file.copy(runscript_source, file.path(metadata_dir, 'runscript.csv'))
 
-  cat('Run metadata saved to', metadata_dir, '\n')
+record_estimation_in_metadata <- function() {
+
+  #----------------------------------------------------------------------------
+  # Adds to the run's metadata file what is known once its estimation folder
+  # is filled (processing and calibration run or copied): the calibration
+  # summary from the run's own demand parameters, the fingerprint of its
+  # price models, and the base year of employment targeting.
+  #
+  # Params: none (uses global variables)
+  #
+  # Returns: nothing (side effects only)
+  #----------------------------------------------------------------------------
+
+  estimation_dir <- file.path(output_root, 'estimation')
+  price_models <- tryCatch(fingerprint_price_models(estimation_dir, nsece_year), error = function(e) NULL)
+  try_update_run_metadata(output_root, function(meta) {
+    summary <- tryCatch(
+      read_calibration_summary(estimation_dir, acs_base_year, meta$inputs$calibration_run_id),
+      error = function(e) NULL
+    )
+    if (!is.null(summary)) {
+      meta$calibration <- summary
+      meta$run$settings$employment_targeting$base_year <- summary$year
+    }
+    if (!is.null(price_models)) meta$inputs$price_models <- price_models
+    meta
+  })
+  invisible(NULL)
 }
 
 
@@ -725,9 +886,9 @@ if (seed_offset != 0) {
 }
 output_root <- file.path(default_paths$roots$output, time_stamp)
 
-# Save run metadata (command line args and runscript) for reproducibility.
-# SLURM year and finalize jobs write into the setup job's folder
-# (restore_globals_from_config()), so they create none of their own
+# Create the run folder. main.R then writes its metadata file
+# (save_run_metadata()). SLURM year and finalize jobs write into the setup
+# job's folder (restore_globals_from_config()), so they create none of their own
 if (is.null(slurm_phase) || slurm_phase == 'setup') {
   # Two runs started in the same minute: the second takes the next free name.
   # dir.create() reports whether it made the folder, so only one run gets each
@@ -743,5 +904,4 @@ if (is.null(slurm_phase) || slurm_phase == 'setup') {
     time_stamp  <- paste0(base_stamp, '_', run_number)
     output_root <- file.path(default_paths$roots$output, time_stamp)
   }
-  save_run_metadata()
 }

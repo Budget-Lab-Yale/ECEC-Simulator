@@ -7,19 +7,27 @@
 
 
 
-initialize_simulation <- function() {
+initialize_simulation <- function(for_reference_labor = FALSE) {
 
   #----------------------------------------------------------------------------
   # Initialize simulation context with all configuration and base data.
   # Loads scenarios, microdata, supply/demand parameters, price models,
   # and computes caches needed for the simulation loop.
   #
-  # Params: none
+  # Params:
+  #   - for_reference_labor (logical): TRUE when compute_reference_labor()
+  #       calls this at the end of calibration: the full calibration sample
+  #       is kept whatever --sim-sample says, and the reference labor
+  #       quantity, which does not exist yet, is not read
   #
   # Returns: (list) simulation context containing scenarios, microdata,
   #   supply/demand params, macro projections, summary accumulators,
   #   price models, and cached price wedges
   #----------------------------------------------------------------------------
+
+  # The reference labor quantity is a property of the calibration: always on
+  # the calibration's sample
+  if (for_reference_labor) sim_sample <- calib_sample
 
   all_scenarios <- runscript %>%
     pull(id) %>%
@@ -51,7 +59,6 @@ initialize_simulation <- function() {
   tax_shell_id <- validate_tax_shells(
     data_dir           = file.path(output_root, 'estimation', 'data'),
     base_year          = acs_base_year,
-    sample_pct         = calib_sample,
     demand_params_path = file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
   )
   write_shell_record(tax_shell_id)
@@ -89,21 +96,30 @@ initialize_simulation <- function() {
       cat('  SPM data loaded for poverty analysis\n')
     }
 
-    # Read enrollment tables (diagnostics/debugging only - skip during SLURM setup
-    # to reduce parallel_ctx.rds size)
-    if (is.null(slurm_phase) || slurm_phase != 'setup') {
-      enrollment_path <- file.path(base_path, paste0('acs_enrollment_', acs_base_year, '.csv'))
-      enrollment_joint_path <- file.path(base_path, paste0('acs_enrollment_joint_', acs_base_year, '.csv'))
-
-      if (file.exists(enrollment_path)) {
-        sim_base_hh$enrollment <- tibble(fread(enrollment_path))
-      }
-      if (file.exists(enrollment_joint_path)) {
-        sim_base_hh$enrollment_joint <- tibble(fread(enrollment_joint_path))
-      }
-    }
+    # The enrollment tables (acs_enrollment_<year>.csv, acs_enrollment_joint_
+    # <year>.csv.gz) are not read: nothing in the simulation uses them
+    # (calibration reads its own copy), and the joint table alone took about
+    # 5 s to read and stayed in memory for the whole run
   }
 
+
+  # Per-family preferences (inversion calibration: demand_params has
+  # per_family_preferences) hold each family's own calibration price wedges:
+  # care_alpha = lambda log q - beta u(NI at those wedges). The wedges are
+  # random draws over the rows of the tables passed to
+  # compute_price_wedge_cache(), so a sub-sample would give every family new
+  # draws, and families whose new draw is low would crowd into paid care.
+  # With such demand files the wedges are drawn on the full tables, as in
+  # calibration, and then cut to the sample. Fitted preferences (the default
+  # calibration) do not depend on a family's own draw; those runs are
+  # unchanged
+  wedge_tables_full <- NULL
+  if (sim_sample < calib_sample) {
+    demand_file <- file.path(output_root, 'estimation', paste0('demand_params_', acs_base_year, '.yaml'))
+    if (file.exists(demand_file) && isTRUE(read_yaml(demand_file)$per_family_preferences)) {
+      wedge_tables_full <- sim_base_hh[c('parent_units', 'children', 'households')]
+    }
+  }
 
   # Sub-sample households for simulation if sim_sample < calib_sample
   if (sim_sample < calib_sample) {
@@ -210,11 +226,28 @@ initialize_simulation <- function() {
           'so labor demand and payroll subsidies count cost hours. Rerun 1a to separate them.\n')
     }
 
+    # Reference labor quantity L_0 of the wage equation: the calibrated
+    # model's own labor demand at base prices in the data year, fixed over the
+    # projection (compute_reference_labor(), end of calibration). The supply
+    # file's provider-side workforce is kept for reference only (L_provider)
+    L_provider <- c(supply_yaml_data$labor_supply$no_ba, supply_yaml_data$labor_supply$ba)
+    if (for_reference_labor) {
+      L_reference <- L_provider  # placeholder: the caller evaluates demand only
+    } else {
+      reference_labor <- read_reference_labor(file.path(output_root, 'estimation'), acs_base_year)
+      L_reference <- c(reference_labor$labor_demand$no_ba, reference_labor$labor_demand$ba)
+      cat(sprintf(paste0('  Reference labor quantity (model labor demand at base prices, %d; billion worker hours): ',
+                         'no BA %.4f, BA %.4f (supply file\'s provider-side workforce: %.4f, %.4f)\n'),
+                  as.integer(acs_base_year), L_reference[1] / 1e9, L_reference[2] / 1e9,
+                  L_provider[1] / 1e9, L_provider[2] / 1e9))
+    }
+
     base_supply_params <- list(
       L_req   = L_req,
       M       = M,
       w       = c(supply_yaml_data$wages$no_ba, supply_yaml_data$wages$ba),
-      L       = c(supply_yaml_data$labor_supply$no_ba, supply_yaml_data$labor_supply$ba),
+      L       = L_reference,
+      L_provider = L_provider,
       e       = c(supply_yaml_data$elasticities$no_ba, supply_yaml_data$elasticities$ba),
       delta_0 = c(
         supply_yaml_data$per_unit_residual$unpaid_center_based,
@@ -273,6 +306,16 @@ initialize_simulation <- function() {
             stop(paste0('Missing beta/rho for type ', pu_type, ' in demand_params.yaml'))
           }
         }
+      } else if (identical(demand_yaml_data$model, 'nested_logit')) {
+        # Nested logit: one beta, rho and nest parameter lambda
+        if (is.null(demand_yaml_data$lambda)) {
+          stop('demand_params.yaml: nested_logit model without lambda. Re-run calibration.')
+        }
+        uniform_params <- list(model = 'nested_logit', beta = demand_yaml_data$beta,
+                               rho = demand_yaml_data$rho, lambda = demand_yaml_data$lambda)
+        base_demand_params <- setNames(rep(list(uniform_params), length(pu_types)), pu_types)
+        cat('  Demand model: nested logit (beta', signif(uniform_params$beta, 4), ', rho',
+            round(uniform_params$rho, 4), ', lambda', round(uniform_params$lambda, 3), ')\n')
       } else if (!is.null(demand_yaml_data$beta) && !is.null(demand_yaml_data$rho)) {
         uniform_params <- list(beta = demand_yaml_data$beta, rho = demand_yaml_data$rho)
         base_demand_params <- setNames(rep(list(uniform_params), length(pu_types)), pu_types)
@@ -302,19 +345,28 @@ initialize_simulation <- function() {
       alpha_path <- file.path(estimation_dir, paste0('alpha_', pu_type, '_', calibration_year, '.rds'))
       if (file.exists(alpha_path)) {
         alpha_data <- readRDS(alpha_path)
-        base_demand_params[[pu_type]]$alpha <- alpha_data$alpha
-        base_demand_params[[pu_type]]$row_ids <- alpha_data$row_ids
+        if (identical(base_demand_params[[pu_type]]$model, 'nested_logit')) {
+          # Per-row nested-logit inputs (export_nested_demand())
+          if (!identical(alpha_data$model, 'nested_logit')) {
+            stop('3a: ', alpha_path, ' is not a nested-logit demand file but demand_params.yaml is. Re-run calibration.')
+          }
+          base_demand_params[[pu_type]]$nested <- alpha_data
+          base_demand_params[[pu_type]]$row_ids <- alpha_data$row_ids
+        } else {
+          base_demand_params[[pu_type]]$alpha <- alpha_data$alpha
+          base_demand_params[[pu_type]]$row_ids <- alpha_data$row_ids
+        }
       }
     }
 
-    # Load other_paid_base_price from price models cache
-    price_models_path <- get_price_model_cache_path(nsece_year)
-    if (file.exists(price_models_path)) {
-      price_qrf_models <- readRDS(price_models_path)
-      base_demand_params$other_paid_base_price <- price_qrf_models$summary_stats$other_paid_base_price
-      if (!is.null(base_demand_params$other_paid_base_price)) {
-        cat('  Loaded other_paid_base_price: $', round(base_demand_params$other_paid_base_price, 2), '/hr\n', sep = '')
-      }
+    # Price models of this run's interface (read once; the price wedge cache
+    # below uses the same models). load_price_models() stops if the
+    # interface does not hold them and the code folder's cache cannot be
+    # shown to belong to it
+    price_qrf_models <- load_price_models(nsece_year, estimation_dir)
+    base_demand_params$other_paid_base_price <- price_qrf_models$summary_stats$other_paid_base_price
+    if (!is.null(base_demand_params$other_paid_base_price)) {
+      cat('  Loaded other_paid_base_price: $', round(base_demand_params$other_paid_base_price, 2), '/hr\n', sep = '')
     }
 
     base_demand_params$calibration_year <- calibration_year
@@ -342,18 +394,56 @@ initialize_simulation <- function() {
     )
   }
 
+  # Base employment rates of the targeting groups, on the data year's
+  # weights: computed here, on the base tables before any aging, once per run
+  # (compute_base_employment_rates()). With --sim-sample below 100 they are
+  # the rates of the simulated sample, the population the targets are solved on
+  base_employment_rates <- NULL
+  if (!(exists('disable_employment_targeting') && isTRUE(disable_employment_targeting))) {
+    base_employment_rates <- compute_base_employment_rates(sim_base_hh$parent_units, sim_base_hh$children)
+    cat('  Base employment rates for targeting (data year ', acs_base_year, ', un-aged weights): ',
+        paste(sprintf('%s %.4f', names(base_employment_rates), base_employment_rates), collapse = ', '), '\n', sep = '')
+  }
+
   # Load price models and compute price_wedge cache
   price_models <- {
-    price_qrf_models <- readRDS(get_price_model_cache_path(nsece_year))
     list(price_qrf_models = price_qrf_models)
   }
 
-  cached_price_wedge <- compute_price_wedge_cache(
-    parent_units = sim_base_hh$parent_units,
-    children     = sim_base_hh$children,
-    households   = sim_base_hh$households,
-    qrf_models   = price_models$price_qrf_models
-  )
+  # --wedge-by-hours: per-family preferences were solved at the calibration's
+  # wedges, so the simulation must use the same setting
+  calib_wedge_by_hours <- read_yaml(file.path(output_root, 'estimation',
+                                              paste0('demand_params_', acs_base_year, '.yaml')))$wedge_by_hours
+  if (is.null(calib_wedge_by_hours)) calib_wedge_by_hours <- 'off'
+  if (!identical(calib_wedge_by_hours, get_wedge_by_hours())) {
+    stop('--wedge-by-hours mismatch: the calibration used "', calib_wedge_by_hours,
+         '", this run asks for "', get_wedge_by_hours(), '".\n',
+         '  Pass --wedge-by-hours ', calib_wedge_by_hours, ', or recalibrate with the setting you want.')
+  }
+  wedge_by_hours_models <- load_wedge_by_hours(nsece_year, estimation_dir, get_wedge_by_hours())
+
+  if (is.null(wedge_tables_full)) {
+    cached_price_wedge <- compute_price_wedge_cache(
+      parent_units   = sim_base_hh$parent_units,
+      children       = sim_base_hh$children,
+      households     = sim_base_hh$households,
+      qrf_models     = price_models$price_qrf_models,
+      wedge_by_hours = get_wedge_by_hours(),
+      by_hours       = wedge_by_hours_models
+    )
+  } else {
+    cat('  Per-family preferences with a sub-sample: price wedges drawn on the full tables, as in calibration\n')
+    cached_price_wedge <- compute_price_wedge_cache(
+      parent_units = wedge_tables_full$parent_units,
+      children     = wedge_tables_full$children,
+      households   = wedge_tables_full$households,
+      qrf_models   = price_models$price_qrf_models,
+      wedge_by_hours = get_wedge_by_hours(),
+      by_hours       = wedge_by_hours_models
+    ) %>%
+      semi_join(distinct(sim_base_hh$parent_units, hh_id, parent_unit_id), by = c('hh_id', 'parent_unit_id'))
+    rm(wedge_tables_full)
+  }
 
   # Optionally disable price wedge heterogeneity (set all wedges to 1.0)
   if (exists('disable_price_wedge') && isTRUE(disable_price_wedge)) {
@@ -369,7 +459,7 @@ initialize_simulation <- function() {
     baseline_info            = baseline_info,
     counterfactual_infos     = counterfactual_infos,
     years_to_run             = baseline_info$years,
-    baseline_emp_rates_2019  = NULL,
+    base_employment_rates    = base_employment_rates,
     sim_base_hh              = sim_base_hh,
     base_supply_params       = base_supply_params,
     base_demand_params       = base_demand_params,

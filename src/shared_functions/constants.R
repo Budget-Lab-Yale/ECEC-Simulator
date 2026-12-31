@@ -106,7 +106,7 @@ ACS_REF_PERIOD_SCALAR <- list(
 #       stand-in.
 #------------------------------------------------------------------------------
 
-DEFAULT_NSECE_YEAR <- 2019
+DEFAULT_NSECE_YEAR <- 2024  # production; 2019 for comparison (Harris, 2026-12-17)
 
 NSECE_ACS_YEAR_PAIRS <- c(
   '2019' = 2019,
@@ -144,8 +144,62 @@ LABOR_COST_MULTIPLIERS <- c(
 
 
 #------------------------------------------------------------------------------
+# Price-Wedge Models (household price / provider price, by care type)
+#------------------------------------------------------------------------------
+
+# One specification per care type, picked by household-grouped 5-fold CV on
+# the 2024 NSECE (tests/analyze_price_wedge_cv.R; pinball loss averaged over
+# percentiles 1-99; simplest model within 1 SE of the best). Used for 2019
+# runs too, so the two survey years differ only in data. Held-out loss vs the
+# previous forest (mtry 4, ~20 providers per leaf): -14% to -19% in 2024.
+#   - type 'qrf': quantile forest on income percentile, region, number of
+#       parents and child age, trained on a 50,000-row survey-weighted
+#       resample; min_original_per_leaf = leaf size in ORIGINAL providers;
+#       mtry = split candidates per node
+#   - type 'income3': survey-weighted quantiles within household income
+#       terciles (percentiles 1-33, 34-66, 67-100)
+PRICE_WEDGE_SPECS <- list(
+  center_low_price  = list(type = 'qrf', min_original_per_leaf = 20,  mtry = 1),
+  center_high_price = list(type = 'income3'),
+  home_price        = list(type = 'qrf', min_original_per_leaf = 40,  mtry = 2),
+  other_paid_price  = list(type = 'qrf', min_original_per_leaf = 160, mtry = 2)
+)
+
+# Income-tercile breaks for 'income3' wedge models (percentiles 1-100)
+PRICE_WEDGE_INCOME_BREAKS <- c(0, 33, 66, 100)
+
+# Price wedges by hours of care (--wedge-by-hours scaled, the default; off =
+# one wedge per family and care type at any hours). A survey arrangement
+# under WEDGE_HOURS_CUT hours a week is part-time, one at or above it
+# full-time
+WEDGE_HOURS_CUT <- 20
+
+# Price-wedge columns (price_wedge.<type>) and the model behind each
+PRICE_WEDGE_TYPES <- c(
+  center_low  = 'center_low_price',
+  center_high = 'center_high_price',
+  home        = 'home_price',
+  other_paid  = 'other_paid_price'
+)
+
+# Lowest and highest wedge a family can be given, by type (Home-Based allows
+# exactly 0: unpaid users)
+PRICE_WEDGE_BOUNDS <- list(
+  center_low  = c(0.1, 5.0),
+  center_high = c(0.1, 5.0),
+  home        = c(0.0, 5.0),
+  other_paid  = c(0.1, 5.0)
+)
+
+
+
+#------------------------------------------------------------------------------
 # Equilibrium Solver Settings
 #------------------------------------------------------------------------------
+
+# Offset of the nested logit's nest-shock seed from the type's draw seed
+# (draw_nested_choices(); same in every scenario for common random numbers)
+NESTED_ETA_SEED_OFFSET <- 7919L
 
 # Initial prices for optimizer (sector 1 fixed at 0)
 INITIAL_PRICES <- c(0, 1, 1, 1)
@@ -183,26 +237,56 @@ INFEASIBLE_NET_INCOME <- -1e9
 # Used when computing log-probabilities for discrete simulation with Gumbel shocks
 LOG_PROB_FLOOR <- 1e-300
 
-# Minimum share floor to avoid log(0) in elasticity calculations
-# Used when computing employment and care shares for percentage changes
-SHARE_FLOOR <- 1e-12
+# Rule for the simulation's weights and budget totals. Written into every
+# baseline's baseline_equilibrium_<year>.rds and checked by -b
+# (check_baseline_weight_rule()): a baseline solved under another rule has
+# other aged weights, employment-target populations and budget totals, and
+# cannot be reused. Change the value whenever the aging of weights or the
+# weights of the budget totals change.
+#   'family_follows_children_2026_12_25': families with a child under 5 are
+#   aged with their children's growth factors (age_demographics()), and
+#   child-level dollars are summed with children's weights
+#   (get_budget_weights())
+SIM_WEIGHT_RULE <- 'family_follows_children_2026_12_25'
 
-# Default care demand elasticity target (Herbst 2023 meta-analysis)
-# This is the standard value used in processing.R
-DEFAULT_CARE_ELASTICITY_TARGET <- -0.468
+# Rule for the reference labor quantity L_0 of the wage equation
+# (w = w_0 x wage growth x (L / L_0)^(1/e)): the calibrated model's own labor
+# demand at base prices in the data year, held fixed over the projection
+# (compute_reference_labor(), run at the end of calibration). Recorded in
+# reference_labor_<year>.yaml and the run metadata; read_reference_labor()
+# stops on a calibration made under another rule. Before Dec 29, 2026, L_0
+# was the provider-reported workforce of the supply file
+REFERENCE_LABOR_RULE <- 'model_labor_demand_at_base_prices_fixed_2026_12_29'
 
-# Care cost employment elasticity target for demand calibration
-# Measures employment response to childcare cost changes
-# Alpha-based CRRA utility model: V = beta * u(NI) where NI = Y - C
+# Own-price elasticity of paid center-based care (High- and Low-Priced Center-Based):
+# target (a) of the calibration, a participation elasticity (use
+# of those two options), all families with children under 5. -1.0 (Harris,
+# Dec 19 2026): median of the five literature estimates of center use among
+# all families, working or not (Blau & Hagy -0.24, Chaplin et al. -0.62,
+# Heeb & Kilburn -0.97, Michalopoulos & Robins ~-1.0, Powell -1.40;
+# hre2/elasticity_audit/elasticity_audit_summary.md). Replaces -0.468 (a
+# spreadsheet artifact) and the interim -1.3 (Stanford team's review).
+# Decided Dec 25, 2026 (Harris Eppsteiner, John Ricco, Anna Rachwalski) after
+# full-sample runs of the inversion calibration at -1.0 to -1.4
+# (hre2/v2dev_review/inversion_full_sample.md)
+DEFAULT_CARE_ELASTICITY_TARGET <- -1.0
+
+# Search for (beta, rho, lambda) (calibrate_outer_inversion()): the targets
+# count as met once every one is within about 1% (squared relative error
+# summed over the three targets below 3e-4)
+CALIB_OUTER_STOP_TOL <- 3e-4
+
+# Starting point (beta, rho, lambda) of the search. Near where target (a) of
+# about -1.0 to -1.3 sits at lambda near 1 (Dec 17-18 diagnostics)
+CALIB_DEFAULT_START <- c(beta = 3e-4, rho = 0.06, lambda = 0.9)
+
+# Caregiver employment w.r.t. child care cost, target (b) of the calibration
+# CRRA utility model: V = beta * u(NI) where NI = Y - C
 DEFAULT_CARE_COST_ELASTICITY_TARGET <- -0.15
 
-# Wage elasticity target for demand calibration
-# Measures employment response to wage changes
-DEFAULT_WAGE_ELASTICITY_TARGET <- 0.35
-
-# Paid care elasticity target for demand calibration
-# Measures paid care hours response to cost changes
-DEFAULT_PAID_CARE_ELASTICITY_TARGET <- -0.5
+# Caregiver work hours w.r.t. non-labor income (lump sum), target (c) of the
+# calibration
+DEFAULT_INCOME_ELASTICITY_TARGET <- -0.05
 
 
 
@@ -269,16 +353,6 @@ SIMULATION_VARIABLE_COLS <- c(
   'wage_growth_factor_2019',
   'wage_growth_factor_2026'
 )
-
-
-
-#------------------------------------------------------------------------------
-# Hours, weeks under work choices not made (1b fill_cf_hours_weeks()) --
-# regression forests per work state (pt, ft), target (hours, weeks)
-#------------------------------------------------------------------------------
-
-CF_HOURS_RF_NUM_TREES     <- 1000L  # Trees per forest -- 2026-12-08 settings test: 1000 trees, mtry all, min node 5 cut annual-hours MAE 17-27% (seeds 77-80 confirmed)
-CF_HOURS_RF_MIN_NODE_SIZE <- 5L     # ranger min.node.size
 
 
 

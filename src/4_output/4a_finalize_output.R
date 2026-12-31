@@ -86,6 +86,13 @@ finalize_simulation <- function(sim_ctx) {
       fwrite(convert_to_fiscal_year(summaries$fiscal_cost),
              file.path(output_dir, 'budget_effect.csv'), na = 'NA')
     }
+
+    # Expected-only runs: say which outputs are expectations and which are
+    # missing (see 3e_expected_only.R)
+    if (exists('expected_only') && isTRUE(expected_only)) {
+      writeLines(expected_only_note(),
+                 file.path(scenario_info$paths$output, 'totals', 'EXPECTED_ONLY.txt'))
+    }
   }
 
 
@@ -409,6 +416,16 @@ finalize_simulation <- function(sim_ctx) {
 
     wb <- createWorkbook()
 
+    # Cell styles are applied in batches (excel_style_queue.R): styling cell by
+    # cell was most of this function's time. Every other addStyle() call
+    # below goes through the wrapper, which applies the queued cells first,
+    # so styles land in the order they were asked for
+    style_queue <- new_excel_style_queue(wb)
+    addStyle <- function(...) {
+      style_queue$flush()
+      openxlsx::addStyle(...)
+    }
+
     make_style <- function(halign = 'right', fgFill = '#FFFFFF', numFmt = 'GENERAL',
                            fontSize = 11, fontColour = '#000000', textDecoration = NULL,
                            borderColour = '#D9D9D9', wrapText = FALSE) {
@@ -472,7 +489,7 @@ finalize_simulation <- function(sim_ctx) {
       #------------------------------------------------------------------------
 
       writeData(wb, sheet, value, startRow = row, startCol = col)
-      addStyle(wb, sheet, style, rows = row, cols = col)
+      style_queue$add(sheet, style, row, col)
     }
 
     write_year_header <- function(sheet, yr, n_cols, current_row, header_row) {
@@ -1258,6 +1275,7 @@ finalize_simulation <- function(sim_ctx) {
       }
     }
 
+    style_queue$flush()
     excel_path <- file.path(output_dir, paste0('summary_', scenario_id, '.xlsx'))
     saveWorkbook(wb, excel_path, overwrite = TRUE)
     cat('  Excel summary saved:', excel_path, '\n')

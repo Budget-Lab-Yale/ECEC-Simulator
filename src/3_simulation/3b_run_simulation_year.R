@@ -127,24 +127,21 @@ run_simulation_year <- function(sim_ctx, year) {
 
   target_emp_rates <- NULL
   if (employment_targeting_enabled) {
-    # Targets are group-specific primary-caregiver employment rates:
-    #   target_g(year) = emp_rate_g(2019) * overall_emp_growth(year vs 2019)
-    # Note: RF probabilities (p_employment.pt, p_employment.ft) are from 2019
-    # calibration and don't change by simulation year, so we can compute baseline
-    # rates from any year's parent_units data.
+    # Group targets: the data year's base rate of each group (computed once,
+    # on un-aged weights, in initialize_simulation()) times the projected
+    # growth of the group's employment rate from the data year to this year
     demand_base_year <- as.integer(sim_ctx$base_demand_params$calibration_year %||% 2019)
-
-    if (is.null(sim_ctx$baseline_emp_rates_2019)) {
-      sim_ctx$baseline_emp_rates_2019 <- compute_baseline_employment_rates(parent_units_list)
+    if (is.null(sim_ctx$base_employment_rates)) {
+      stop('Employment targeting is on but the simulation context holds no base employment rates. ',
+           'initialize_simulation() computes them; rerun from the start.')
     }
 
-    growth_factor <- get_employment_rate_growth_factor(
-      macro_projections = sim_ctx$macro_projections,
-      base_year = demand_base_year,
-      target_year = year
+    target_emp_rates <- get_employment_targets(
+      base_employment_rates = sim_ctx$base_employment_rates,
+      macro_projections     = sim_ctx$macro_projections,
+      base_year             = demand_base_year,
+      year                  = year
     )
-
-    target_emp_rates <- pmin(sim_ctx$baseline_emp_rates_2019 * growth_factor, 0.999999)
 
     cat('  Employment targeting:\n')
     for (g in EMPLOYMENT_TARGETING_GROUPS) {
@@ -160,6 +157,9 @@ run_simulation_year <- function(sim_ctx, year) {
 
   use_baseline_interface <- exists('baseline_interface') && !is.null(baseline_interface)
 
+  # --expected-only: no choice draws; probability-linear outputs only (3e)
+  run_expected_only <- exists('expected_only') && isTRUE(expected_only)
+
   if (use_baseline_interface) {
     cat('\n  --- Baseline (reusing interface', baseline_interface, ') ---\n')
 
@@ -174,7 +174,8 @@ run_simulation_year <- function(sim_ctx, year) {
       n_draws_per_record    = n_draws_per_record,
       wage_growth_factor_2019 = wage_growth_factor_2019,
       wage_growth_factor_2026 = wage_growth_factor_2026,
-      policies                = load_scenario_policies(baseline_info, credit_params)
+      policies                = load_scenario_policies(baseline_info, credit_params),
+      target_employment_rates = target_emp_rates
     )
 
     # Port the source run's baseline outputs (record-level parent units,
@@ -196,7 +197,8 @@ run_simulation_year <- function(sim_ctx, year) {
       year_seed          = year_seed,
       macro_projections  = sim_ctx$macro_projections,
       target_employment_rates = target_emp_rates,
-      credit_params      = credit_params
+      credit_params      = credit_params,
+      expected_only      = run_expected_only
     )
   }
 
@@ -272,7 +274,10 @@ run_simulation_year <- function(sim_ctx, year) {
   )
   accumulate(baseline_id, baseline_year_summaries)
 
-  sim_ctx$baseline_results[[as.character(year)]] <- NULL
+  # Only this year's baseline is read (by its counterfactuals below). Earlier
+  # years' results, each with one row per household and draw, were kept in
+  # sim_ctx until the end of the run: about 3 GB per year at full sample
+  sim_ctx$baseline_results <- list()
   if (baseline_result$converged) {
     sim_ctx$baseline_results[[as.character(year)]] <- baseline_result
   }
@@ -281,7 +286,7 @@ run_simulation_year <- function(sim_ctx, year) {
   runs_distributional <- vapply(counterfactual_ids, function(id) {
     isTRUE(sim_ctx$years_to_run[which(counterfactual_infos[[id]]$phase_in >= 1.0)[1]] == year)
   }, logical(1))
-  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional)) {
+  baseline_pc_list <- if (baseline_result$converged && any(runs_distributional) && !run_expected_only) {
     compute_household_components(baseline_result, load_scenario_policies(baseline_info, credit_params),
                                  baseline_result$prices, year, demand_params, supply_params$cpi_factor,
                                  net_income_only = TRUE)
@@ -303,7 +308,9 @@ run_simulation_year <- function(sim_ctx, year) {
       # Distributional impact runs at first year of full phase-in (or year 1 if no phase-in)
       dist_idx <- which(scenario_info$phase_in >= 1.0)[1]
       distributional_year <- sim_ctx$years_to_run[dist_idx]
-      is_distributional_year <- (year == distributional_year)
+      # A run that ends before full phase-in has no such year (NA): no
+      # distributional table, as in any other year
+      is_distributional_year <- isTRUE(year == distributional_year)
 
       run_fiscal_npv <- exists('fiscal_npv') && fiscal_npv
       baseline_year_result <- sim_ctx$baseline_results[[as.character(year)]]
@@ -330,7 +337,8 @@ run_simulation_year <- function(sim_ctx, year) {
         target_employment_rates = target_emp_rates,
         baseline_employment_shifts = baseline_result$employment_shifts,
         credit_params      = credit_params,
-        solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices
+        solved_prices      = if (baseline_result$converged && has_baseline_policies(scenario_info, baseline_info)) baseline_result$prices,
+        expected_only      = run_expected_only
       )
 
       # Update warm start for next year
@@ -438,8 +446,14 @@ run_simulation_year <- function(sim_ctx, year) {
         }
       }
 
+      # Distributional and poverty tables are nonlinear in the choice: not
+      # available without draws
+      if (run_expected_only && is_first_year) {
+        cat('  --expected-only: skipping distributional and poverty impact (need choice draws)\n')
+      }
+
       # Compute distributional impact (at full phase-in year)
-      if (is_distributional_year && result$converged && !is.null(baseline_year_result)) {
+      if (is_distributional_year && result$converged && !is.null(baseline_year_result) && !run_expected_only) {
         distributional_impact <- aggregate_year_distributional_impact(
           baseline_result    = baseline_year_result,
           policy_result      = result,
@@ -468,7 +482,7 @@ run_simulation_year <- function(sim_ctx, year) {
       }
 
       # Compute poverty impact (first year only)
-      if (is_first_year && result$converged && !is.null(baseline_year_result)) {
+      if (is_first_year && result$converged && !is.null(baseline_year_result) && !run_expected_only) {
         if (!is.null(aged_spm) && !is.null(sim_ctx$sim_base_hh$pu_spm_xwalk)) {
           poverty_impact <- aggregate_year_poverty_impact(
             baseline_result        = baseline_year_result,
@@ -538,6 +552,29 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
   # year. Adjusts household, person, parent unit, child, and tax unit weights
   # based on projected population changes by age and marital status.
   #
+  # Families with a child under 5 follow their children (Dec 25, 2026). Each
+  # person's weight grows with the projected population of that person's age
+  # and marital status. For the parents (or the caregiver) of a parent unit
+  # with at least one child under 5 that rule let the number of such families
+  # drift away from the number of young children: the projections have fewer
+  # children under 5 and more adults of parenting age, and nothing in them
+  # ties the two. Aged from 2019 to 2024 that rule gave 8% too many such
+  # families while the children were right to 0.3%. So the weights that
+  # stand for such a family (per_weight1, per_weight2 in parent_units, from
+  # which prepare_parent_units() builds per_weight_pc, per_weight_pair and
+  # the pair-row weights) are aged with ONE factor, the family's: the mean of
+  # its under-5 children's growth factors, weighted by their base-year child
+  # weights. A family's weight then moves exactly with its children's, and
+  # weighted counts of families and of children under 5 move together. The
+  # same factor replaces the parents' own in the person table, so the
+  # household-member, household and tax-unit weights of these families are
+  # aged consistently (a person who is a parent in two such units gets the
+  # mean of the two; each unit's own weights get that unit's factor).
+  # Children's weights, and people and units with no child under 5, keep the
+  # age x marital-status rule. Consequence: aged totals of ADULTS by age and
+  # marital status no longer equal the projections for parents of young
+  # children; nothing in the simulation uses those totals.
+  #
   # Params:
   #   - processed_acs (list): processed ACS microdata tables
   #   - macro_projections (df): macro projections with demographic columns
@@ -592,6 +629,40 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
     left_join(growth_factors, by = c('age', 'married')) %>%
     select(ends_with('_id'), growth_factor)
 
+  # Families with a child under 5: one factor per parent unit, the weighted
+  # mean of its under-5 children's factors (base-year child weights)
+  family_factors <- processed_acs$children %>%
+    filter(age < 5) %>%
+    left_join(
+      person_growth_factors %>%
+        filter(!is.na(child_id)) %>%
+        select(hh_id, child_id, child_factor = growth_factor),
+      by = c('hh_id', 'child_id')
+    ) %>%
+    group_by(hh_id, parent_unit_id) %>%
+    summarise(
+      family_factor = if (sum(child_weight) > 0) sum(child_weight * child_factor) / sum(child_weight) else mean(child_factor),
+      .groups = 'drop'
+    )
+  stopifnot(!anyNA(family_factors$family_factor))
+
+  # The parents (or caregiver) of these units take the family factor in the
+  # person table too, so household and tax-unit weights follow
+  parent_family_factors <- processed_acs$parent_units %>%
+    distinct(hh_id, parent_unit_id, hhm_id1, hhm_id2) %>%
+    inner_join(family_factors, by = c('hh_id', 'parent_unit_id')) %>%
+    pivot_longer(cols = c(hhm_id1, hhm_id2), names_to = NULL, values_to = 'hhm_id') %>%
+    filter(!is.na(hhm_id)) %>%
+    group_by(hh_id, hhm_id) %>%
+    summarise(family_factor = mean(family_factor), .groups = 'drop')
+
+  n_persons <- nrow(person_growth_factors)
+  person_growth_factors <- person_growth_factors %>%
+    left_join(parent_family_factors, by = c('hh_id', 'hhm_id')) %>%
+    mutate(growth_factor = coalesce(family_factor, growth_factor)) %>%
+    select(-family_factor)
+  stopifnot(nrow(person_growth_factors) == n_persons)
+
   # Aggregate over households and tax units
   hh_growth_factors = person_growth_factors %>%
     group_by(hh_id) %>%
@@ -611,6 +682,8 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
     mutate(per_weight = per_weight * person_growth_factors$growth_factor)
 
   # Apply person-specific growth factors to parent_units
+  base_parent_weights <- processed_acs$parent_units[c('per_weight1', 'per_weight2')]
+  n_parent_unit_rows <- nrow(processed_acs$parent_units)
   processed_acs$parent_units <- processed_acs$parent_units %>%
     left_join(
       person_growth_factors %>%
@@ -629,6 +702,18 @@ age_demographics <- function(processed_acs, macro_projections, target_year, acs_
       per_weight2 = per_weight2 * growth_factor2
     ) %>%
     select(-starts_with('growth_factor'))
+
+  # Units with a child under 5: both weights grow with the unit's own family
+  # factor (overrides the person factors applied above, which differ from it
+  # only for a person who is a parent in two such units)
+  processed_acs$parent_units <- processed_acs$parent_units %>%
+    left_join(family_factors, by = c('hh_id', 'parent_unit_id')) %>%
+    mutate(
+      per_weight1 = if_else(is.na(family_factor), per_weight1, base_parent_weights$per_weight1 * family_factor),
+      per_weight2 = if_else(is.na(family_factor), per_weight2, base_parent_weights$per_weight2 * family_factor)
+    ) %>%
+    select(-family_factor)
+  stopifnot(nrow(processed_acs$parent_units) == n_parent_unit_rows)
 
   # Apply growth factors to children
   processed_acs$children <- processed_acs$children %>%
@@ -761,74 +846,3 @@ age_spm_parent_earnings <- function(spm_parent_earnings, macro_projections, targ
   spm_parent_earnings %>%
     mutate(baseline_earnings = baseline_earnings * hourly_wage_growth)
 }
-
-
-
-compute_baseline_employment_rates <- function(parent_units_list) {
-
-  #----------------------------------------------------------------------------
-  # Compute weighted baseline employment rates by demographic group from
-  # random forest employment probabilities. Groups are sex x age bin
-  # combinations (e.g., F_u25, M_35_45).
-  #
-  # Params:
-  #   - parent_units_list (list): named list of parent unit dataframes by type
-  #
-  # Returns: (num vec) named numeric vector of employment rates per
-  #   sex x age bin group, with zeros for missing groups
-  #----------------------------------------------------------------------------
-
-
-  # Combine all parent units
-  all_pu <- bind_rows(lapply(names(parent_units_list), function(nm) {
-    df <- parent_units_list[[nm]]
-    if (is.null(df) || nrow(df) == 0) return(NULL)
-    df %>%
-      select(pc_group, per_weight1, per_weight2, primary_caregiver, p_employment.pt, p_employment.ft, any_of('per_weight_pc')) %>%
-      mutate(pu_type = nm)
-  }))
-
-  if (is.null(all_pu) || nrow(all_pu) == 0) {
-    warning('compute_baseline_employment_rates: no parent units found')
-    return(setNames(rep(0, length(EMPLOYMENT_TARGETING_GROUPS)), EMPLOYMENT_TARGETING_GROUPS))
-  }
-
-  # Compute employment probability = pt + ft for each unit
-  # Use primary caregiver weight (per_weight1 if PC is parent 1, per_weight2 if PC is parent 2)
-  all_pu <- all_pu %>%
-    mutate(emp_prob = replace_na(p_employment.pt, 0) + replace_na(p_employment.ft, 0))
-
-  if ('per_weight_pc' %in% names(all_pu)) {
-    all_pu <- all_pu %>%
-      mutate(weight = if_else(
-        !is.na(per_weight_pc),
-        replace_na(per_weight_pc, 0),
-        if_else(primary_caregiver == 1, replace_na(per_weight1, 0), replace_na(per_weight2, 0))
-      ))
-  } else {
-    all_pu <- all_pu %>%
-      mutate(weight = if_else(primary_caregiver == 1, replace_na(per_weight1, 0), replace_na(per_weight2, 0)))
-  }
-
-  # Compute weighted employment rate by group
-  rates <- all_pu %>%
-    group_by(pc_group) %>%
-    summarise(
-      emp_rate = sum(emp_prob * weight) / sum(weight),
-      .groups = 'drop'
-    )
-
-  # Convert to named vector with all groups (missing groups get 0)
-  result <- setNames(rep(0, length(EMPLOYMENT_TARGETING_GROUPS)), EMPLOYMENT_TARGETING_GROUPS)
-  for (i in seq_len(nrow(rates))) {
-    g <- rates$pc_group[i]
-    if (g %in% EMPLOYMENT_TARGETING_GROUPS) {
-      result[g] <- rates$emp_rate[i]
-    }
-  }
-
-  return(result)
-}
-
-
-

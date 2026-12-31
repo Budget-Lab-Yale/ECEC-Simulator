@@ -41,7 +41,8 @@ port_baseline_interface_files <- function(baseline_interface, year,
               paste0('solver_results_', year, '.txt')),
     file.path('data', paste0('parent_units_c1_', year, '.csv')),
     file.path('data', paste0('parent_units_c2plus_', year, '.csv')),
-    file.path('data', paste0('parent_units_', year, '.rds'))
+    file.path('data', paste0('parent_units_', year, '.rds')),
+    file.path('data', paste0('baseline_equilibrium_', year, '.rds'))
   )
 
   for (rel in files_to_port) {

@@ -12,7 +12,8 @@
 #
 # Captures come from a 1a/1b run w/ src/zz_capture.R (not in repo): one RDS
 # per call of each traced fill function (args + caller's locals in .caller),
-# 1a locals at exit (run_nsece_exit), ranger calls w/ seed 1117 / base + 1213.
+# 1a locals at exit (run_nsece_exit), ranger calls w/ seed 1117 (base + 1213
+# until 2026-12-19; t_cf_hours_weeks.R now reads a processed interface).
 #------------------------------------------------------------------------------
 
 suppressPackageStartupMessages({

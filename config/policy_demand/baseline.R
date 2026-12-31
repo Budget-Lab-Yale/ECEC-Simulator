@@ -3,7 +3,7 @@
 #
 # Baseline policy function that implements no demand-side subsidies.
 #
-# Returns a zero subsidy matrix for all choices.
+# Returns zero subsidies (by child) for all choices.
 #------------------------------------------------------------------------------
 
 
@@ -29,7 +29,8 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   #   - child2_cost_matrix (matrix): n_units x n_choices child 2 care costs
   #
   # Returns:
-  #   matrix (n_units x n_choices) of subsidy amounts (all zeros for baseline)
+  #   list(child1, child2): n_units x n_choices subsidy amounts by child, all
+  #   zeros (child2 NULL for one-child units)
   #----------------------------------------------------------------------------
 
   n_units <- nrow(parent_units_df)
@@ -38,5 +39,5 @@ do_demand_policy <- function(parent_units_df, catalog, P, n_children,
   # Baseline: no subsidies
   subsidy_matrix <- matrix(0, nrow = n_units, ncol = n_choices)
 
-  return(subsidy_matrix)
+  list(child1 = subsidy_matrix, child2 = if (n_children == 2) subsidy_matrix else NULL)
 }

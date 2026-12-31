@@ -13,7 +13,6 @@ slurm/scratch/
 slurm/logs/
 
 # Score runscript -- kept on Bouchet, out of public repo
-config/runscripts/report_runs.csv
 
 # Python bytecode
 __pycache__/

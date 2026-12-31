@@ -12,16 +12,22 @@
 #
 # Options:
 #   -r, --runscript     Runscript ID (required)
-#   -a, --calib-sample  Calibration sample percentage (default: 100)
-#   --sim-sample        Simulation sample percentage (defaults to calib-sample, may be smaller)
+#   --sim-sample        Simulation sample percentage (default: 100)
 #   -n, --n-draws       Monte Carlo draws per record (default: 10)
 #   -N, --nsece         NSECE interface timestamp
 #   -A, --acs           ACS interface timestamp
 #   -C, --calibration   Calibration interface timestamp
 #   -b, --baseline      Baseline interface timestamp (reuse converged baseline results)
 #   -f, --fiscal-npv    Enable fiscal NPV calculations
-#   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2019)
+#   --expected-only     Skip the choice draws (expected outputs only; not with -b)
+#   --nsece-year        NSECE survey year, 2019 or 2024 (default: 2024)
 #   --mem               Memory per job (default: 32G)
+#   --price-solver      Equilibrium price solver: newton (default) or lbfgsb
+#   --wedge-by-hours    Price wedges by hours of care: scaled (default) or off
+#   --year-cpus         CPUs per year job (default: 1). With more than one, each year job
+#                       evaluates the equilibrium solver's demand on that many worker
+#                       processes (same results up to floating-point rounding)
+#   --array-limit       Largest number of year jobs running at the same time (default: no limit)
 #   --time              Time limit per job (default: 4:00:00)
 #   --partition         SLURM partition (default: day)
 #   --output-root       Folder for run outputs (default: config/default_paths.yaml)
@@ -46,6 +52,8 @@ PROJECT_DIR="$(dirname "${SCRIPT_DIR}")"
 # Defaults
 RUNSCRIPT=""
 MEM="32G"
+YEAR_CPUS="1"
+ARRAY_LIMIT=""
 TIME="4:00:00"
 PARTITION="day"
 R_FLAGS=""
@@ -59,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     -r|--runscript)
       RUNSCRIPT="$2"; shift 2 ;;
     -a|--calib-sample)
+      # Retired: main.R accepts only 100 and says what to use instead
       R_FLAGS="${R_FLAGS} -a $2"; shift 2 ;;
     --sim-sample)
       R_FLAGS="${R_FLAGS} --sim-sample $2"; shift 2 ;;
@@ -74,16 +83,14 @@ while [[ $# -gt 0 ]]; do
       R_FLAGS="${R_FLAGS} -b $2"; shift 2 ;;
     -f|--fiscal-npv)
       R_FLAGS="${R_FLAGS} -f"; shift ;;
+    --expected-only)
+      R_FLAGS="${R_FLAGS} --expected-only"; shift ;;
+    --price-solver)
+      R_FLAGS="${R_FLAGS} --price-solver $2"; shift 2 ;;
     -o|--overwrite-param-defaults)
       R_FLAGS="${R_FLAGS} -o"; shift ;;
-    --calib-target1-name)
-      R_FLAGS="${R_FLAGS} --calib-target1-name $2"; shift 2 ;;
-    --calib-target1-value)
-      R_FLAGS="${R_FLAGS} --calib-target1-value $2"; shift 2 ;;
-    --calib-target2-name)
-      R_FLAGS="${R_FLAGS} --calib-target2-name $2"; shift 2 ;;
-    --calib-target2-value)
-      R_FLAGS="${R_FLAGS} --calib-target2-value $2"; shift 2 ;;
+    --wedge-by-hours)
+      R_FLAGS="${R_FLAGS} --wedge-by-hours $2"; shift 2 ;;
     --no-price-wedge)
       R_FLAGS="${R_FLAGS} --no-price-wedge"; shift ;;
     --no-labor-cost-multipliers|--no-stanford-multipliers)
@@ -104,6 +111,10 @@ while [[ $# -gt 0 ]]; do
       JOB_PREFIX="$2"; shift 2 ;;
     --mem)
       MEM="$2"; shift 2 ;;
+    --year-cpus)
+      YEAR_CPUS="$2"; shift 2 ;;
+    --array-limit)
+      ARRAY_LIMIT="%$2"; shift 2 ;;
     --time)
       TIME="$2"; shift 2 ;;
     --partition)
@@ -146,6 +157,10 @@ echo "=== ECEC SLURM Job Array Launcher ==="
 echo "  Runscript:  ${RUNSCRIPT}"
 echo "  Years:      ${YEAR_START}-${YEAR_END} (${N_YEARS} years)"
 echo "  Memory:     ${MEM}"
+echo "  Year CPUs:  ${YEAR_CPUS}"
+if [[ -n "${ARRAY_LIMIT}" ]]; then
+  echo "  Year jobs at once: at most ${ARRAY_LIMIT#%}"
+fi
 echo "  Time:       ${TIME}"
 echo "  Partition:  ${PARTITION}"
 echo "  R flags:    ${R_FLAGS}"
@@ -176,11 +191,12 @@ echo "  Setup job:    ${SETUP_JOB}"
 ARRAY_JOB=$(sbatch --parsable \
   --export="ALL,ECEC_PROJECT_DIR=${PROJECT_DIR}" \
   --dependency="afterok:${SETUP_JOB}" \
-  --array="1-${N_YEARS}" \
+  --array="1-${N_YEARS}${ARRAY_LIMIT}" \
   --job-name="${JOB_PREFIX}-year-${RUNSCRIPT}" \
   --output="${LOG_DIR}/year_%A_%a.out" \
   --error="${LOG_DIR}/year_%A_%a.err" \
   --partition="${PARTITION}" \
+  --cpus-per-task="${YEAR_CPUS}" \
   --mem="${MEM}" \
   --time="${TIME}" \
   "${PROJECT_DIR}/slurm/phase_year.sh" \

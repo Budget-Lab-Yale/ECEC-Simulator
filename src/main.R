@@ -48,25 +48,32 @@ if (interactive()) {
   baseline_interface       <- NULL  # Set to reuse converged baseline results from prior run
   output_root_dir          <- NULL  # Set to write outputs outside the production folder
   tax_shells_dir           <- NULL  # Set to read precalculated taxes from another folder
-  calib_sample             <- 100
+  calib_sample             <- 100   # Fixed: processing and calibration use the full ACS sample
   sim_sample               <- 100
   nsece_year               <- 2019  # NSECE survey year; the paired ACS year is set in config.R
   n_draws_per_record       <- 1
+  expected_only            <- F  # Skip choice draws; probability-linear outputs only
   seed_offset              <- 0
+  solver_workers           <- NULL  # Worker processes for the equilibrium solver (NULL = SLURM CPUs, else 1)
+  price_solver             <- 'newton'  # Equilibrium price solver: 'newton' (default) or 'lbfgsb'
   setup_only               <- F
   acs_only                 <- F  # Set to TRUE to stop after ACS processing (tax-shell build input)
+  calib_care_target        <- NULL  # Calibration target (a) (NULL = default)
+  calib_care_measure       <- 'participation'  # Target (a) outcome: participation or hours
+  calib_emp_target         <- NULL  # Calibration target (b) (NULL = default)
+  calib_hours_target       <- NULL  # Calibration target (c) (NULL = default)
+  calib_emp_check          <- F     # Also run the employment-model check
+  calib_emp_features       <- NULL  # Employment-model feature set or list (NULL = plus, 16 features)
+  calib_emp_reuse          <- NULL  # Employment fit of an earlier run to reuse
   slurm_phase              <- NULL  # 'setup', 'year', or 'finalize'
   slurm_scratch_dir        <- NULL  # Path to scratch directory
   slurm_year_index         <- NULL  # 1-based index into years vector
   fiscal_npv               <- F  # Requires Tax-Simulator-Full-MTR data
   allow_old_tax_inputs     <- F  # TRUE: run even if John Iselin promoted newer income run
   disable_price_wedge      <- F  # Set to TRUE to disable price heterogeneity
+  wedge_by_hours           <- 'scaled'  # Price wedges by hours of care: 'scaled' (default) or 'off'
   disable_labor_cost_multipliers <- F  # Set to TRUE to drop employer labor-cost multipliers
   disable_employment_targeting <- F  # Set to TRUE to skip employment targeting
-  calib_target1_name       <- 'part_cost'  # First calibration target elasticity
-  calib_target1_value      <- NULL         # Value (NULL = use default)
-  calib_target2_name       <- 'hours_income'  # Second calibration target elasticity
-  calib_target2_value      <- NULL         # Value (NULL = use default)
 }
 
 
@@ -96,6 +103,12 @@ if (!requireNamespace('matrixStats', quietly = TRUE)) {
   stop('Package matrixStats is not installed. Install it with install.packages(\'matrixStats\') and rerun.')
 }
 
+# One linear-algebra thread for the regressions of processing
+# (with_one_blas_thread()); checked here so a run does not stop midway
+if (!requireNamespace('RhpcBLASctl', quietly = TRUE)) {
+  stop('Package RhpcBLASctl is not installed. Install it with install.packages(\'RhpcBLASctl\') and rerun.')
+}
+
 # Parse command line arguments and source all functions
 source('./src/misc/config.R')
 walk(
@@ -106,14 +119,24 @@ walk(
                         # Standalone scripts -- top-level code runs on source
                         '4_output/report_chart_data.R',
                         'misc/make_late_matrices.R',
-                        'misc/make_labor_cost_multipliers.R') &&
+                        'misc/make_labor_cost_multipliers.R',
+                        # Rebuilds and checks the F_K table by FFT (about 15 s);
+                        # runs read resources/gumbel_mean_cdf.csv instead
+                        'misc/make_gumbel_mean_cdf.R') &&
              !startsWith(.x, 'fill_tests/')) source(file.path('./src/', .x))  # fill tests: standalone
 )
 
+# Run metadata (metadata/run_metadata.yaml): written now with status 'did not
+# finish', updated when the run ends. SLURM year and finalize jobs add their
+# own records to the setup job's file (slurm.R). Batch runs also count R
+# warnings and record an R error that stops the run
+if (is.null(slurm_phase) || slurm_phase == 'setup') save_run_metadata()
+if (!interactive()) install_run_metadata_handlers()
+
 # Tax shells, crosswalks must come from John Iselin's newest production income
 # run -- stop if he promoted a newer one. Once per run (not per SLURM year job).
-# Full --acs-only runs build the interface before the shells exist.
-if ((is.null(slurm_phase) || slurm_phase == 'setup') && (!isTRUE(acs_only) || calib_sample < 100)) {
+# --acs-only runs build the interface before the shells exist.
+if ((is.null(slurm_phase) || slurm_phase == 'setup') && !isTRUE(acs_only)) {
   # A missing shell folder stops here, not after an hour of processing
   read_shell_manifest(get_tax_shell_dir(acs_base_year))
   check_tax_inputs_current(
@@ -134,9 +157,11 @@ if ((is.null(slurm_phase) || slurm_phase == 'setup') && (!isTRUE(acs_only) || ca
 if (!is.null(slurm_phase)) {
   if (slurm_phase == 'year') {
     slurm_run_year(slurm_scratch_dir, slurm_year_index)
+    finish_run_metadata()
     quit(status = 0)
   } else if (slurm_phase == 'finalize') {
     slurm_finalize(slurm_scratch_dir)
+    finish_run_metadata()
     quit(status = 0)
   }
   # slurm_phase == 'setup' falls through to normal processing + calibration
@@ -155,9 +180,9 @@ if (!is.null(slurm_phase)) {
 # 1b. ACS Processing (demand-side data)
 #     - 2019 ACS hierarchical processing
 #     - Earnings imputation (Heckman)
-#     - ECEC enrollment imputation (Random Forest)
+#     - ECEC enrollment imputation (NSECE-trained chain: actual care given
+#       observed employment; marginals per child, joints for every pair)
 #     - Net cost imputation
-#     - Employment probability imputation (Random Forest)
 #     - SPM unit processing
 #
 #------------------------------------------------------------------------------
@@ -248,17 +273,18 @@ copy_interface <- function(type, source_interface, target_interface) {
     ),
     acs = list(
       folders = NULL,
-      file_patterns = list(data = c('^acs_.*\\.csv$')),
+      file_patterns = list(data = c('^acs_.*\\.csv(\\.gz)?$')),
       count_pattern = 'acs_',
       label = 'ACS data'
     ),
     calibration = list(
       folders = NULL,
       file_patterns = list(
-        data = c('^acs_.*\\.csv$', '^calibration_.*\\.csv$'),
-        '.'  = c('^demand_params.*\\.yaml$', '^alpha_.*\\.rds$', '^calibration_details\\.yaml$')
+        data = c('^acs_.*\\.csv(\\.gz)?$', '^calibration_.*\\.csv$'),
+        '.'  = c('^demand_params.*\\.yaml$', '^alpha_.*\\.rds$', '^calibration_details\\.yaml$',
+                 '^reference_labor_.*\\.yaml$')
       ),
-      count_pattern = '(acs_|calibration_|demand_params|alpha_)',
+      count_pattern = '(acs_|calibration_|demand_params|alpha_|reference_labor_)',
       label = 'calibration'
     )
   )
@@ -311,11 +337,9 @@ if (is.null(interfaces$acs)) {
 if (acs_only) {
   cat('\n--acs-only flag set. NSECE and ACS processing complete.\n')
   cat('Output:', output_root, '\n')
-  if (calib_sample == 100) {
-    cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
-  } else {
-    cat('Reuse this sample for calibration with -A', time_stamp, '-a', calib_sample, '\n')
-  }
+  cat('Next: build tax shells on this interface (src/tax_shells/README.md)\n')
+  record_estimation_in_metadata()
+  finish_run_metadata(whole_run = TRUE)
   quit(status = 0)
 }
 
@@ -324,12 +348,14 @@ if (acs_only) {
 # SECTION 2: CALIBRATION
 #------------------------------------------------------------------------------
 #
-# - Build calibration data (wide format with net_income, choice probabilities)
-# - Run demand estimation (CRRA utility model calibration)
-# - Write alpha matrices and demand parameters
+# - Build the calibration data (net income by choice, care probabilities
+#   with the caregiver in each work state)
+# - Fit the employment model once; invert every family's preferences and
+#   search beta, rho, lambda for the three elasticity targets
+# - Write the per-family preference files and the demand parameters
 #
-# Calibration targets configured via --calib-target1-name/value and
-# --calib-target2-name/value. Defaults: part_cost (-0.15), hours_income (-0.05)
+# Elasticity targets: --calib-care-target, --calib-emp-target,
+# --calib-hours-target (defaults in constants.R)
 #
 #------------------------------------------------------------------------------
 
@@ -337,16 +363,25 @@ if (is.null(interfaces$calibration)) {
   cat('No calibration interface specified. Running calibration with interface', time_stamp, '\n')
   run_calibration(nsece_year)
   gc()
+  # Reference labor quantity of the supply side: the calibrated model's own
+  # labor demand at base prices in the data year (the simulation reads it)
+  compute_reference_labor()
+  gc()
 } else {
   cat('Copying calibration data from interface', interfaces$calibration, '\n')
   copy_interface('calibration', interfaces$calibration, time_stamp)
 }
+
+# The estimation folder is complete: record the calibration summary and the
+# price-model fingerprint in the run's metadata file
+record_estimation_in_metadata()
 
 # Exit early if --setup-only flag was passed
 if (setup_only) {
   cat('\n--setup-only flag set. Processing and calibration complete.\n')
   cat('Output:', output_root, '\n')
   cat('ECEC Simulator setup completed successfully!\n')
+  finish_run_metadata(whole_run = TRUE)
   quit(status = 0)
 }
 
@@ -383,6 +418,9 @@ if (!is.null(slurm_phase) && slurm_phase == 'setup') {
     sim_ctx <- run_simulation_year(sim_ctx, year)
   }
 
+  # The equilibrium solver's worker processes are not needed past the solves
+  stop_solver_cluster()
+
   # 4a. Write summary files, deltas, and Excel reports
   finalize_simulation(sim_ctx)
 
@@ -390,3 +428,6 @@ if (!is.null(slurm_phase) && slurm_phase == 'setup') {
 }
 
 cat('ECEC Simulator completed successfully!\n')
+
+# Record the end of the run (of the setup job, in a SLURM array) in its metadata file
+finish_run_metadata()

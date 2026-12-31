@@ -8,7 +8,8 @@
 
 
 
-compute_price_wedge_cache <- function(parent_units, children, households, qrf_models) {
+compute_price_wedge_cache <- function(parent_units, children, households, qrf_models,
+                                      wedge_by_hours = 'off', by_hours = NULL) {
 
   #----------------------------------------------------------------------------
   # Computes price heterogeneity (price_wedge) cache for all parent units.
@@ -23,19 +24,49 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
   #   - price_wedge.home: for home-based care (sector 4; can be exactly 0)
   #   - price_wedge.other_paid: for Other Paid care (non-market sector)
   #
-  # Uses baseline AGI for income percentile calculation rather than
-  # employment-choice-specific AGI (which would require full tax imputation).
-  # Computes percentile thresholds internally to match QRF training (1:100 bins).
+  # Ranks families on household income (HHINCOME), with child-weighted
+  # percentile cutpoints over children under 5 (compute_income_pctiles()):
+  # the income concept and rule of the NSECE training records and the
+  # care-choice imputation (Harris, 2026-12-17; previously tax-unit AGI with
+  # family weights).
   #
   # Params:
-  #   - parent_units (tibble): base parent units with baseline_agi1, baseline_agi2
-  #   - children (tibble): children data with ages
-  #   - households (tibble): households data with region
-  #   - qrf_models (list): trained QRF models from train_price_qrf_models()
+  #   - parent_units (tibble): base parent units (hh_id, parent_unit_id, n_parents)
+  #   - children (tibble): children data with ages and child_weight
+  #   - households (tibble): households data with region and income
+  #   - qrf_models (list): trained wedge models from 1a (train_price_wedge_model)
   #       with center_low_price, center_high_price, home_price, other_paid_price models
+  #   - wedge_by_hours (chr): 'off' (one wedge per family and care type,
+  #       whatever the hours) or 'scaled': also a part-time and a full-time
+  #       wedge per care type, in columns price_wedge_pt.<type> and
+  #       price_wedge_ft.<type> (compute_base_matrices() and
+  #       compute_other_paid_cost() use them for the hours of each child's
+  #       care): the family's pooled wedge times the care type's factor for
+  #       those hours (summarise_wedge_by_hours()), clipped again to the
+  #       pooled wedge's bounds; a wedge of 0 stays 0
+  #   - by_hours (list or NULL): hours-specific factors from 1a
+  #       (load_wedge_by_hours()); required unless wedge_by_hours is 'off'
   #
   # Returns: tibble with (hh_id, parent_unit_id, price_wedge.center_low, price_wedge.center_high, price_wedge.home, price_wedge.other_paid)
+  #   and, unless wedge_by_hours is 'off', the eight hours-specific columns
   #----------------------------------------------------------------------------
+
+  # Cached models must match the current specs: a cache trained before a
+  # spec change would silently give the old wedge distribution
+  for (key in names(PRICE_WEDGE_SPECS)) {
+    if (!identical(qrf_models[[key]]$wedge_spec, PRICE_WEDGE_SPECS[[key]])) {
+      stop('Cached price-wedge model "', key, '" does not match PRICE_WEDGE_SPECS (constants.R). ',
+           'Rerun NSECE processing (1a) to retrain the price models.')
+    }
+  }
+
+  if (!wedge_by_hours %in% c('off', 'scaled')) {
+    stop('compute_price_wedge_cache: wedge_by_hours must be off or scaled')
+  }
+  if (wedge_by_hours != 'off' && is.null(by_hours)) {
+    stop('compute_price_wedge_cache: wedge_by_hours = "', wedge_by_hours, '" needs the hours-specific ',
+         'price-wedge file of the interface (load_wedge_by_hours()).')
+  }
 
   # Set seed for reproducible random operations
   set.seed(random_seed_base + 2)
@@ -51,29 +82,19 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
     group_by(hh_id, parent_unit_id) %>%
     summarise(child_age = mean(age, na.rm = TRUE), .groups = 'drop')
 
-  # Join parent units with child ages and region
-  # Use averaged parent weights (consistent with fiscal_cost.R, distributional_impact.R)
+  # Join parent units with child ages, region and household income
   cache_df <- parent_units_unique %>%
-    mutate(weight = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2) %>%
-    select(hh_id, parent_unit_id, n_parents, baseline_agi1, baseline_agi2, weight) %>%
+    select(hh_id, parent_unit_id, n_parents) %>%
     left_join(child_ages, by = c('hh_id', 'parent_unit_id')) %>%
-    left_join(households %>% select(hh_id, region), by = 'hh_id') %>%
-    mutate(
-      # Use sum of baseline AGI for income percentile
-      baseline_agi = baseline_agi1 + replace_na(baseline_agi2, 0)
-    )
+    left_join(households %>% select(hh_id, region, income), by = 'hh_id')
 
-  # Compute income percentile thresholds from the data (99 values for 100 bins)
-  # This matches the QRF training which used seq(0.01, 0.99, 0.01)
-  income_pctiles <- wtd.quantile(
-    x      = cache_df$baseline_agi + runif(nrow(cache_df)),  # small jitter for ties
-    weight = cache_df$weight,
-    probs  = seq(0.01, 0.99, 0.01)
-  )
+  # Household income percentile, child-weighted over children under 5: the
+  # income concept and rule of the NSECE training records
+  income_pctiles <- compute_income_pctiles(children, households %>% select(hh_id, income))
 
   cache_df <- cache_df %>%
     mutate(
-      income_pctile = assign_income_pctile(baseline_agi, income_pctiles),
+      income_pctile = assign_income_pctile(income, income_pctiles),
       region_factor = factor(region, levels = qrf_models$center_low_price$region_levels)
     )
 
@@ -106,10 +127,10 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
 
     # Get full quantile grid from each model (n_complete x 99 matrix)
     # Then extract each row's value at its drawn percentile
-    q_center_low  <- predict(qrf_models$center_low_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
-    q_center_high <- predict(qrf_models$center_high_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
-    q_home        <- predict(qrf_models$home_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
-    q_other_paid  <- predict(qrf_models$other_paid_price, data = pred_df, type = 'quantiles', quantiles = quantile_levels)$predictions
+    q_center_low  <- predict_price_wedge_quantiles(qrf_models$center_low_price, pred_df, quantile_levels)
+    q_center_high <- predict_price_wedge_quantiles(qrf_models$center_high_price, pred_df, quantile_levels)
+    q_home        <- predict_price_wedge_quantiles(qrf_models$home_price, pred_df, quantile_levels)
+    q_other_paid  <- predict_price_wedge_quantiles(qrf_models$other_paid_price, pred_df, quantile_levels)
 
     # Extract the drawn percentile for each parent unit
     price_wedge.center_low  <- q_center_low[cbind(1:n_complete, drawn_pctile_idx)]
@@ -130,10 +151,28 @@ compute_price_wedge_cache <- function(parent_units, children, households, qrf_mo
     cache_df$price_wedge.center_high[complete_mask] <- price_wedge.center_high
     cache_df$price_wedge.home[complete_mask]        <- price_wedge.home
     cache_df$price_wedge.other_paid[complete_mask]  <- price_wedge.other_paid
+
+    # Hours-specific wedges (--wedge-by-hours): no further random draws, so
+    # the pooled columns above are the same with the option on or off
+    if (wedge_by_hours != 'off') {
+      pooled <- list(center_low = price_wedge.center_low, center_high = price_wedge.center_high,
+                     home = price_wedge.home, other_paid = price_wedge.other_paid)
+      for (type in names(PRICE_WEDGE_TYPES)) {
+        bh     <- by_hours[[PRICE_WEDGE_TYPES[[type]]]]
+        bounds <- PRICE_WEDGE_BOUNDS[[type]]
+        for (h in c('pt', 'ft')) {
+          w <- pooled[[type]] * bh$stats[[paste0('factor_', h)]]
+          col <- paste0('price_wedge_', h, '.', type)
+          cache_df[[col]] <- NA_real_
+          cache_df[[col]][complete_mask] <- pmax(bounds[1], pmin(bounds[2], w))
+        }
+      }
+    }
   }
 
 
   # Return only the columns needed for joining
   cache_df %>%
-    select(hh_id, parent_unit_id, price_wedge.center_low, price_wedge.center_high, price_wedge.home, price_wedge.other_paid)
+    select(hh_id, parent_unit_id, price_wedge.center_low, price_wedge.center_high, price_wedge.home, price_wedge.other_paid,
+           any_of(as.vector(outer(c('price_wedge_pt.', 'price_wedge_ft.'), names(PRICE_WEDGE_TYPES), paste0))))
 }

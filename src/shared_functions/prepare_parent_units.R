@@ -129,6 +129,9 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
       pc_married = if_else(primary_caregiver == 1, married1, married2),
       pc_married = replace_na(pc_married, 0L),
       per_weight_pc = if_else(primary_caregiver == 1, per_weight1, per_weight2),
+      # Weight of a pair row for child-additive quantities: family weight
+      # (W / choose(m,2) on pair rows) times pair_factor = W / (m-1)
+      per_weight_pair = (per_weight1 + coalesce(per_weight2, per_weight1)) / 2 * pair_factor,
       pc_age = if_else(primary_caregiver == 1, age1, age2),
       pc_age_bin = case_when(
         pc_age < 25 ~ 'u25',
@@ -165,7 +168,8 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
                   n_children, n_children_original, child_category, n_parents,
                   hhm_id1, hhm_id2,
                   per_weight1, per_weight2, primary_caregiver, male1, male2,
-                  pc_male, pc_married, per_weight_pc, pc_age, pc_age_bin, pc_group,
+                  pc_male, pc_married, per_weight_pc, per_weight_pair, pair_factor,
+                  pc_age, pc_age_bin, pc_group,
                   age1, age2, married1, married2,
                   race1, race2, hispanic1, hispanic2, educ1, educ2, educd1, educd2,
                   hours_secondary, secondary_works, region, any_of(c('caregiver_unit', 'employment_observed')),
@@ -178,6 +182,7 @@ prepare_parent_units <- function(parent_units, children, households, tax_shells,
 
   # Taxes by work state. Same parent unit and earnings as 1b, or the shells
   # belong to another ACS interface
+  stopifnot(all(c('pair_factor', 'per_weight_pair') %in% names(parent_units_wide)))
   n_before <- nrow(parent_units_wide)
   parent_units_wide <- parent_units_wide %>%
     left_join(pivot_tax_shells(tax_shells$shells), by = c('hh_id', 'parent_unit_id'))
@@ -451,6 +456,13 @@ pseudofamily_split <- function(df, n_child, child_weight_stub, other_weights = N
       mutate(across(all_of(child_weight_cols), ~ .x / child_appear_count))
   }
 
+  # pair_factor = choose(m,2) / (m-1) = m/2: turns a family weight on a pair
+  # row (W / choose(m,2)) into the pair weight W / (m-1) that counts each
+  # child once for child-additive quantities (subsidies, CDCTC, care hours;
+  # the calibration's care fit). 1 for families with <= 2 children.
+  df_rep <- df_rep %>%
+    mutate(pair_factor = split_count / child_appear_count)
+
   # Rename pair_id to pseudofamily_id for clarity
   df_rep <- df_rep %>%
     rename(pseudofamily_id = pair_id)
@@ -461,7 +473,7 @@ pseudofamily_split <- function(df, n_child, child_weight_stub, other_weights = N
 
   # Add pseudofamily_id = 1 to small families for consistency
   df_small <- df_small %>%
-    mutate(pseudofamily_id = 1L)
+    mutate(pseudofamily_id = 1L, pair_factor = 1)
 
   # Combine back with <=2-kid families
   bind_rows(df_small, df_rep)
